@@ -436,6 +436,7 @@ const adminNavGroups: AdminNavGroup[] = [
   { id: "finance", label: "财务", icon: "wallet", items: [
     { id: "finance", label: "财务管理", href: "/finance/settlement", icon: "wallet" },
     { id: "payment-gateways", label: "支付网关", href: "/orders/payment-gateways", icon: "plug", note: "订单页 · 支付配置" },
+    { id: "qr-listener-devices", label: "扫码监听设备", href: "/orders/qr-listener-devices", icon: "plug" },
     { id: "finance-ledger", label: "财务流水", href: "/platform/finance-ledger", icon: "receipt" },
     { id: "fund-accounts", label: "资金账户与分账", href: "/platform/fund-accounts", icon: "money" },
     { id: "finance-approvals", label: "财务审批与导出", href: "/platform/finance-approvals", icon: "shield" },
@@ -469,6 +470,7 @@ const adminNavGroups: AdminNavGroup[] = [
     { id: "open-platform", label: "开放平台与密钥", href: "/platform/open-platform", icon: "plug" },
   ]},
   { id: "system", label: "系统", icon: "gear", items: [
+    { id: "settings-general", label: "系统设置总览", href: "/settings/general", icon: "gear" },
     { id: "settings", label: "系统设置", href: "/settings", icon: "gear" },
     { id: "plugins", label: "插件集成", href: "/plugins/plugins", icon: "plug" },
     { id: "plugin-market", label: "插件市场", href: "/platform/plugin-market", icon: "grid" },
@@ -680,6 +682,11 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
   const [qrDevices, setQrDevices] = useState<Array<{ id: string; providerConfigId: string; name: string; status: string; keyId: string; secretVersion: number; lastSeenAt: string | null; lastCallbackAt: string | null }>>([]);
   const [qrCallbackEvents, setQrCallbackEvents] = useState<Array<{ id: string; eventId: string; providerTradeId: string | null; amountMinor: number | null; outcome: string; reason: string | null; receivedAt: string }>>([]);
   const [qrDeviceSecret, setQrDeviceSecret] = useState<string>("");
+  const [pluginQuery, setPluginQuery] = useState("");
+  const [supportQuery, setSupportQuery] = useState("");
+  const [supportStatus, setSupportStatus] = useState("");
+  const [pageQuery, setPageQuery] = useState("");
+  const [expandedTicket, setExpandedTicket] = useState<string>("");
   const [fulfillmentTasks, setFulfillmentTasks] = useState<FulfillmentTask[]>([]);
   const [cardKeySummary, setCardKeySummary] = useState<Array<{ productId: string; productName: string; sku: string; status: string; _count: { _all: number } }>>([]);
   const [shipments, setShipments] = useState<Shipment[]>([]);
@@ -803,7 +810,7 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
       add(["settings", "finance"].includes(section) && permissions.includes("settings.manage"), async () => {
         setCommerce(await api<CommerceInfo>("/v1/admin/commerce-settings"));
       });
-      add(section === "support" && permissions.includes("settings.manage"), async () => {
+      add(["support", "settings"].includes(section) && (permissions.includes("orders.read") || permissions.includes("settings.manage")), async () => {
         setSupport(await api<SupportInfo>("/v1/admin/support"));
       });
       add(["marketing", "customers"].includes(section) && permissions.includes("settings.manage"), async () => {
@@ -1129,6 +1136,46 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
     } catch (resolveError) {
       setError(resolveError instanceof Error ? resolveError.message : "处理工单失败");
     }
+  }
+
+  async function submitSupportReply(event: FormEvent<HTMLFormElement>, id: string) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    try {
+      await api(`/v1/admin/support/tickets/${id}/messages`, {
+        method: "POST",
+        body: JSON.stringify({ message: form.get("message"), status: form.get("status") || undefined, internalNote: form.get("internalNote") === "on" }),
+      });
+      setMessage("工单已回复，状态已更新。");
+      await load();
+    } catch (e) { setError(e instanceof Error ? e.message : "回复工单失败"); }
+  }
+
+  async function submitAfterSales(event: FormEvent<HTMLFormElement>, id: string, status: string) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const amount = Number(form.get("approvedAmount") || 0);
+    try {
+      const result = await api<{ request: { status: string } }>(`/v1/admin/support/after-sales/${id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ status, adminNote: form.get("adminNote") || undefined, approvedAmountMinor: amount > 0 ? Math.round(amount * 100) : undefined }),
+      });
+      setMessage(`售后已处理，当前状态：${result.request.status}。退款类批准后系统按支付渠道退款状态收敛，不虚报到账。`);
+      await load();
+    } catch (e) { setError(e instanceof Error ? e.message : "处理售后失败"); }
+  }
+
+  async function submitInspect(event: FormEvent<HTMLFormElement>, id: string) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    try {
+      await api(`/v1/admin/support/after-sales/${id}/inspect`, {
+        method: "POST",
+        body: JSON.stringify({ restockedQuantity: Number(form.get("restockedQuantity") || 0), exchangeDiffMinor: Math.round(Number(form.get("exchangeDiff") || 0) * 100), inspectionNote: form.get("inspectionNote") || undefined, complete: form.get("complete") === "on" }),
+      });
+      setMessage("验货已完成，库存与换货单已按结果处理。");
+      await load();
+    } catch (e) { setError(e instanceof Error ? e.message : "验货失败"); }
   }
 
   async function updateAfterSales(id: string, status: string) {
@@ -1932,6 +1979,8 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
       if (key.startsWith("config_") && typeof value === "string" && value.trim()) config[key.slice(7)] = value.trim();
     }
     if (plugin.code === "smtp") config.sendPaymentSuccessEmail = form.get("config_sendPaymentSuccessEmail") === "on" ? "true" : "false";
+    const eventValues = form.getAll("notify_event").filter((v): v is string => typeof v === "string");
+    if (eventValues.length) config.events = eventValues.join(",");
     try {
       await api(`/v1/admin/plugins/${plugin.id}`, {
         method: "PATCH",
@@ -1962,21 +2011,83 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
     }
   }
 
-  async function testTelegram() {
-    const recipient = window.prompt("Telegram Chat ID（测试模式可填写任意测试 ID）", "test-chat");
-    if (!recipient) return;
+  async function testNotifyChannel(plugin: Plugin) {
     try {
-      await api("/v1/admin/plugins/telegram/test-notification", {
+      await api(`/v1/admin/plugins/${plugin.code}/test-notification`, {
         method: "POST",
-        body: JSON.stringify({ recipient, message: "林惜集团 Telegram 测试通知" }),
+        body: JSON.stringify({ recipient: "admin", message: `${plugin.name}测试：管理员通知渠道已连通。` }),
       });
-      setMessage("Telegram 测试通知已记录并发送。");
+      setMessage(`${plugin.name}测试消息已发送，请到对应群里确认。`);
       await load();
     } catch (testError) {
-      setError(testError instanceof Error ? testError.message : "Telegram 测试通知失败");
+      setError(testError instanceof Error ? testError.message : "测试发送失败");
     }
   }
 
+  async function syncTelegramShop() {
+    try {
+      const result = await api<{ count: number }>("/v1/admin/plugins/telegram-shop/sync-products", {
+        method: "POST",
+        body: JSON.stringify({ limit: 20 }),
+      });
+      setMessage(`已同步 ${result.count} 个在售商品到 Telegram。`);
+      await load();
+    } catch (syncError) {
+      setError(syncError instanceof Error ? syncError.message : "Telegram 商品同步失败");
+    }
+  }
+
+  async function downloadPlugin(code: string) {
+    try {
+      const response = await fetch(`${apiBase()}/v1/admin/plugins/${code}/download`, {
+        credentials: "include",
+        headers: { "x-tenant-slug": tenantSlug },
+      });
+      if (!response.ok) throw new Error("插件包下载失败");
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `${code}.llx-plugin.json`;
+      link.click();
+      URL.revokeObjectURL(url);
+      setMessage("插件包已下载，可修改后在插件市场重新安装。");
+    } catch (downloadError) {
+      setError(downloadError instanceof Error ? downloadError.message : "插件包下载失败");
+    }
+  }
+
+  async function installCustomPlugin(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    try {
+      let raw = String(form.get("manifest") ?? "").trim();
+      const file = form.get("manifestFile");
+      if (file instanceof File && file.size > 0) raw = await file.text();
+      if (!raw) throw new Error("请粘贴插件 manifest JSON，或选择插件包文件");
+      const parsed = JSON.parse(raw);
+      const manifest = parsed.manifest ?? parsed;
+      await api("/v1/admin/plugins/custom", {
+        method: "POST",
+        body: JSON.stringify({ manifest, secret: String(form.get("secret") ?? "").trim() || undefined }),
+      });
+      setMessage(`自写插件「${manifest.name}」已安装，默认停用，请在插件集成里启用配置。`);
+      await load();
+    } catch (installError) {
+      setError(installError instanceof Error ? installError.message : "自写插件安装失败");
+    }
+  }
+
+  async function deleteCustomPlugin(plugin: Plugin) {
+    if (!window.confirm(`确定删除自写插件「${plugin.name}」吗？`)) return;
+    try {
+      await api(`/v1/admin/plugins/${plugin.id}`, { method: "DELETE" });
+      setMessage("自写插件已删除。");
+      await load();
+    } catch (deleteError) {
+      setError(deleteError instanceof Error ? deleteError.message : "删除插件失败");
+    }
+  }
 
   async function uploadBrandImage(file: File): Promise<{ assetId: string; publicUrl: string }> {
     if (!file.type.startsWith("image/")) throw new Error("请选择图片文件（JPEG、PNG、WebP、GIF 或 AVIF）");
@@ -2987,7 +3098,7 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
         </div>
       ) : null}
 
-      {section === "enterprise" ? <EnterpriseCenter data={enterpriseCenter} locale={locale} onAction={(path) => void runEnterpriseAction(path)} /> : null}
+      {section === "enterprise" ? <EnterpriseCenter data={enterpriseCenter} locale={locale} onAction={(path) => void runEnterpriseAction(path)} onCreate={(event, path, fields, numeric) => void createBusinessRecord(event, path, fields, numeric)} /> : null}
       {section === "domains" ? <DomainCenter request={api} locale={locale} /> : null}
       {section === "platform" && feature === "merchant-review" && (permissions.includes("settings.manage") || platformPermissions.length > 0) ? <MerchantCenter request={api} locale={locale} /> : null}
       {section === "commercial" && me.tenant ? <CommercialCenter request={api} locale={locale} feature={feature} currentTenantSlug={me.tenant.slug} currentTenantName={me.tenant.name} /> : null}
@@ -3027,6 +3138,22 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
         <section className="card">
           <h2>{tr(`section.${section}.title`)}</h2>
           <p className="muted">选择要处理的功能，每个功能是独立页面。</p>
+          {section === "platform" ? (
+            <div className="stats-grid">
+              <div><small>分站总数</small><strong>{tenants.length}</strong></div>
+              <div><small>正常分站</small><strong>{tenants.filter((x) => x.status === "ACTIVE").length}</strong></div>
+              <div><small>待开通分站</small><strong>{tenants.filter((x) => x.status === "PENDING").length}</strong></div>
+              <div><small>商家申请待审</small><strong>{businessCenter?.merchantApplications?.filter((x: any) => x.status === "PENDING").length ?? "-"}</strong></div>
+              <div><small>已发布内容</small><strong>{businessCenter?.contentPages?.filter((x: any) => x.status === "PUBLISHED").length ?? "-"}</strong></div>
+              <div><small>上线广告</small><strong>{businessCenter?.advertisements?.filter((x: any) => x.active).length ?? "-"}</strong></div>
+              <div><small>未读站内消息</small><strong>{businessCenter?.messages?.filter((x: any) => !x.readAt).length ?? "-"}</strong></div>
+              <div><small>已安装插件</small><strong>{nextCenter?.pluginInstallations?.filter((x: any) => x.enabled).length ?? "-"}</strong></div>
+              <div><small>开发者待审</small><strong>{nextCenter?.developerApps?.filter((x: any) => x.status === "PENDING").length ?? "-"}</strong></div>
+              <div><small>客户数</small><strong>{operationsCenter?.summary?.customerCount ?? "-"}</strong></div>
+              <div><small>待处理售后</small><strong>{operationsCenter?.summary?.afterSalesPending ?? "-"}</strong></div>
+              <div><small>未解决告警</small><strong>{jobs?.alerts?.filter((x) => x.status !== "RESOLVED").length ?? "-"}</strong></div>
+            </div>
+          ) : null}
           <div className="inline-actions">
             {Array.from(new Map(adminNavFlat.filter((item) => item.href.startsWith(`/${section}/`)).map((item) => [item.href, item])).values()).map((item) => (
               <Link key={item.href} className="button button-secondary" href={item.href}>{navLabel(item)}</Link>
@@ -3290,7 +3417,7 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
           </section>
         ) : null}
 
-        {section === "orders" && permissions.includes("finance.read") && showFeature("qr-payments", "payment-gateways") ? (
+        {section === "orders" && permissions.includes("finance.read") && showFeature("qr-payments", "payment-gateways", "qr-listener-devices") ? (
           <section className="card">
             {showFeature("qr-payments") ? (<>
             <h2 id="qr-payments">{tr("payment.management")}</h2>
@@ -3351,8 +3478,9 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
                 ))}
               </ul>
             )}
+            </>) : null}
             <h2 id="qr-listener-devices">扫码监听设备</h2>
-            <p className="muted">每台设备独立密钥签名回调；密钥仅在注册或轮换时显示一次，撤销后立即失效。</p>
+            <p className="muted">注册后把一次性显示的设备ID、keyId、密钥填到 Windows 监听程序的“绑定监听设备”页，服务端地址填本站域名。每台设备独立密钥，撤销后立即失效。</p>
             {qrDeviceSecret ? <pre className="muted" style={{ whiteSpace: "pre-wrap", wordBreak: "break-all" }}>{qrDeviceSecret}</pre> : null}
             {permissions.includes("finance.manage") ? (
               <form className="compact-form" onSubmit={(event) => void registerQrDevice(event)}>
@@ -3364,7 +3492,7 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
                     ))}
                   </select>
                 </label>
-                <button type="submit">注册设备</button>
+                {paymentProviders.some((provider) => provider.type === "QR_CODE") ? <button type="submit">注册设备</button> : <p className="muted">暂无码支付网关，请先在下方添加并启用码支付，再注册监听设备。</p>}
               </form>
             ) : null}
             {qrDevices.length === 0 ? <p className="muted">暂无监听设备。</p> : (
@@ -3400,7 +3528,6 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
                 ))}
               </ul>
             )}
-            </>) : null}
             {showFeature("payment-gateways") ? (<>
             <h2 id="payment-gateways">{tr("payment.gateways")}</h2>
             <div className="stack">
@@ -3603,17 +3730,21 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
         {section === "plugins" && permissions.includes("settings.manage") && showFeature("plugins") ? (
           <section className="card">
             <h2 id="plugins">插件配置</h2>
-            <p className="muted">每个插件都可以修改名称、填写配置、保存密钥并启用。密钥只写入加密保存，不会回显；留空表示不修改原密钥。</p>
+            <p className="muted">管理员通知与用户通知分开：企业微信、飞书、钉钉、管理员邮箱由管理员自设渠道与事件，只收经营提醒；用户通知走站内消息、订单邮件与个人通知偏好。SMTP 与 Google 登录保留；Telegram 改为商城插件同步商品。密钥加密保存不回显，留空不修改。</p>
             {plugins.map((plugin) => {
               const cfg = plugin.config ?? {};
               const fields: Array<[string, string, string]> =
-                plugin.type === "TELEGRAM" ? [["mode", "模式（正式或测试）", "live"], ["adminChatId", "管理员 Chat ID", ""], ["botUsername", "Bot 用户名", ""]] :
+                plugin.code === "telegram-shop" ? [["chatId", "Telegram 频道/群 Chat ID", "@频道用户名或 -100 开头 ID"], ["shopUrl", "商城地址", "https://xqw.llxqy.me"], ["botUsername", "Bot 用户名", ""]] :
+                plugin.code === "notify-admin-email" ? [["recipients", "管理员邮箱（多个用逗号分隔）", "admin@example.com"]] :
+                plugin.code.startsWith("notify-") ? [] :
                 plugin.type === "GOOGLE_OIDC" || plugin.type === "LLX_ID" ? [["issuer", "Issuer 地址", ""], ["clientId", "Client ID", ""], ["redirectUri", "回调地址", "https://xqw.llxqy.me/v1/auth/oauth/callback"]] :
                 plugin.type === "QQ_LOGIN" ? [["appId", "QQ App ID", ""], ["redirectUri", "回调地址", "https://xqw.llxqy.me/v1/auth/qq/callback"]] :
                 plugin.code === "smtp" ? [["host", "SMTP 服务器", "smtp.example.com"], ["port", "端口", "465"], ["username", "发件邮箱账号", ""], ["fromName", "发件人名称", "集解"], ["fromEmail", "发件邮箱", ""], ["secure", "SSL（true/false）", "true"]] :
                 plugin.type === "ST_API" ? [["apiBaseUrl", "API 地址", ""], ["botUsername", "Bot 用户名", ""]] :
                 [["apiBaseUrl", "API 地址", ""], ["username", "账号", ""]];
-              const secretLabel = plugin.code === "smtp" ? "SMTP 密码 / 授权码" : plugin.type === "TELEGRAM" ? "Bot Token" : plugin.type === "QQ_LOGIN" ? "QQ App Key" : "Client Secret / API 密钥";
+              const secretLabel = plugin.code === "smtp" ? "SMTP 密码 / 授权码" : plugin.code === "telegram-shop" ? "Telegram Bot Token" : plugin.code.startsWith("notify-") && plugin.code !== "notify-admin-email" ? "群机器人 Webhook 地址" : plugin.type === "QQ_LOGIN" ? "QQ App Key" : "Client Secret / API 密钥";
+              const notifyEvents: Array<[string, string]> = [["order.created", "新订单"], ["order.paid", "订单支付成功"], ["payment.qr_proof_submitted", "扫码付款凭证待核验"], ["order.refunded", "订单退款"], ["order.partially_refunded", "部分退款"], ["order.cancelled", "订单取消"]];
+              const selectedEvents = typeof cfg.events === "string" ? cfg.events.split(",") : notifyEvents.map(([code]) => code);
               return (
                 <form className="compact-form" key={plugin.id} onSubmit={(event) => void savePlugin(event, plugin)} style={{ borderTop: "1px solid var(--border)", paddingTop: 18, marginTop: 18 }}>
                   <h3>{plugin.name}</h3>
@@ -3623,11 +3754,22 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
                     <label key={key}>{label}<input name={`config_${key}`} defaultValue={typeof cfg[key] === "string" ? String(cfg[key]) : ""} placeholder={placeholder} /></label>
                   ))}
                   {plugin.code === "smtp" ? <label><input name="config_sendPaymentSuccessEmail" type="checkbox" defaultChecked={String(cfg.sendPaymentSuccessEmail ?? "true") !== "false"} /> 支付成功后自动发送邮件通知（包含口令/卡密和交付内容）</label> : null}
+                  {plugin.code.startsWith("notify-") ? (
+                    <fieldset>
+                      <legend>管理员接收事件（自设）</legend>
+                      {notifyEvents.map(([code, label]) => (
+                        <label key={code}><input name="notify_event" type="checkbox" value={code} defaultChecked={selectedEvents.includes(code)} /> {label}</label>
+                      ))}
+                    </fieldset>
+                  ) : null}
                   <label>{secretLabel}（留空不修改）<input name="secret" type="password" autoComplete="new-password" placeholder={plugin.hasSecret ? "已保存，输入新值可覆盖" : "请输入密钥"} /></label>
                   <label><input name="enabled" type="checkbox" defaultChecked={plugin.enabled} /> 启用插件</label>
                   <div className="inline-actions">
                     <button className="button button-primary" type="submit">保存配置</button>
-                    {plugin.code === "telegram" && plugin.enabled ? <button type="button" onClick={() => void testTelegram()}>发送测试通知</button> : null}
+                    {plugin.code.startsWith("notify-") && plugin.code !== "notify-admin-email" && plugin.enabled ? <button type="button" onClick={() => void testNotifyChannel(plugin)}>发送测试消息</button> : null}
+                    {plugin.code === "telegram-shop" && plugin.enabled ? <button type="button" onClick={() => void syncTelegramShop()}>同步商品到 Telegram</button> : null}
+                    <button type="button" onClick={() => void downloadPlugin(plugin.code)}>下载插件包</button>
+                    {cfg.custom === "true" ? <button type="button" onClick={() => void deleteCustomPlugin(plugin)}>删除自写插件</button> : null}
                   </div>
                 </form>
               );
@@ -3635,6 +3777,24 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
           </section>
         ) : null}
 
+
+        {section === "settings" && showFeature("general") ? (
+          <section className="card">
+            <h2 id="settings-general">系统设置总览</h2>
+            <p className="muted">本站品牌、交易规则、语言币种、客服与系统任务的真实状态汇总，点入口进入对应设置页修改。</p>
+            <ul className="list">
+              <li><div><strong>店铺与品牌</strong><small>{brandInfo ? `${brandInfo.brand?.brandName ?? brandInfo.tenant.name}（${brandInfo.tenant.slug}）· 模板 ${brandInfo.brand?.template ?? "simple"} · 域名 ${brandInfo.domains.length} 个` : "加载中…"}</small></div><Link className="button button-secondary" href="/settings/brand">品牌与域名设置</Link></li>
+              <li><div><strong>交易规则</strong><small>{commerce?.settings ? `运费${commerce.settings.shippingEnabled ? "启用" : "停用"} · 默认运费 ¥${(commerce.settings.defaultShippingMinor / 100).toFixed(2)} · 税费${commerce.settings.taxEnabled ? `启用 ${(commerce.settings.taxRateBps / 100).toFixed(2)}%` : "停用"} · 发票${commerce.settings.invoiceEnabled ? "允许" : "不允许"}` : "尚未保存交易规则"}</small></div><Link className="button button-secondary" href="/finance/commerce-rules">运费税费发票</Link></li>
+              <li><div><strong>语言与币种</strong><small>{localization?.settings ? `默认 ${localization.settings.defaultLocale} · 基础币种 ${localization.settings.baseCurrency} · 汇率 ${localization.rates.length} 条` : "使用默认语言币种"}</small></div><Link className="button button-secondary" href="/plugins/localization">多语言多币种</Link></li>
+              <li><div><strong>客服与售后</strong><small>{support ? `工单 ${support.tickets.length}（待处理 ${support.tickets.filter((t) => ["OPEN", "WAITING_SUPPORT"].includes(t.status)).length}）· 售后 ${support.afterSales.length}（待审 ${support.afterSales.filter((a) => a.status === "PENDING").length}）` : "加载中…"}</small></div><Link className="button button-secondary" href="/support">客服售后处理</Link></li>
+              <li><div><strong>插件与支付</strong><small>插件参数、登录与邮件在插件集成配置；支付方式与扫码监听设备在支付网关配置。</small></div><span className="inline-actions"><Link className="button button-secondary" href="/plugins/plugins">插件集成</Link><Link className="button button-secondary" href="/platform/plugin-market">插件市场</Link><Link className="button button-secondary" href="/orders/payment-gateways">支付网关</Link></span></li>
+              <li><div><strong>文件存储</strong><small>商品图片公开访问，数字文件私有签名下载；已上传 {storageAssets.length} 个文件。</small></div><Link className="button button-secondary" href="/settings/storage">图片与数字文件</Link></li>
+              <li><div><strong>系统任务与告警</strong><small>{jobs ? `Outbox ${jobs.outbox.length} · 死信 ${jobs.deadLetters.filter((d) => d.status === "OPEN").length} · 未处理告警 ${jobs.alerts.filter((a) => a.status === "OPEN").length} · 通知 ${jobs.notifications.length}` : "加载中…"}</small></div><Link className="button button-secondary" href="/system">系统任务</Link></li>
+              <li><div><strong>账号与权限</strong><small>个人名字头像、通知偏好与密码在个人设置；成员角色在店铺成员与权限。</small></div><span className="inline-actions"><Link className="button button-secondary" href="/profile">个人设置</Link><Link className="button button-secondary" href="/customers/members">成员权限</Link></span></li>
+              <li><div><strong>商品库选品</strong><small>中央商品库 {catalog.length} 个商品可选品上架。</small></div><Link className="button button-secondary" href="/settings/catalog">商品库选品</Link></li>
+            </ul>
+          </section>
+        ) : null}
 
         {section === "settings" && brandInfo && showFeature("brand") ? (
           <section className="card">
@@ -3837,9 +3997,12 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
           </section>
         ) : null}
 
-        {section === "overview" && analytics && showFeature("analytics") ? (
+        {section === "overview" && feature === "analytics" ? (
           <section className="card panel" id="analytics">
-            <div className="panel-head"><h2>数据分析报表</h2><small>近 {analytics.days} 天 · 周期在页首切换</small></div>
+            <div className="panel-head"><h2>数据分析报表</h2><label>统计周期 <select value={analyticsDays} onChange={(event) => setAnalyticsDays(Number(event.target.value))}><option value={7}>近 7 天</option><option value={30}>近 30 天</option><option value={90}>近 90 天</option><option value={365}>近 365 天</option></select></label></div>
+            {analyticsError ? <div className="alert alert-error">报表加载失败：{analyticsError}<button className="button button-secondary" type="button" style={{ marginLeft: 12 }} onClick={() => void load()}>重试</button></div> : null}
+            {!analytics && !analyticsError ? <p className="empty-note">正在加载报表数据；若长时间无数据，请确认当前账号有财务数据权限。</p> : null}
+            {analytics ? (<>
             <div className="stats-grid">
               <div><small>订单</small><strong>{analytics.summary.orders}</strong></div>
               <div><small>已支付订单</small><strong>{analytics.summary.paidOrders}</strong></div>
@@ -3867,6 +4030,12 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
                 ))}
               </ul>
             ) : <p className="empty-note">暂无低库存商品</p>}
+            <h3>每日趋势</h3>
+            <ul className="list">{analytics.trend.slice(-14).map((d) => <li key={d.date}><div><strong>{d.date}</strong><small>订单 {d.orders}</small></div><span className="status">¥{(d.revenueMinor / 100).toFixed(2)}</span></li>)}</ul>
+            <h3>订单状态分布</h3>
+            <ul className="list">{analytics.orderStatuses.map((x) => <li key={x.status}><div><strong>{statusLabel(x.status, locale)}</strong></div><span className="status">{x.count} 单</span></li>)}</ul>
+            <h3>客服工单</h3>
+            {analytics.supportTickets.length ? <ul className="list">{analytics.supportTickets.map((x) => <li key={x.status}><div><strong>{statusLabel(x.status, locale)}</strong></div><span className="status">{x.count}</span></li>)}</ul> : <p className="empty-note">暂无工单数据</p>}
             <h3>导出 CSV</h3>
             <div className="inline-actions">
               <button className="button button-secondary" type="button" onClick={() => void downloadExport("orders")}>导出订单</button>
@@ -3874,6 +4043,7 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
               <button className="button button-secondary" type="button" onClick={() => void downloadExport("customers")}>导出客户</button>
               <button className="button button-secondary" type="button" onClick={() => void downloadExport("finance")}>{tr("finance.export")}</button>
             </div>
+            </>) : null}
           </section>
         ) : null}
 
@@ -3959,44 +4129,89 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
           </section>
         ) : null}
 
-        {section === "support" && support && showFeature("support") ? (
+        {section === "support" && showFeature("support") ? (
           <section className="card">
             <h2 id="support">客服工单与售后</h2>
-            <h3>工单</h3>
-            {support.tickets.length === 0 ? <p className="muted">暂无工单。</p> : (
+            {!support ? <p className="muted">正在加载工单与售后数据…</p> : (<>
+            <div className="inline-actions">
+              <span className="status">工单 {support.tickets.length}</span>
+              <span className="status">待处理 {support.tickets.filter((t) => ["OPEN", "WAITING_SUPPORT"].includes(t.status)).length}</span>
+              <span className="status">售后 {support.afterSales.length}</span>
+              <span className="status">售后待审 {support.afterSales.filter((a) => a.status === "PENDING").length}</span>
+            </div>
+            <form className="compact-form" onSubmit={(e) => e.preventDefault()}>
+              <label>搜索工单/售后<input value={supportQuery} onChange={(e) => setSupportQuery(e.target.value)} placeholder="主题、邮箱、订单号、原因" /></label>
+              <label>工单状态
+                <select value={supportStatus} onChange={(e) => setSupportStatus(e.target.value)}>
+                  <option value="">全部状态</option><option value="OPEN">待处理</option><option value="WAITING_SUPPORT">等待客服</option><option value="WAITING_CUSTOMER">等待客户</option><option value="RESOLVED">已解决</option><option value="CLOSED">已关闭</option>
+                </select>
+              </label>
+            </form>
+            <h3>工单处理</h3>
+            {support.tickets.filter((t) => (!supportStatus || t.status === supportStatus) && (!supportQuery || `${t.subject} ${t.user.email} ${t.order?.orderNo ?? ""}`.includes(supportQuery))).length === 0 ? <p className="muted">暂无符合条件的工单。</p> : (
               <ul className="list">
-                {support.tickets.slice(0, 30).map((ticket) => (
+                {support.tickets.filter((t) => (!supportStatus || t.status === supportStatus) && (!supportQuery || `${t.subject} ${t.user.email} ${t.order?.orderNo ?? ""}`.includes(supportQuery))).slice(0, 50).map((ticket) => (
                   <li key={ticket.id}>
                     <div>
                       <strong>{ticket.subject}</strong>
-                      <small>{ticket.user.email} · {ticket.order?.orderNo ?? "无订单"} · {ticket.category} · {ticket.priority}</small>
-                      {ticket.messages.slice(-3).map((message) => <small key={message.id}>{message.senderType}{message.internalNote ? "（内部）" : ""}：{message.body}</small>)}
+                      <small>{ticket.user.email} · {ticket.order?.orderNo ?? "无订单"} · {ticket.category} · 优先级 {ticket.priority} · {ticket.messages.length} 条消息</small>
+                      <div className="inline-actions">
+                        <button type="button" onClick={() => setExpandedTicket(expandedTicket === ticket.id ? "" : ticket.id)}>{expandedTicket === ticket.id ? "收起对话" : "查看对话并回复"}</button>
+                        <button type="button" onClick={() => void resolveSupportTicket(ticket.id)}>标记解决</button>
+                      </div>
+                      {expandedTicket === ticket.id ? (<>
+                        <ul className="list">{ticket.messages.map((m) => <li key={m.id}><div><strong>{m.senderType === "CUSTOMER" ? "客户" : "客服"}{m.internalNote ? "（内部备注）" : ""}</strong><small>{m.body}</small></div></li>)}</ul>
+                        <form className="compact-form" onSubmit={(e) => void submitSupportReply(e, ticket.id)}>
+                          <label>回复内容<textarea name="message" required rows={3} placeholder="回复客户，或勾选内部备注只给内部看" /></label>
+                          <label>回复后状态
+                            <select name="status" defaultValue="WAITING_CUSTOMER">
+                              <option value="WAITING_CUSTOMER">等待客户</option><option value="WAITING_SUPPORT">等待客服</option><option value="OPEN">待处理</option><option value="RESOLVED">已解决</option><option value="CLOSED">关闭工单</option>
+                            </select>
+                          </label>
+                          <label><input name="internalNote" type="checkbox" /> 内部备注（客户不可见）</label>
+                          <button className="button button-primary" type="submit">发送回复</button>
+                        </form>
+                      </>) : null}
                     </div>
                     <StatusBadge status={ticket.status} />
-                    <button className="button" type="button" onClick={() => void replySupportTicket(ticket.id)}>回复</button>
-                    <button className="button" type="button" onClick={() => void resolveSupportTicket(ticket.id)}>解决</button>
                   </li>
                 ))}
               </ul>
             )}
-            <h3>售后申请</h3>
-            {support.afterSales.length === 0 ? <p className="muted">暂无售后申请。</p> : (
+            <h3>售后审核与退款</h3>
+            <p className="muted">批准仅退款或完成退货退款时，系统按原支付记录发起退款并以渠道结果收敛状态；未联调渠道不会虚报到账。</p>
+            {support.afterSales.filter((a) => !supportQuery || `${a.reason} ${a.user.email} ${a.order.orderNo}`.includes(supportQuery)).length === 0 ? <p className="muted">暂无符合条件的售后申请。</p> : (
               <ul className="list">
-                {support.afterSales.slice(0, 30).map((item) => (
+                {support.afterSales.filter((a) => !supportQuery || `${a.reason} ${a.user.email} ${a.order.orderNo}`.includes(supportQuery)).slice(0, 50).map((item) => (
                   <li key={item.id}>
                     <div>
                       <strong>{item.reason}</strong>
-                      <small>{item.user.email} · {item.order.orderNo} · {item.type} · 申请 {item.requestedAmountMinor ? `¥${(item.requestedAmountMinor / 100).toFixed(2)}` : "未填金额"}</small>
+                      <small>{item.user.email} · 订单 {item.order.orderNo}（¥{(item.order.totalMinor / 100).toFixed(2)}）· {item.type} · 申请 {item.requestedAmountMinor ? `¥${(item.requestedAmountMinor / 100).toFixed(2)}` : "未填金额"}</small>
+                      <form className="compact-form" onSubmit={(e) => e.preventDefault()}>
+                        <label>批准金额（元，可选）<input name="approvedAmount" type="number" min="0" step="0.01" defaultValue={item.requestedAmountMinor ? (item.requestedAmountMinor / 100).toFixed(2) : ""} /></label>
+                        <label>处理备注<input name="adminNote" placeholder="客户可见的处理说明" /></label>
+                        <div className="inline-actions">
+                          <button type="button" onClick={(e) => void submitAfterSales({ preventDefault: () => undefined, currentTarget: (e.currentTarget as HTMLButtonElement).form } as unknown as FormEvent<HTMLFormElement>, item.id, "APPROVED")}>批准</button>
+                          <button type="button" onClick={(e) => void submitAfterSales({ preventDefault: () => undefined, currentTarget: (e.currentTarget as HTMLButtonElement).form } as unknown as FormEvent<HTMLFormElement>, item.id, "WAITING_RETURN")}>待退货</button>
+                          <button type="button" onClick={(e) => void submitAfterSales({ preventDefault: () => undefined, currentTarget: (e.currentTarget as HTMLButtonElement).form } as unknown as FormEvent<HTMLFormElement>, item.id, "PROCESSING")}>处理中</button>
+                          <button type="button" onClick={(e) => void submitAfterSales({ preventDefault: () => undefined, currentTarget: (e.currentTarget as HTMLButtonElement).form } as unknown as FormEvent<HTMLFormElement>, item.id, "COMPLETED")}>完成/退款</button>
+                          <button type="button" onClick={(e) => void submitAfterSales({ preventDefault: () => undefined, currentTarget: (e.currentTarget as HTMLButtonElement).form } as unknown as FormEvent<HTMLFormElement>, item.id, "REJECTED")}>拒绝</button>
+                        </div>
+                      </form>
+                      <form className="compact-form" onSubmit={(e) => void submitInspect(e, item.id)}>
+                        <label>验货重新入库数量<input name="restockedQuantity" type="number" min="0" step="1" defaultValue="0" /></label>
+                        <label>换货差价（元，正补款负退款）<input name="exchangeDiff" type="number" step="0.01" defaultValue="0" /></label>
+                        <label>验货备注<input name="inspectionNote" /></label>
+                        <label><input name="complete" type="checkbox" defaultChecked /> 验货后完成售后</label>
+                        <button className="button" type="submit">验货入库</button>
+                      </form>
                     </div>
                     <StatusBadge status={item.status} />
-                    <button className="button" type="button" onClick={() => void updateAfterSales(item.id, "APPROVED")}>批准</button>
-                    <button className="button" type="button" onClick={() => void updateAfterSales(item.id, "WAITING_RETURN")}>待退货</button>
-                    <button className="button" type="button" onClick={() => void inspectAfterSales(item.id)}>验货入库</button><button className="button" type="button" onClick={() => void updateAfterSales(item.id, "COMPLETED")}>完成</button>
-                    <button className="button" type="button" onClick={() => void updateAfterSales(item.id, "REJECTED")}>拒绝</button>
                   </li>
                 ))}
               </ul>
             )}
+            </>)}
           </section>
         ) : null}
 
@@ -4082,9 +4297,24 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
         </section>
         ) : null}
 
-        {section === "system" && jobs && showFeature("jobs") ? (
+        {section === "system" ? (
           <section className="card">
-            <h2 id="jobs">Outbox、死信与任务告警</h2>
+            <h2 id="jobs">任务、死信与告警</h2>
+            {!jobs ? <p className="empty-note">正在加载任务数据；若长时间无数据，请确认当前账号有系统设置权限。</p> : (<>
+            <div className="stats-grid">
+              <div><small>Outbox 事件</small><strong>{jobs.outbox.length}</strong></div>
+              <div><small>待处理事件</small><strong>{jobs.outbox.filter((x) => x.status !== "PUBLISHED" && x.status !== "DONE").length}</strong></div>
+              <div><small>开放死信</small><strong>{jobs.deadLetters.filter((x) => x.status === "OPEN").length}</strong></div>
+              <div><small>未解决告警</small><strong>{jobs.alerts.filter((x) => x.status !== "RESOLVED").length}</strong></div>
+              <div><small>严重告警</small><strong>{jobs.alerts.filter((x) => x.severity === "CRITICAL" && x.status !== "RESOLVED").length}</strong></div>
+              <div><small>失败通知</small><strong>{jobs.notifications.filter((x) => x.status === "FAILED").length}</strong></div>
+            </div>
+            <div className="inline-actions">
+              <button type="button" onClick={() => void load()}>刷新</button>
+              <button type="button" disabled={noticeBusy} onClick={() => void markAllNoticesRead()}>告警全部已读</button>
+              <button type="button" disabled={noticeBusy} onClick={() => void clearNotices()}>清空告警</button>
+              <Link className="button button-secondary" href="/platform/messages">站内消息</Link>
+            </div>
             <h3>最近 Outbox 事件</h3>
             <ul className="list">
               {jobs.outbox.slice(0, 20).map((event) => (
@@ -4152,10 +4382,11 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
                 ))}
               </ul>
             )}
+            </>)}
           </section>
         ) : null}
 
-        {section === "platform" && feature && feature !== "merchant-review" && platformPermissions.includes("platform.tenants.read") ? (
+        {section === "platform" && feature && feature !== "merchant-review" && (platformPermissions.includes("platform.tenants.read") || permissions.includes("settings.manage")) ? (
           <section className="card">
             {showFeature("central-queue") ? (<>
             <h2 id="central-queue">总部履约队列</h2>
@@ -4205,7 +4436,29 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
               <>
                 {showFeature("hq-analytics") ? (<>
                 <h2 id="hq-analytics">总部经营分析</h2>
-                <p className="muted">订单 {operationsCenter.summary.orderCount} · 已支付 {operationsCenter.summary.paidOrderCount} · 销售额 ¥{(operationsCenter.summary.salesMinor / 100).toFixed(2)} · 退款 ¥{(operationsCenter.summary.refundMinor / 100).toFixed(2)} · 客户 {operationsCenter.summary.customerCount} · 复购客户 {operationsCenter.summary.repeatCustomerCount} · 低库存 {operationsCenter.summary.lowStockCount} · 待处理售后 {operationsCenter.summary.afterSalesPending}</p>
+                <div className="stats-grid">
+                  <div><small>订单</small><strong>{operationsCenter.summary.orderCount}</strong></div>
+                  <div><small>已支付订单</small><strong>{operationsCenter.summary.paidOrderCount}</strong></div>
+                  <div><small>销售额</small><strong>¥{(operationsCenter.summary.salesMinor / 100).toFixed(2)}</strong></div>
+                  <div><small>退款</small><strong>¥{(operationsCenter.summary.refundMinor / 100).toFixed(2)}</strong></div>
+                  <div><small>退款率</small><strong>{((operationsCenter.summary.refundRate ?? 0) * 100).toFixed(1)}%</strong></div>
+                  <div><small>客户 / 复购</small><strong>{operationsCenter.summary.customerCount} / {operationsCenter.summary.repeatCustomerCount}</strong></div>
+                  <div><small>采购成本</small><strong>¥{((operationsCenter.summary.purchaseCostMinor ?? 0) / 100).toFixed(2)}</strong></div>
+                  <div><small>供应商已付</small><strong>¥{((operationsCenter.summary.supplierPaidMinor ?? 0) / 100).toFixed(2)}</strong></div>
+                  <div><small>低库存</small><strong>{operationsCenter.summary.lowStockCount}</strong></div>
+                  <div><small>待处理售后</small><strong>{operationsCenter.summary.afterSalesPending}</strong></div>
+                  <div><small>分站总数 / 正常</small><strong>{tenants.length} / {tenants.filter((x) => x.status === "ACTIVE").length}</strong></div>
+                  <div><small>商家申请待审</small><strong>{businessCenter?.merchantApplications?.filter((x: any) => x.status === "PENDING").length ?? "-"}</strong></div>
+                </div>
+                <h3>消费客户排行</h3>
+                {operationsCenter.topCustomers.length ? <ul className="list">{operationsCenter.topCustomers.slice(0, 10).map((item: any) => <li key={item.email}><div><strong>{item.email}</strong><small>订单 {item.orders}</small></div><span className="status">¥{(item.amountMinor / 100).toFixed(2)}</span></li>)}</ul> : <p className="muted">暂无已支付客户数据。</p>}
+                <div className="inline-actions">
+                  <Link className="button button-secondary" href="/analytics">数据分析报表</Link>
+                  <Link className="button button-secondary" href="/platform/tenants">分站管理</Link>
+                  <Link className="button button-secondary" href="/platform/crm">客户关系</Link>
+                  <Link className="button button-secondary" href="/enterprise">企业经营中心</Link>
+                  <Link className="button button-secondary" href="/support">客服售后</Link>
+                </div>
                 </>) : null}
                 {showFeature("procurement") ? (<>
                 <h2 id="procurement">采购与供应商</h2>
@@ -4270,16 +4523,26 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
                 </>) : null}
                 {showFeature("crm") ? (<>
                 <h2 id="crm">客户关系管理</h2>
-                <ul className="list">{operationsCenter.topCustomers.map((item: any) => <li key={item.email}><div><strong>{item.email}</strong><small>订单 {item.orders} · 消费 ¥{(item.amountMinor / 100).toFixed(2)}</small></div><span className="status">{item.orders > 1 ? "复购" : "新客"}</span></li>)}</ul>
+                <div className="stats-grid">
+                  <div><small>客户总数</small><strong>{operationsCenter.summary.customerCount}</strong></div>
+                  <div><small>复购客户</small><strong>{operationsCenter.summary.repeatCustomerCount}</strong></div>
+                  <div><small>复购率</small><strong>{operationsCenter.summary.customerCount ? ((operationsCenter.summary.repeatCustomerCount / operationsCenter.summary.customerCount) * 100).toFixed(1) : "0.0"}%</strong></div>
+                  <div><small>跟进记录</small><strong>{operationsCenter.customerFollowUps.length}</strong></div>
+                </div>
+                <label>搜索客户或跟进<input value={pageQuery} onChange={(e) => setPageQuery(e.target.value)} placeholder="邮箱、标签、等级、记录" /></label>
+                <h3>客户消费排行</h3>
+                {operationsCenter.topCustomers.filter((item: any) => !pageQuery || item.email.includes(pageQuery)).length === 0 ? <p className="muted">暂无符合条件的客户。</p> : <ul className="list">{operationsCenter.topCustomers.filter((item: any) => !pageQuery || item.email.includes(pageQuery)).map((item: any) => <li key={item.email}><div><strong>{item.email}</strong><small>订单 {item.orders} · 消费 ¥{(item.amountMinor / 100).toFixed(2)} · 客单价 ¥{(item.amountMinor / Math.max(item.orders, 1) / 100).toFixed(2)}</small><div className="inline-actions"><Link href="/platform/messages">发站内消息</Link><Link href="/orders/order-list">查看订单</Link></div></div><span className="status">{item.orders > 1 ? "复购" : "新客"}</span></li>)}</ul>}
+                <h3>新增跟进</h3>
                 <form className="compact-form" onSubmit={(event) => void createBusinessRecord(event, "/v1/admin/operations-center/customer-follow-ups", ["customerEmail", "tag", "level", "source", "note"])}>
                   <label>客户邮箱<input name="customerEmail" type="email" required /></label>
-                  <label>标签<input name="tag" /></label>
-                  <label>等级<input name="level" /></label>
-                  <label>来源<input name="source" /></label>
+                  <label>标签<input name="tag" placeholder="如 高意向、待回访" /></label>
+                  <label>等级<select name="level" defaultValue=""><option value="">未定级</option><option>普通</option><option>重要</option><option>VIP</option></select></label>
+                  <label>来源<select name="source" defaultValue=""><option value="">未填写</option><option>商城订单</option><option>客服工单</option><option>活动</option><option>转介绍</option><option>其他</option></select></label>
                   <label>跟进记录<textarea name="note" required rows={3} /></label>
                   <button className="button button-primary">保存跟进</button>
                 </form>
-                <ul className="list">{operationsCenter.customerFollowUps.map((item: any) => <li key={item.id}><div><strong>{item.customerEmail}</strong><small>{item.tag ?? ""} · {item.level ?? ""} · {item.note}</small></div><span className="status">已记录</span></li>)}</ul>
+                <h3>跟进记录</h3>
+                {operationsCenter.customerFollowUps.filter((item: any) => !pageQuery || `${item.customerEmail} ${item.tag ?? ""} ${item.level ?? ""} ${item.note}`.includes(pageQuery)).length === 0 ? <p className="muted">暂无符合条件的跟进记录。</p> : <ul className="list">{operationsCenter.customerFollowUps.filter((item: any) => !pageQuery || `${item.customerEmail} ${item.tag ?? ""} ${item.level ?? ""} ${item.note}`.includes(pageQuery)).map((item: any) => <li key={item.id}><div><strong>{item.customerEmail}</strong><small>{[item.tag, item.level, item.source].filter(Boolean).join(" · ") || "未分类"} · {formatDateTime(item.createdAt, locale, timezone)}</small><small>{item.note}</small></div><span className="status">已记录</span></li>)}</ul>}
                 </>) : null}
               </>
             ) : null}
@@ -4298,6 +4561,38 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
                 </>) : null}
                 {showFeature("brands") ? (<>
                 <h2 id="brands">品牌管理</h2>
+                <div className="stats-grid"><div><small>品牌总数</small><strong>{nextCenter.brands.length}</strong></div></div>
+                <form className="compact-form" onSubmit={(event) => { void createBusinessRecord(event, "/v1/admin/next-center/brands", ["name", "description"]); }}>
+                  <h3>新增品牌</h3>
+                  <label>品牌名称<input name="name" required /></label>
+                  <label>品牌说明<textarea name="description" rows={3} /></label>
+                  <button className="button button-primary">保存品牌</button>
+                </form>
+                {nextCenter.brands.length === 0 ? <p className="muted">暂无品牌，新增后会显示在这里。</p> : <ul className="list">{nextCenter.brands.map((item: any) => <li key={item.id}><div><strong>{item.name}</strong><small>{item.description ?? "暂无说明"} · {formatDateTime(item.createdAt, locale, timezone)}</small></div><span className="status">品牌</span></li>)}</ul>}
+                </>) : null}
+                {showFeature("content-ads") ? (<>
+                <h2 id="content-ads">内容与广告</h2>
+                {!businessCenter ? <p className="empty-note">正在加载内容与广告数据。</p> : (<>
+                <div className="stats-grid">
+                  <div><small>内容总数</small><strong>{businessCenter.contentPages.length}</strong></div>
+                  <div><small>已发布</small><strong>{businessCenter.contentPages.filter((x: any) => x.status === "PUBLISHED").length}</strong></div>
+                  <div><small>广告总数</small><strong>{businessCenter.advertisements.length}</strong></div>
+                  <div><small>上线广告</small><strong>{businessCenter.advertisements.filter((x: any) => x.active).length}</strong></div>
+                  <div><small>广告点击</small><strong>{businessCenter.advertisements.reduce((sum: number, x: any) => sum + (x.clicks ?? 0), 0)}</strong></div>
+                </div>
+                <label>搜索内容或广告<input value={pageQuery} onChange={(e) => setPageQuery(e.target.value)} placeholder="标题、分类、位置" /></label>
+                <form key={editingContent?.id ?? "new-content"} className="compact-form" onSubmit={(event) => void saveContentPage(event)}>
+                  <h3>{editingContent ? `编辑内容：${editingContent.title}` : "新增内容 / 公告"}</h3>
+                  <label>标识 slug<input name="slug" required pattern="[a-z0-9][a-z0-9-]*" defaultValue={editingContent?.slug ?? ""} placeholder="如 shipping-policy" /></label>
+                  <label>标题<input name="title" required defaultValue={editingContent?.title ?? ""} /></label>
+                  <label>分类<input name="category" defaultValue={editingContent?.category ?? "公告"} /></label>
+                  <label>状态<select name="status" defaultValue={editingContent?.status ?? "PUBLISHED"}><option value="PUBLISHED">发布上线</option><option value="DRAFT">草稿</option><option value="OFFLINE">下线</option></select></label>
+                  <label>排序<input name="sortOrder" type="number" defaultValue={editingContent?.sortOrder ?? 0} /></label>
+                  <label>正文<textarea name="content" required rows={6} defaultValue={editingContent?.content ?? ""} /></label>
+                  <button className="button button-primary">{editingContent ? "保存修改" : "保存内容"}</button>
+                  {editingContent ? <button type="button" className="button" onClick={() => setEditingContent(null)}>取消编辑</button> : null}
+                </form>
+                {businessCenter.contentPages.filter((item: any) => !pageQuery || `${item.title} ${item.category} ${item.slug}`.includes(pageQuery)).length === 0 ? <p className="muted">暂无符合条件的内容。</p> : <ul className="list">{businessCenter.contentPages.filter((item: any) => !pageQuery || `${item.title} ${item.category} ${item.slug}`.includes(pageQuery)).map((item: any) => <li key={item.id}><div><strong>{item.title}</strong><small>{item.category} · /{item.slug} · 排序 {item.sortOrder}</small><div className="inline-actions"><button onClick={() => setEditingContent(item)}>编辑</button>{item.status !== "PUBLISHED" ? <button onClick={() => void contentPageAction(item, "publish")}>发布上线</button> : <button onClick={() => void contentPageAction(item, "offline")}>下线</button>}<button onClick={() => void contentPageAction(item, "delete")}>删除</button></div></div><StatusBadge status={item.status} /></li>)}</ul>}
                 <form key={editingAd?.id ?? "new-ad"} className="compact-form" onSubmit={(event) => void saveAdvertisement(event)}>
                   <h3>{editingAd ? `编辑广告：${editingAd.title}` : "新增广告"}</h3>
                   <label>标题<input name="title" required defaultValue={editingAd?.title ?? ""} /></label>
@@ -4313,6 +4608,8 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
                   {editingAd ? <button type="button" className="button" onClick={() => { setEditingAd(null); setAdImageAssetId(undefined); setAdImagePreview(null); }}>取消编辑</button> : null}
                 </form>
                 <ul className="list">{businessCenter.advertisements.map((item: any) => <li key={item.id}><div><strong>{item.title}</strong><small>{item.placement} · 点击 {item.clicks}</small><div className="inline-actions"><button onClick={() => { setEditingAd(item); setAdImageAssetId(undefined); setAdImagePreview(item.imageUrl ?? null); }}>编辑</button><button onClick={() => void toggleBusinessRecord("advertisements", item.id, !item.active)}>{item.active ? "下线停用" : "上线启用"}</button><button onClick={() => void deleteAdvertisement(item)}>删除</button></div></div><span className="status">{item.active ? "已上线" : "已下线"}</span></li>)}</ul>
+                
+                </>)}
                 </>) : null}
                 {showFeature("finance-ledger") ? (<>
                 <h2 id="finance-ledger">{tr("finance.ledger")}</h2>
@@ -4356,16 +4653,117 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
                 </form>
                 <ul className="list">{businessCenter.webhookEndpoints.map((item: any) => <li key={item.id}><div><strong>{item.name}</strong><small>{item.url} · {item.events}</small><div className="inline-actions"><button onClick={() => void toggleBusinessRecord("webhooks", item.id, !item.active)}>{item.active ? "停用" : "启用"}</button></div></div><span className="status">{item.active ? "启用" : "停用"}</span></li>)}</ul>
                 </>) : null}
+                {showFeature("plugin-market") ? (<>
+                <h2 id="plugin-market">插件市场</h2>
+                <p className="muted">插件可安装、下载插件包；也可安装自己写的插件（声明式 manifest：名称、版本、权限、事件、Webhook，服务端校验保存，不执行任意代码）。具体参数在「插件集成 / 支付网关」配置。</p>
+                <form className="compact-form" onSubmit={(e) => void installCustomPlugin(e)}>
+                  <h3>安装自写插件</h3>
+                  <label>插件包文件<input name="manifestFile" type="file" accept=".json,application/json" /></label>
+                  <label>或粘贴 manifest JSON<textarea name="manifest" rows={6} placeholder={'{"code":"my-plugin","name":"我的插件","version":"1.0.0","description":"说明","permissions":["orders.read"],"events":["order.paid"],"webhookUrl":"https://example.com/hook"}'} /></label>
+                  <label>插件密钥（可选，加密保存）<input name="secret" type="password" autoComplete="new-password" /></label>
+                  <button className="button button-primary" type="submit">安装自写插件</button>
+                </form>
+                <div className="inline-actions">
+                  <span className="status">目录 {nextCenter.pluginItems.length}</span>
+                  <span className="status">已安装 {nextCenter.pluginInstallations.filter((i: any) => i.active).length}</span>
+                  <Link className="button button-secondary" href="/plugins/plugins">去插件集成配置</Link>
+                  <Link className="button button-secondary" href="/orders/payment-gateways">去支付网关配置</Link>
+                </div>
+                <form className="compact-form" onSubmit={(e) => e.preventDefault()}>
+                  <label>搜索插件<input value={pluginQuery} onChange={(e) => setPluginQuery(e.target.value)} placeholder="名称、分类、说明" /></label>
+                </form>
+                <ul className="list">
+                  {nextCenter.pluginItems.filter((item: any) => !pluginQuery || `${item.name} ${item.category} ${item.description} ${item.code}`.includes(pluginQuery)).map((item: any) => {
+                    const installed = nextCenter.pluginInstallations.find((i: any) => i.pluginCode === item.code);
+                    return (
+                      <li key={item.id}>
+                        <div>
+                          <strong>{item.name}</strong>
+                          <small>{item.category} · v{item.version} · {item.code} · {item.description}{installed ? ` · 权限：${installed.permissions || "默认"}` : ""}</small>
+                          {installed ? (
+                            <div className="inline-actions">
+                              <button type="button" onClick={() => void updateOperationsRecord(`/v1/admin/next-center/plugin-installations/${installed.id}`, { active: !installed.active })}>{installed.active ? "停用插件" : "启用插件"}</button>
+                              <button type="button" onClick={() => void downloadPlugin(item.code)}>下载插件包</button>
+                              <Link href="/plugins/plugins">配置</Link>
+                            </div>
+                          ) : (
+                            <form className="compact-form" onSubmit={(e) => void createBusinessRecord(e, "/v1/admin/next-center/plugin-installations", ["pluginCode", "permissions"])}>
+                              <input name="pluginCode" type="hidden" value={item.code} />
+                              <label>授权权限（可选）<input name="permissions" placeholder="如 orders.read,notifications.send" /></label>
+                              <button className="button button-primary" type="submit">安装插件</button>
+                              <button type="button" onClick={() => void downloadPlugin(item.code)}>下载插件包</button>
+                            </form>
+                          )}
+                        </div>
+                        <span className="status">{installed ? (installed.active ? "已安装启用" : "已安装停用") : "未安装"}</span>
+                      </li>
+                    );
+                  })}
+                </ul>
+                </>) : null}
+                {showFeature("developer") ? (<>
+                <h2 id="developer">开发者与开放平台</h2>
+                <p className="muted">开放接口需 API Key（请求头 x-api-key）与对应权限：GET /v1/open/products（products.read）、GET /v1/open/orders（orders.read）、GET /v1/open/inventory（inventory.read）。密钥与 Webhook 在开放平台页管理。</p>
+                <div className="inline-actions">
+                  <span className="status">开发者应用 {nextCenter.developerApps.length}</span>
+                  <span className="status">待审核 {nextCenter.developerApps.filter((a: any) => a.status === "PENDING").length}</span>
+                  <span className="status">API 调用 {nextCenter.apiUsageLogs.length}</span>
+                  <span className="status">Webhook 投递 {nextCenter.webhookDeliveries.length}</span>
+                  <Link className="button button-secondary" href="/platform/open-platform">API Key 与 Webhook</Link>
+                </div>
+                <form className="compact-form" onSubmit={(e) => void createBusinessRecord(e, "/v1/admin/next-center/developer-apps", ["ownerEmail", "name", "description", "status"])}>
+                  <h3>登记开发者应用</h3>
+                  <label>开发者邮箱<input name="ownerEmail" type="email" required /></label>
+                  <label>应用名称<input name="name" required /></label>
+                  <label>应用说明<input name="description" /></label>
+                  <label>状态<select name="status" defaultValue="PENDING"><option value="PENDING">待审核</option><option value="APPROVED">已批准</option><option value="REJECTED">已拒绝</option><option value="DISABLED">已禁用</option></select></label>
+                  <button className="button button-primary" type="submit">保存应用</button>
+                </form>
+                {nextCenter.developerApps.length === 0 ? <p className="muted">暂无开发者应用。</p> : (
+                  <ul className="list">{nextCenter.developerApps.map((appItem: any) => (
+                    <li key={appItem.id}>
+                      <div><strong>{appItem.name}</strong><small>{appItem.ownerEmail} · {appItem.description ?? ""}</small>
+                        <div className="inline-actions">
+                          <button type="button" onClick={() => void updateOperationsRecord(`/v1/admin/next-center/developer-apps/${appItem.id}`, { status: "APPROVED" })}>批准</button>
+                          <button type="button" onClick={() => void updateOperationsRecord(`/v1/admin/next-center/developer-apps/${appItem.id}`, { status: "REJECTED" })}>拒绝</button>
+                          <button type="button" onClick={() => void updateOperationsRecord(`/v1/admin/next-center/developer-apps/${appItem.id}`, { status: "DISABLED" })}>禁用</button>
+                          <button type="button" onClick={() => void updateOperationsRecord(`/v1/admin/next-center/developer-apps/${appItem.id}`, { status: "PENDING" })}>改回待审核</button>
+                        </div>
+                      </div>
+                      <StatusBadge status={appItem.status} />
+                    </li>
+                  ))}</ul>
+                )}
+                <h3>最近 API 调用</h3>
+                {nextCenter.apiUsageLogs.length === 0 ? <p className="muted">暂无 API 调用记录。</p> : (
+                  <ul className="list">{nextCenter.apiUsageLogs.slice(0, 30).map((log: any) => <li key={log.id}><div><strong>{log.method} {log.path}</strong><small>{formatDateTime(log.createdAt, locale, timezone)}</small></div><span className="status">{log.statusCode}</span></li>)}</ul>
+                )}
+                <h3>Webhook 投递记录</h3>
+                {nextCenter.webhookDeliveries.length === 0 ? <p className="muted">暂无 Webhook 投递记录。</p> : (
+                  <ul className="list">{nextCenter.webhookDeliveries.slice(0, 30).map((d: any) => (
+                    <li key={d.id}><div><strong>{d.event}</strong><small>尝试 {d.attempts} 次{d.lastError ? ` · ${d.lastError}` : ""} · {formatDateTime(d.createdAt, locale, timezone)}</small>
+                      <div className="inline-actions"><button type="button" onClick={() => void api(`/v1/admin/next-center/webhook-deliveries/${d.id}/retry`, { method: "POST", body: "{}" }).then(() => load()).catch((e) => setError(e instanceof Error ? e.message : "重试失败"))}>重新投递</button></div>
+                    </div><StatusBadge status={d.status} /></li>
+                  ))}</ul>
+                )}
+                </>) : null}
                 {showFeature("messages") ? (<>
                 <h2 id="messages">站内消息</h2>
+                <div className="stats-grid">
+                  <div><small>消息总数</small><strong>{businessCenter.messages.length}</strong></div>
+                  <div><small>未读</small><strong>{businessCenter.messages.filter((x: any) => !x.readAt).length}</strong></div>
+                  <div><small>已读</small><strong>{businessCenter.messages.filter((x: any) => x.readAt).length}</strong></div>
+                  <div><small>接收客户</small><strong>{new Set(businessCenter.messages.map((x: any) => x.email)).size}</strong></div>
+                </div>
+                <label>搜索消息<input value={pageQuery} onChange={(e) => setPageQuery(e.target.value)} placeholder="邮箱、标题、分类、内容" /></label>
                 <form className="compact-form" onSubmit={(event) => void createBusinessRecord(event, "/v1/admin/business-center/messages", ["email", "category", "title", "content"])}>
                   <label>客户邮箱<input name="email" type="email" required /></label>
-                  <label>{tr("common.category")}<input name="category" defaultValue="系统通知" /></label>
+                  <label>{tr("common.category")}<select name="category" defaultValue="系统通知"><option>系统通知</option><option>订单通知</option><option>活动通知</option><option>售后通知</option><option>账户通知</option></select></label>
                   <label>标题<input name="title" required /></label>
                   <label>内容<textarea name="content" required rows={3} /></label>
                   <button className="button button-primary">发送站内消息</button>
                 </form>
-                <ul className="list">{businessCenter.messages.map((item: any) => <li key={item.id}><div><strong>{item.title}</strong><small>{item.email} · {item.category}</small></div><span className="status">{item.readAt ? "已读" : "未读"}</span></li>)}</ul>
+                {businessCenter.messages.filter((item: any) => !pageQuery || `${item.email} ${item.title} ${item.category} ${item.content}`.includes(pageQuery)).length === 0 ? <p className="muted">暂无符合条件的站内消息。</p> : <ul className="list">{businessCenter.messages.filter((item: any) => !pageQuery || `${item.email} ${item.title} ${item.category} ${item.content}`.includes(pageQuery)).slice(0, 50).map((item: any) => <li key={item.id}><div><strong>{item.title}</strong><small>{item.email} · {item.category} · {formatDateTime(item.createdAt, locale, timezone)}</small><small>{item.content}</small></div><span className="status">{item.readAt ? "已读" : "未读"}</span></li>)}</ul>}
                 </>) : null}
               </>
             ) : null}

@@ -36,6 +36,7 @@ import {
 import { decryptSecret, encryptSecret } from "../secret.js";
 import { resolveTenant } from "../tenant.js";
 import { decideLoginRiskAction } from "../login-anomaly.js";
+import { ADMIN_NOTIFY_CHANNELS, ADMIN_NOTIFY_EVENTS, assertAdminWebhookUrl, sendAdminWebhook } from "../admin-notify.js";
 import { createLoginRiskService } from "../login-risk-service.js";
 
 const planSchema = z.object({
@@ -251,9 +252,28 @@ export function registerMembershipPluginRoutes(
     const auth = await requireUser(req, prisma);
     const tenant = await resolveTenant(req, prisma, config);
     await requireTenantPermission(prisma, tenant, auth, "settings.manage");
-    const plugins = await withTenantTransaction(prisma, tenant.id, (tx) =>
-      tx.plugin.findMany({ where: { tenantId: tenant.id }, orderBy: { createdAt: "asc" } }),
-    );
+    const plugins = await withTenantTransaction(prisma, tenant.id, async (tx) => {
+      // 内置 Telegram Bot 通知已删除：管理员通知改企业微信/飞书/钉钉/
+      // 邮箱，Telegram 改为商城插件同步商品。旧插件记录直接清理。
+      await tx.plugin.deleteMany({ where: { tenantId: tenant.id, code: "telegram" } });
+      const defaults = [
+        { code: "smtp", name: "SMTP 邮件", type: "CUSTOM" as const, config: {} },
+        { code: "google", name: "Google 登录", type: "GOOGLE_OIDC" as const, config: {} },
+        ...Object.entries(ADMIN_NOTIFY_CHANNELS).map(([code, meta]) => ({
+          code, name: meta.name, type: "CUSTOM" as const,
+          config: { events: ADMIN_NOTIFY_EVENTS.join(","), recipients: "" },
+        })),
+        { code: "telegram-shop", name: "Telegram 商城", type: "TELEGRAM" as const, config: { chatId: "", shopUrl: "", syncLimit: "20" } },
+      ];
+      for (const item of defaults) {
+        await tx.plugin.upsert({
+          where: { tenantId_code: { tenantId: tenant.id, code: item.code } },
+          update: {},
+          create: { tenantId: tenant.id, ...item, enabled: false, config: item.config as never },
+        });
+      }
+      return tx.plugin.findMany({ where: { tenantId: tenant.id }, orderBy: { createdAt: "asc" } });
+    });
     return {
       items: plugins.map(({ encryptedSecret, ...plugin }) => ({
         ...plugin,
@@ -269,6 +289,7 @@ export function registerMembershipPluginRoutes(
     await requireTenantPermission(prisma, tenant, auth, "settings.manage");
     const body = pluginSchema.parse(req.body);
     assertOidcPluginConfig(body.type, body.enabled, body.config, config);
+    if (body.secret && body.code in ADMIN_NOTIFY_CHANNELS && body.code !== "notify-admin-email") assertAdminWebhookUrl(body.code, body.secret);
     const plugin = await withTenantTransaction(prisma, tenant.id, (tx) =>
       tx.plugin.upsert({
         where: { tenantId_code: { tenantId: tenant.id, code: body.code } },
@@ -309,6 +330,7 @@ export function registerMembershipPluginRoutes(
     const plugin = await withTenantTransaction(prisma, tenant.id, async (tx) => {
       const existing = await tx.plugin.findFirst({ where: { id: params.pluginId, tenantId: tenant.id } });
       if (!existing) throw notFound("插件不存在");
+      if (body.secret && existing.code in ADMIN_NOTIFY_CHANNELS && existing.code !== "notify-admin-email") assertAdminWebhookUrl(existing.code, body.secret);
       assertOidcPluginConfig(
         body.type ?? existing.type,
         body.enabled ?? existing.enabled,
@@ -354,7 +376,7 @@ export function registerMembershipPluginRoutes(
     const params = z.object({ code: z.string().min(1).max(80) }).parse(req.params);
     const body = z
       .object({
-        recipient: z.string().trim().min(1).max(200),
+        recipient: z.string().trim().max(200).default("admin"),
         message: z.string().trim().min(1).max(2000).default("LLX Store 测试通知"),
       })
       .parse(req.body ?? {});
@@ -380,8 +402,17 @@ export function registerMembershipPluginRoutes(
     );
 
     try {
-      let detail: Record<string, unknown> = { mode: "mock" };
-      if (plugin.type === "TELEGRAM") {
+      let detail: Record<string, unknown> = { mode: "live" };
+      if (plugin.code in ADMIN_NOTIFY_CHANNELS && plugin.code !== "notify-admin-email") {
+        if (!plugin.encryptedSecret) throw badRequest("Webhook 地址未配置");
+        await sendAdminWebhook({
+          code: plugin.code,
+          webhookUrl: decryptSecret(plugin.encryptedSecret, config.dataEncryptionKeyring, "plugin-secret"),
+          title: "LLX Store 管理员通知测试",
+          body: body.message,
+        });
+        detail = { mode: "live", channel: plugin.code };
+      } else if (plugin.type === "TELEGRAM") {
         const mode = configString(plugin.config, "mode") ?? "live";
         if (mode === "mock") {
           if (config.nodeEnv === "production") throw badRequest("生产环境不能使用 Telegram Mock 模式");
@@ -437,13 +468,150 @@ export function registerMembershipPluginRoutes(
     }
   });
 
+
+  // 插件包下载：市场插件与自写插件都可下载 manifest 包，含配置模板
+  // 与说明；不包含任何密钥。用户可改后重新上传安装。
+  app.get("/v1/admin/plugins/:code/download", async (req, reply) => {
+    const auth = await requireUser(req, prisma);
+    const tenant = await resolveTenant(req, prisma, config);
+    await requireTenantPermission(prisma, tenant, auth, "settings.manage");
+    const params = z.object({ code: z.string().min(1).max(80) }).parse(req.params);
+    const plugin = await withTenantTransaction(prisma, tenant.id, (tx) =>
+      tx.plugin.findUnique({ where: { tenantId_code: { tenantId: tenant.id, code: params.code } } }),
+    );
+    const cfg = (plugin?.config ?? {}) as Record<string, unknown>;
+    const manifest = {
+      code: params.code,
+      name: plugin?.name ?? params.code,
+      version: typeof cfg.version === "string" ? cfg.version : "1.0.0",
+      type: plugin?.type ?? "CUSTOM",
+      description: typeof cfg.description === "string" ? cfg.description : "",
+      permissions: typeof cfg.permissions === "string" ? cfg.permissions.split(",").map((x) => x.trim()).filter(Boolean) : [],
+      events: typeof cfg.events === "string" ? cfg.events.split(",").map((x) => x.trim()).filter(Boolean) : [],
+      webhookUrl: typeof cfg.webhookUrl === "string" ? cfg.webhookUrl : "",
+      configTemplate: Object.fromEntries(Object.keys(cfg).map((key) => [key, ""])),
+    };
+    const pack = {
+      manifest,
+      readme: `# ${manifest.name}\n\n插件代码：${manifest.code}，版本：${manifest.version}。\n在后台「插件市场 → 安装自写插件」粘贴或上传本文件即可安装；密钥在插件配置里单独填写，不写进插件包。`,
+    };
+    return reply
+      .header("content-type", "application/json; charset=utf-8")
+      .header("content-disposition", `attachment; filename="${params.code}.llx-plugin.json"`)
+      .send(JSON.stringify(pack, null, 2));
+  });
+
+  // 自写插件安装：声明式 manifest（名称/版本/权限/事件/Webhook），
+  // 服务端校验后保存为本店插件，可启用停用、下载、删除；不执行
+  // 任意代码，避免插件代码直接运行在服务器上。
+  app.post("/v1/admin/plugins/custom", async (req, reply) => {
+    const auth = await requireUser(req, prisma);
+    assertCsrf(req, auth);
+    const tenant = await resolveTenant(req, prisma, config);
+    await requireTenantPermission(prisma, tenant, auth, "settings.manage");
+    const body = z.object({
+      manifest: z.object({
+        code: z.string().trim().toLowerCase().regex(/^[a-z0-9][a-z0-9_-]{1,62}$/),
+        name: z.string().trim().min(1).max(120),
+        version: z.string().trim().min(1).max(32).default("1.0.0"),
+        description: z.string().trim().max(1000).default(""),
+        permissions: z.array(z.string().trim().max(80)).max(30).default([]),
+        events: z.array(z.string().trim().max(80)).max(30).default([]),
+        webhookUrl: z.string().trim().url().max(500).optional().or(z.literal("")),
+      }),
+      secret: z.string().trim().max(2000).optional(),
+    }).parse(req.body);
+    if (["smtp", "google", "telegram-shop", ...Object.keys(ADMIN_NOTIFY_CHANNELS)].includes(body.manifest.code)) {
+      throw badRequest("该插件代码为系统保留，不能用作自写插件");
+    }
+    if (body.manifest.webhookUrl && !body.manifest.webhookUrl.startsWith("https://")) {
+      throw badRequest("插件 Webhook 必须是 https 地址");
+    }
+    const plugin = await withTenantTransaction(prisma, tenant.id, (tx) =>
+      tx.plugin.upsert({
+        where: { tenantId_code: { tenantId: tenant.id, code: body.manifest.code } },
+        update: {
+          name: body.manifest.name, type: "CUSTOM",
+          config: { ...body.manifest, permissions: body.manifest.permissions.join(","), events: body.manifest.events.join(","), custom: "true" } as never,
+          encryptedSecret: body.secret ? encryptSecret(body.secret, config.dataEncryptionKeyring, "plugin-secret") : undefined,
+        },
+        create: {
+          tenantId: tenant.id, code: body.manifest.code, name: body.manifest.name, type: "CUSTOM", enabled: false,
+          config: { ...body.manifest, permissions: body.manifest.permissions.join(","), events: body.manifest.events.join(","), custom: "true" } as never,
+          encryptedSecret: body.secret ? encryptSecret(body.secret, config.dataEncryptionKeyring, "plugin-secret") : null,
+        },
+      }),
+    );
+    await writeTenantAudit(prisma, tenant.id, auth.user.id, "plugin.custom_installed", "Plugin", plugin.id, { code: plugin.code });
+    const { encryptedSecret, ...safe } = plugin;
+    return reply.code(201).send({ ...safe, hasSecret: Boolean(encryptedSecret) });
+  });
+
+  app.delete("/v1/admin/plugins/:pluginId", async (req) => {
+    const auth = await requireUser(req, prisma);
+    assertCsrf(req, auth);
+    const tenant = await resolveTenant(req, prisma, config);
+    await requireTenantPermission(prisma, tenant, auth, "settings.manage");
+    const params = z.object({ pluginId: z.string().min(1).max(128) }).parse(req.params);
+    const plugin = await withTenantTransaction(prisma, tenant.id, async (tx) => {
+      const existing = await tx.plugin.findFirst({ where: { id: params.pluginId, tenantId: tenant.id } });
+      if (!existing) throw notFound("插件不存在");
+      const cfg = (existing.config ?? {}) as Record<string, unknown>;
+      if (cfg.custom !== "true") throw badRequest("系统插件不能删除，可停用");
+      await tx.plugin.delete({ where: { id: existing.id } });
+      return existing;
+    });
+    await writeTenantAudit(prisma, tenant.id, auth.user.id, "plugin.custom_deleted", "Plugin", plugin.id, { code: plugin.code });
+    return { ok: true };
+  });
+
+  // Telegram 商城插件：把本店在售商品同步发送到 Telegram 频道/群。
+  app.post("/v1/admin/plugins/telegram-shop/sync-products", async (req) => {
+    const auth = await requireUser(req, prisma);
+    assertCsrf(req, auth);
+    const tenant = await resolveTenant(req, prisma, config);
+    await requireTenantPermission(prisma, tenant, auth, "settings.manage");
+    const body = z.object({ limit: z.number().int().min(1).max(50).default(20) }).parse(req.body ?? {});
+    const data = await withTenantTransaction(prisma, tenant.id, async (tx) => {
+      const plugin = await tx.plugin.findUnique({ where: { tenantId_code: { tenantId: tenant.id, code: "telegram-shop" } } });
+      const brand = await tx.tenantBrand.findUnique({ where: { tenantId: tenant.id } });
+      const products = await tx.product.findMany({
+        where: { tenantId: tenant.id, status: "ACTIVE", merchantId: null },
+        orderBy: [{ sortOrder: "asc" }, { createdAt: "desc" }],
+        take: body.limit,
+        select: { name: true, slug: true, priceMinor: true, currency: true, stock: true },
+      });
+      return { plugin, brand, products };
+    });
+    if (!data.plugin?.enabled) throw badRequest("Telegram 商城插件未启用");
+    if (!data.plugin.encryptedSecret) throw badRequest("Telegram Bot Token 未配置");
+    const cfg = (data.plugin.config ?? {}) as Record<string, unknown>;
+    const chatId = typeof cfg.chatId === "string" ? cfg.chatId.trim() : "";
+    if (!chatId) throw badRequest("Telegram 频道/群 Chat ID 未配置");
+    const shopUrl = typeof cfg.shopUrl === "string" && cfg.shopUrl.trim() ? cfg.shopUrl.trim().replace(/\/$/, "") : config.publicStorefrontUrl;
+    const lines = data.products.map((item, index) =>
+      `${index + 1}. ${item.name} — ${item.currency} ${(item.priceMinor / 100).toFixed(2)}${item.stock >= 999999999 ? "" : `（库存 ${item.stock}）`}\n${shopUrl}/products/${item.slug}`);
+    const text = [`${data.brand?.brandName ?? tenant.name} 商品同步`, "", ...(lines.length ? lines : ["暂无在售商品"]), "", `商城：${shopUrl}`].join("\n").slice(0, 4000);
+    const result = await sendTelegramMessage({
+      botToken: decryptSecret(data.plugin.encryptedSecret, config.dataEncryptionKeyring, "plugin-secret"),
+      chatId,
+      text,
+    });
+    await withTenantTransaction(prisma, tenant.id, (tx) =>
+      tx.pluginLog.create({
+        data: { tenantId: tenant.id, pluginId: data.plugin!.id, level: "info", event: "telegram-shop.synced", message: `已同步 ${data.products.length} 个商品到 Telegram`, detail: { messageId: result.messageId, count: data.products.length } as never },
+      }),
+    );
+    return { ok: true, count: data.products.length, messageId: result.messageId };
+  });
+
   app.get("/v1/auth/providers", async (req) => {
     const tenant = await resolveTenant(req, prisma, config);
     const plugins = await withTenantTransaction(prisma, tenant.id, (tx) =>
       tx.plugin.findMany({
         where: {
           tenantId: tenant.id,
-          type: { in: ["GOOGLE_OIDC", "QQ_LOGIN", "LLX_ID", "TELEGRAM"] },
+          type: { in: ["GOOGLE_OIDC", "QQ_LOGIN", "LLX_ID"] },
         },
         orderBy: { createdAt: "asc" },
         select: { code: true, name: true, type: true, enabled: true, config: true },
@@ -484,11 +652,11 @@ export function registerMembershipPluginRoutes(
     if (!plugin || !plugin.enabled) {
       throw new AppError(501, "IDENTITY_PROVIDER_NOT_CONFIGURED", "该登录方式尚未启用或配置");
     }
-    if (plugin.type === "QQ_LOGIN" || plugin.type === "TELEGRAM") {
+    if (plugin.type === "QQ_LOGIN") {
       throw new AppError(
         501,
         "IDENTITY_PROVIDER_NOT_CONFIGURED",
-        "QQ/Telegram 登录需要官方应用配置、回调域名和协议资料后才能启用",
+        "QQ 登录需要官方应用配置、回调域名和协议资料后才能启用",
       );
     }
     if (plugin.type !== "GOOGLE_OIDC" && plugin.type !== "LLX_ID") {

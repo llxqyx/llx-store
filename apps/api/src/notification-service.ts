@@ -2,7 +2,7 @@ import type { Notification, PrismaClient } from "@prisma/client";
 import type { ApiConfig } from "./config.js";
 import { withTenantTransaction } from "./db.js";
 import { AppError } from "./errors.js";
-import { sendTelegramMessage } from "./plugin-service.js";
+import { ADMIN_NOTIFY_CHANNELS, adminNotifyEventsOf, sendAdminWebhook } from "./admin-notify.js";
 import { decryptSecret } from "./secret.js";
 import { decodeDeliveryContent } from "./fulfillment-service.js";
 import { sendEmail } from "./email-service.js";
@@ -41,8 +41,8 @@ const eventTitles: Record<string, string> = {
 /** 除订单状态事件外、同样生成客户/管理员通知的支付事件。 */
 export const paymentNotificationEvents = [
   "payment.succeeded",
-  // 客户提交扫码付款凭证：客户收到「等待核验」，管理员 Telegram
-  // 收到提醒去后台核对到账；未登记时该事件曾在 Worker 进死信。
+  // 客户提交扫码付款凭证：客户收到「等待核验」，管理员通知渠道
+  // （企业微信/飞书/钉钉/邮箱）收到提醒去后台核对到账。
   "payment.qr_proof_submitted",
 ] as const;
 
@@ -123,8 +123,8 @@ export async function checkNotificationPreference(
     orderId: notification.orderId,
   }).category;
   if (!notification.userId) return { sent: false, category };
-  // 带 orderId 的非邮件通知是发给管理员的订单告警（如 Telegram
-  // adminChatId），不是发给订单客户本人，不按客户偏好过滤；
+  // 带 orderId 的非邮件通知是发给管理员的订单告警（企业微信等），
+  // 不是发给订单客户本人，不按客户偏好过滤；
   // 新创建的此类通知 userId 已置空，此处兼容历史行。
   if (notification.channel.toUpperCase() !== "EMAIL" && notification.orderId) {
     return { sent: false, category };
@@ -184,28 +184,42 @@ export async function sendNotification(
     });
     return { sent: true, category: preference.category };
   }
-  if (notification.channel === "TELEGRAM") {
+  const adminCode = Object.entries(ADMIN_NOTIFY_CHANNELS).find(([, meta]) => meta.channel === notification.channel)?.[0];
+  if (adminCode) {
     const plugin = notification.pluginId
       ? await withTenantTransaction(prisma, notification.tenantId, (tx) =>
-          tx.plugin.findFirst({
-            where: { id: notification.pluginId!, tenantId: notification.tenantId },
-          }),
+          tx.plugin.findFirst({ where: { id: notification.pluginId!, tenantId: notification.tenantId } }),
         )
       : null;
-    const pluginConfig = (plugin?.config ?? {}) as Record<string, unknown>;
-    if (pluginConfig.mode === "mock") {
-      if (config.nodeEnv === "production") {
-        throw new AppError(500, "TELEGRAM_MOCK_FORBIDDEN", "生产环境不能使用 Telegram Mock 模式");
-      }
+    if (!plugin?.enabled) throw new AppError(501, "ADMIN_NOTIFY_NOT_CONFIGURED", "管理员通知渠道未启用");
+    if (notification.channel === "ADMIN_EMAIL") {
+      const smtpPlugin = await withTenantTransaction(prisma, notification.tenantId, (tx) =>
+        tx.plugin.findFirst({ where: { tenantId: notification.tenantId, code: "smtp", enabled: true } }),
+      );
+      const smtpConfig = (smtpPlugin?.config ?? {}) as Record<string, unknown>;
+      const effectiveConfig = smtpPlugin ? {
+        ...config,
+        smtpHost: String(smtpConfig.host ?? ""),
+        smtpPort: Number(smtpConfig.port ?? 465),
+        smtpSecure: String(smtpConfig.secure ?? "true") === "true",
+        smtpUser: String(smtpConfig.username ?? ""),
+        smtpPassword: smtpPlugin.encryptedSecret ? decryptSecret(smtpPlugin.encryptedSecret, config.dataEncryptionKeyring, "plugin-secret") : undefined,
+        emailFrom: String(smtpConfig.fromEmail ?? smtpConfig.username ?? ""),
+      } : config;
+      await sendEmail(effectiveConfig, {
+        to: notification.recipient,
+        subject: notification.subject ?? "LLX Store 管理员通知",
+        text: notification.body,
+        fromName: String(smtpConfig.fromName ?? "林惜集团"),
+      });
       return { sent: true, category: preference.category };
     }
-    if (!plugin?.encryptedSecret) {
-      throw new AppError(501, "TELEGRAM_NOT_CONFIGURED", "Telegram Bot 尚未配置");
-    }
-    await sendTelegramMessage({
-      botToken: decryptSecret(plugin.encryptedSecret, config.dataEncryptionKeyring, "plugin-secret"),
-      chatId: notification.recipient,
-      text: notification.body,
+    if (!plugin.encryptedSecret) throw new AppError(501, "ADMIN_NOTIFY_NOT_CONFIGURED", "管理员通知 Webhook 未配置");
+    await sendAdminWebhook({
+      code: adminCode,
+      webhookUrl: decryptSecret(plugin.encryptedSecret, config.dataEncryptionKeyring, "plugin-secret"),
+      title: notification.subject ?? "LLX Store 管理员通知",
+      body: notification.body,
     });
     return { sent: true, category: preference.category };
   }
@@ -239,12 +253,12 @@ export async function processOrderNotificationEvent(
     if (!order) return null;
     const [brand, telegramPlugin, smtpPlugin, items, deliveries] = await Promise.all([
       tx.tenantBrand.findUnique({ where: { tenantId: event.tenantId } }),
-      tx.plugin.findFirst({ where: { tenantId: event.tenantId, type: "TELEGRAM", enabled: true } }),
+      tx.plugin.findMany({ where: { tenantId: event.tenantId, code: { in: Object.keys(ADMIN_NOTIFY_CHANNELS) }, enabled: true } }),
       tx.plugin.findFirst({ where: { tenantId: event.tenantId, code: "smtp" } }),
       tx.orderItem.findMany({ where: { tenantId: event.tenantId, orderId: order.id } }),
       tx.delivery.findMany({ where: { tenantId: event.tenantId, orderId: order.id } }),
     ]);
-    return { order, brand, telegramPlugin, smtpPlugin, items, deliveries };
+    return { order, brand, adminPlugins: telegramPlugin, smtpPlugin, items, deliveries };
   });
   if (!data) return { created: 0, sent: 0, skipped: 1 };
 
@@ -281,6 +295,7 @@ export async function processOrderNotificationEvent(
     pluginId?: string;
     userId: string | null;
     dedupeKey: string;
+    body?: string;
   }> = [];
   let preferenceSkipped = 0;
   if (emailEnabled || (!data.smtpPlugin && config.smtpHost)) {
@@ -304,22 +319,30 @@ export async function processOrderNotificationEvent(
       });
     }
   }
-  const telegramConfig = (data.telegramPlugin?.config ?? {}) as Record<string, unknown>;
-  const telegramChatId =
-    typeof telegramConfig.adminChatId === "string"
-      ? telegramConfig.adminChatId
-      : typeof telegramConfig.chatId === "string"
-        ? telegramConfig.chatId
-        : null;
-  if (data.telegramPlugin && telegramChatId) {
-    candidates.push({
-      channel: "TELEGRAM",
-      recipient: telegramChatId,
-      // 管理员告警不归属订单客户，避免按客户偏好误过滤。
-      userId: null,
-      pluginId: data.telegramPlugin.id,
-      dedupeKey: `${event.id}:TELEGRAM:${telegramChatId}`,
-    });
+  // 管理员通知与用户通知分开：只按管理员自设渠道与事件发送，
+  // 不附交付内容（卡密只发给客户本人）。
+  for (const plugin of data.adminPlugins) {
+    if (!adminNotifyEventsOf(plugin.config).includes(event.eventType)) continue;
+    const meta = ADMIN_NOTIFY_CHANNELS[plugin.code as keyof typeof ADMIN_NOTIFY_CHANNELS];
+    if (!meta) continue;
+    const cfg = (plugin.config ?? {}) as Record<string, unknown>;
+    const recipients = plugin.code === "notify-admin-email"
+      ? String(cfg.recipients ?? "").split(/[,;\s]+/).map((x) => x.trim()).filter((x) => x.includes("@"))
+      : [plugin.code];
+    for (const recipient of recipients) {
+      candidates.push({
+        channel: meta.channel,
+        recipient,
+        userId: null,
+        pluginId: plugin.id,
+        dedupeKey: `${event.id}:${meta.channel}:${recipient}`,
+        body: buildOrderNotification({
+          brandName, eventType: event.eventType, orderNo: data.order.orderNo,
+          totalMinor: data.order.totalMinor, currency: data.order.currency,
+          status: data.order.status, storefrontUrl: config.publicStorefrontUrl,
+        }).body,
+      });
+    }
   }
 
   let created = 0;
@@ -347,7 +370,7 @@ export async function processOrderNotificationEvent(
             category: "ORDER",
             recipient: candidate.recipient,
             subject: message.subject,
-            body: message.body,
+            body: candidate.body ?? message.body,
             dedupeKey: candidate.dedupeKey,
           },
         }),

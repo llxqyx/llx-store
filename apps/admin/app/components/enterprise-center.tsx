@@ -38,10 +38,12 @@ function List({
 export function EnterpriseCenter({
   data,
   onAction,
+  onCreate,
   locale = readStoredPreferences().locale,
 }: {
   data: any;
   onAction: (path: string) => void;
+  onCreate?: (event: any, path: string, fields: string[], numeric?: string[]) => void;
   locale?: SupportedLocale;
 }) {
   const tr = (key: string, vars?: Record<string, string | number>) => t(locale, key, vars);
@@ -53,7 +55,8 @@ export function EnterpriseCenter({
       </section>
     );
   }
-  const s = data.summary ?? {};
+  const ent = data.enterprise ?? data.summary ?? {};
+  const s = { ...(ent.analytics ?? {}), ...ent };
   const r = data.reconciliation ?? {};
   const m = data.monthly ?? {};
   const bi = data.bi ?? {};
@@ -197,6 +200,60 @@ export function EnterpriseCenter({
             })
           }
         />
+      </div>
+
+      <section className="card">
+        <h2>经营处理</h2>
+        <div className="stats-grid">
+          <div><small>客户数</small><strong>{s.customerCount ?? 0}</strong></div>
+          <div><small>库存总量</small><strong>{s.inventoryQuantity ?? 0}</strong></div>
+          <div><small>低库存</small><strong>{s.lowStockCount ?? 0}</strong></div>
+          <div><small>供应商应付</small><strong>{money(s.supplierPayableMinor)}</strong></div>
+          <div><small>库区 / 批次</small><strong>{ent.zones?.length ?? 0} / {ent.batches?.length ?? 0}</strong></div>
+          <div><small>自动化规则</small><strong>{ent.rules?.length ?? 0}</strong></div>
+          <div><small>安全事件</small><strong>{ent.events?.length ?? 0}</strong></div>
+          <div><small>商家子订单</small><strong>{ent.subOrders?.length ?? 0}</strong></div>
+        </div>
+        {onCreate ? (
+          <div className="grid">
+            <form className="compact-form" onSubmit={(e) => onCreate(e, "/v1/admin/enterprise-center/automation-rules", ["name", "trigger", "condition", "action", "retryLimit"], ["retryLimit"])}>
+              <h3>新增自动化规则</h3>
+              <label>规则名称<input name="name" required /></label>
+              <label>触发条件<input name="trigger" required placeholder="如 low-stock" /></label>
+              <label>条件说明<input name="condition" /></label>
+              <label>执行动作<input name="action" required placeholder="如 通知管理员补货" /></label>
+              <label>重试次数<input name="retryLimit" type="number" min="0" max="10" defaultValue="3" /></label>
+              <button className="button button-primary">保存规则</button>
+            </form>
+            <form className="compact-form" onSubmit={(e) => onCreate(e, "/v1/admin/enterprise-center/quotes", ["supplierName", "productName", "unitCostMinor", "minQuantity", "leadDays"], ["unitCostMinor", "minQuantity", "leadDays"])}>
+              <h3>新增供应商报价</h3>
+              <label>供应商<input name="supplierName" required /></label>
+              <label>商品<input name="productName" required /></label>
+              <label>单价（元）<input name="unitCostMinor" type="number" min="0" step="0.01" required /></label>
+              <label>起订量<input name="minQuantity" type="number" min="1" defaultValue="1" /></label>
+              <label>交期（天）<input name="leadDays" type="number" min="0" defaultValue="0" /></label>
+              <button className="button button-primary">保存报价</button>
+            </form>
+            <form className="compact-form" onSubmit={(e) => onCreate(e, "/v1/admin/enterprise-center/security-events", ["type", "detail"])}>
+              <h3>登记安全事件</h3>
+              <label>类型<input name="type" required placeholder="如 异常登录复核" /></label>
+              <label>详情<textarea name="detail" rows={3} /></label>
+              <button className="button button-primary">登记事件</button>
+            </form>
+          </div>
+        ) : null}
+        {ent.rules?.length ? (
+          <ul className="list">{ent.rules.map((x: any) => <li key={x.id}><div><strong>{x.name}</strong><small>{x.trigger} · {x.action} · 重试 {x.retryLimit} 次</small><div className="inline-actions"><button onClick={() => onAction(`/v1/admin/enterprise-center/automation-rules/${x.id}/run`)}>立即执行</button></div></div><span className="status">{x.enabled ? "启用" : "停用"}</span></li>)}</ul>
+        ) : <p className="muted">暂无自动化规则，可在上方新增。</p>}
+      </section>
+      <div className="grid">
+        <List title="客户分层" emptyText={empty} items={ent.customers ?? []} render={(x) => `${x.email} · ${x.segment ?? ""} · ${x.level ?? ""} · 订单 ${x.orders} · ${money(x.amountMinor)}`} />
+        <List title="供应商报价" emptyText={empty} items={ent.quotes ?? []} render={(x) => `${x.supplierName} · ${x.productName} · ${money(x.unitCostMinor)} · 起订 ${x.minQuantity} · 交期 ${x.leadDays} 天`} />
+        <List title="库存批次" emptyText={empty} items={ent.batches ?? []} render={(x) => `${x.batchNo} · 数量 ${x.quantity} · 可用 ${x.availableQuantity ?? x.quantity} · 锁定 ${x.lockedQuantity ?? 0}`} />
+        <List title="库区" emptyText={empty} items={ent.zones ?? []} render={(x) => `${x.name}${x.shelf ? ` · ${x.shelf}` : ""}${x.location ? ` · ${x.location}` : ""}`} />
+        <List title="自动化执行日志" emptyText={empty} items={ent.logs ?? []} render={(x) => `${x.status} · ${x.message ?? ""}`} />
+        <List title="安全事件" emptyText={empty} items={ent.events ?? []} render={(x) => `${x.type} · ${x.detail ?? ""}`} />
+        <List title="商家子订单" emptyText={empty} items={ent.subOrders ?? []} render={(x) => `${x.merchantName ?? ""} · ${x.status ?? ""} · ${money(x.lineTotalMinor ?? x.totalMinor)}`} />
       </div>
     </>
   );

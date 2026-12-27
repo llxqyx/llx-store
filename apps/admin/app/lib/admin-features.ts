@@ -4,13 +4,13 @@
 // 单功能模块（客服、系统任务、企业经营、域名、个人设置）直接用根路径。
 export const ADMIN_FEATURES = {
   products: ["product-list", "categories", "product-import", "coupons"],
-  orders: ["order-list", "qr-payments", "payment-gateways"],
+  orders: ["order-list", "qr-payments", "payment-gateways", "qr-listener-devices"],
   fulfillment: ["fulfillment-queue", "inventory", "suppliers"],
   customers: ["members", "engagement"],
   marketing: ["campaigns", "interactive"],
   finance: ["settlement", "commerce-rules"],
   plugins: ["membership", "plugins", "localization"],
-  settings: ["brand", "catalog", "storage"],
+  settings: ["general", "brand", "catalog", "storage"],
   platform: [
     "central-queue",
     "tenants",

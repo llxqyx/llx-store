@@ -15,7 +15,7 @@ import { extractEmailAddress, validateSmtpConfig } from "./smtp-config.js";
  */
 export async function sendEmail(
   config: ApiConfig,
-  input: { to: string; subject: string; text: string; fromName?: string },
+  input: { to: string; subject: string; text: string; html?: string; fromName?: string },
 ): Promise<{ messageId?: string; mock?: boolean }> {
   if (config.emailMock) {
     if (config.nodeEnv === "production") {
@@ -58,6 +58,7 @@ export async function sendEmail(
     to: input.to,
     subject: input.subject,
     text: input.text,
+    html: input.html,
   });
   return { messageId: result.messageId };
 }

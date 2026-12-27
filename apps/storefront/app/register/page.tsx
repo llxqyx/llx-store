@@ -51,7 +51,11 @@ export default function RegisterPage() {
         <h1>注册全局账号</h1>
         <p className="muted">同一账号可用于不同店铺，每个店铺会保留独立客户档案。</p>
         {error ? <div className="alert alert-error">{error}</div> : null}
-        {message ? <div className="alert alert-success">{message}</div> : null}
+        {message ? (
+          <div className="alert alert-success">
+            {message}。请打开邮箱，点击邮件里的「验证邮箱」按钮完成注册，然后再登录。
+          </div>
+        ) : null}
         {devToken ? (
           <div className="alert">
             验证信息已发送。

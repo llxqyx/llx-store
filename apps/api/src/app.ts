@@ -40,6 +40,7 @@ import { registerCommercialCenterRoutes } from "./routes/commercial-center.js";
 import { registerProfileRoutes } from "./routes/profile.js";
 import { requireUser } from "./auth.js";
 import { sendEmail } from "./notification-service.js";
+import { buildAuthEmail } from "./auth-email.js";
 import { runMaintenance } from "./maintenance-service.js";
 import { registerAuthRoutes, type AuthEmailInput } from "./routes/auth.js";
 import { resolveTenant } from "./tenant.js";
@@ -523,21 +524,8 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     options.sendAuthEmail ??
       (config.emailMock || (config.smtpHost && config.emailFrom)
         ? async ({ to, purpose, token }) => {
-            await sendEmail(config, {
-              to,
-              subject:
-                purpose === "EMAIL_VERIFICATION"
-                  ? "验证你的 LLX Store 邮箱"
-                  : purpose === "LOGIN_CHALLENGE"
-                    ? "LLX Store 登录验证码"
-                    : "重置你的 LLX Store 密码",
-              text:
-                purpose === "EMAIL_VERIFICATION"
-                  ? `你的邮箱验证令牌：${token}`
-                  : purpose === "LOGIN_CHALLENGE"
-                    ? `你的登录验证码：${token}，10 分钟内有效。如非本人操作，请尽快修改密码并启用两步验证。`
-                    : `你的密码重置令牌：${token}`,
-            });
+            const mail = buildAuthEmail(config.publicStorefrontUrl, purpose, token);
+            await sendEmail(config, { to, subject: mail.subject, text: mail.text, html: mail.html });
           }
         : undefined),
   );

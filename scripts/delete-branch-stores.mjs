@@ -82,7 +82,7 @@ const pgEnv = {
   // 管理员连接可用 Unix socket 形式 postgresql://postgres@/库名
   // （本机 peer 认证的超级用户，绕过 FORCE RLS 做全库备份）；
   // 主机名为空时走默认 socket 目录。
-  PGHOST: url.hostname || "/var/run/postgresql",
+  PGHOST: url.searchParams.get("host") || url.hostname || "/var/run/postgresql",
   PGPORT: url.port || "5432",
   PGDATABASE: decodeURIComponent(url.pathname.replace(/^\//, "")),
   PGUSER: decodeURIComponent(url.username),

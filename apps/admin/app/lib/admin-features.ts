@@ -6,7 +6,7 @@ export const ADMIN_FEATURES = {
   products: ["product-list", "categories", "product-import", "coupons"],
   orders: ["order-list", "qr-payments", "payment-gateways", "qr-listener-devices"],
   fulfillment: ["fulfillment-queue", "inventory", "suppliers"],
-  customers: ["members", "engagement"],
+  customers: ["registered-users", "members", "engagement"],
   marketing: ["campaigns", "interactive"],
   finance: ["settlement", "commerce-rules"],
   plugins: ["membership", "plugins", "localization"],

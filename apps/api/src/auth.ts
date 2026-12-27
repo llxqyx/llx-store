@@ -33,6 +33,7 @@ export type PlatformPermission =
   | "platform.tenants.read"
   | "platform.tenants.manage"
   | "platform.users.read"
+  | "platform.users.manage"
   | "platform.audit.read";
 
 const tenantPermissions: Record<TenantMemberRole, TenantPermission[]> = {
@@ -72,9 +73,10 @@ const platformPermissions: Record<PlatformAdmin["role"], PlatformPermission[]> =
     "platform.tenants.read",
     "platform.tenants.manage",
     "platform.users.read",
+    "platform.users.manage",
     "platform.audit.read",
   ],
-  ADMIN: ["platform.tenants.read", "platform.tenants.manage", "platform.users.read", "platform.audit.read"],
+  ADMIN: ["platform.tenants.read", "platform.tenants.manage", "platform.users.read", "platform.users.manage", "platform.audit.read"],
   SUPPORT: ["platform.tenants.read", "platform.users.read"],
 };
 

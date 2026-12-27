@@ -6,6 +6,7 @@ import { CommercialCenter } from "./commercial-center";
 import { DomainCenter } from "./domain-center";
 import { EnterpriseCenter } from "./enterprise-center";
 import { MerchantCenter } from "./merchant-center";
+import { PlatformUsers } from "./platform-users";
 import { ProfileSettings, type AdminProfile } from "./profile-settings";
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { StatusBadge } from "./ui";
@@ -456,6 +457,7 @@ const adminNavGroups: AdminNavGroup[] = [
     { id: "commerce-rules", label: "运费、税费与发票", href: "/finance/commerce-rules", icon: "receipt" },
   ]},
   { id: "users", label: "用户权限", icon: "users", items: [
+    { id: "registered-users", label: "已注册用户", href: "/customers/registered-users", icon: "users", note: "搜索 · 角色 · 冻结恢复" },
     { id: "customers", label: "店铺成员与权限", href: "/customers/members", icon: "users" },
     { id: "organization", label: "组织、部门与岗位", href: "/platform/organization", icon: "building" },
     { id: "engagement", label: "评价与积分", href: "/customers/engagement", icon: "message" },
@@ -496,7 +498,7 @@ const adminNavFlat: Array<AdminNavItem & { groupLabel: string; groupId: string }
 // 主/分店后台菜单分离：总部后台看全部；分站后台隐藏总部专属菜单，
 // 其余按套餐功能开关显示（基础版核心经营，专业版增长功能，企业版全开）。
 // 菜单隐藏只是界面分离，接口权限仍以后端校验为准。
-const HQ_ONLY_NAV = new Set(["platform", "tenants", "applications", "subscriptions", "commercial", "central-queue", "hq-analytics"]);
+const HQ_ONLY_NAV = new Set(["registered-users", "platform", "tenants", "applications", "subscriptions", "commercial", "central-queue", "hq-analytics"]);
 const NAV_FEATURE: Record<string, string> = {
   domains: "customDomain",
   descendants: "subtreeStats",
@@ -3194,6 +3196,17 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
       {section === "enterprise" ? <EnterpriseCenter data={enterpriseCenter} locale={locale} onAction={(path) => void runEnterpriseAction(path)} onCreate={(event, path, fields, numeric) => void createBusinessRecord(event, path, fields, numeric)} /> : null}
       {section === "domains" ? <DomainCenter request={api} locale={locale} /> : null}
       {section === "platform" && feature === "merchant-review" && (permissions.includes("settings.manage") || platformPermissions.length > 0) ? <MerchantCenter request={api} locale={locale} /> : null}
+      {section === "customers" && feature === "registered-users" ? (
+        platformPermissions.includes("platform.users.read") ? (
+          <PlatformUsers
+            request={api}
+            canManage={platformPermissions.includes("platform.users.manage")}
+            actorRole={me.platformAdmin?.role ?? null}
+          />
+        ) : (
+          <section className="card"><h2>已注册用户</h2><p className="muted">只有总部管理员可以查看和管理全站注册用户。</p></section>
+        )
+      ) : null}
       {section === "commercial" && me.tenant ? <CommercialCenter request={api} locale={locale} feature={feature} currentTenantSlug={me.tenant.slug} currentTenantName={me.tenant.name} /> : null}
       {section === "profile" ? (
         <ProfileSettings

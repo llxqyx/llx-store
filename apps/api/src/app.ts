@@ -40,6 +40,7 @@ import { registerForbiddenWordRoutes } from "./routes/forbidden-words.js";
 import { registerDomainMonitorRoutes } from "./routes/domain-monitor.js";
 import { registerCommercialCenterRoutes } from "./routes/commercial-center.js";
 import { registerProfileRoutes } from "./routes/profile.js";
+import { registerPlatformUserRoutes } from "./routes/platform-users.js";
 import { requireUser } from "./auth.js";
 import { sendEmail } from "./notification-service.js";
 import { buildAuthEmail } from "./auth-email.js";
@@ -536,6 +537,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
   registerAdminRoutes(app, prisma, config);
   registerAdminCatalogRoutes(app, prisma, config);
   registerProfileRoutes(app, prisma, config);
+  registerPlatformUserRoutes(app, prisma, platformPrisma);
 
   return app;
 }

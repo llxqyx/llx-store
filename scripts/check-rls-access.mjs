@@ -66,6 +66,9 @@ export const PLATFORM_ALLOWLIST = {
   ],
   "apps/api/src/routes/jobs.ts": [],
   "apps/api/src/outbox-service.ts": ["jobDeadLetter", "jobAlert"],
+  // 总部用户权限：跨店成员只读（迁移 20261227160000 的平台 SELECT 策略），
+  // 入口先经 platform.users.read/manage 校验，成员写回走租户事务。
+  "apps/api/src/routes/platform-users.ts": ["tenantMember", "tenant"],
 };
 
 const camel = (name) => name[0].toLowerCase() + name.slice(1);

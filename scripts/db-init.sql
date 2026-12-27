@@ -467,6 +467,12 @@ BEGIN
       CREATE POLICY "TenantMember_platform" ON "TenantMember" TO llx_platform
         USING ("tenantId" = NULLIF(current_setting('app.current_tenant_id', true), ''))
         WITH CHECK ("tenantId" = NULLIF(current_setting('app.current_tenant_id', true), ''));
+      -- 总部用户权限跨店成员只读（迁移 20261227160000）：仅 SELECT，
+      -- 写回走租户事务，不给 llx_platform 增加 UPDATE/DELETE。
+      DROP POLICY IF EXISTS "TenantMember_platform_select" ON "TenantMember";
+      CREATE POLICY "TenantMember_platform_select" ON "TenantMember"
+        FOR SELECT TO llx_platform
+        USING (true);
       DROP POLICY IF EXISTS "TenantBrand_platform" ON "TenantBrand";
       CREATE POLICY "TenantBrand_platform" ON "TenantBrand" TO llx_platform
         USING ("tenantId" = NULLIF(current_setting('app.current_tenant_id', true), ''))

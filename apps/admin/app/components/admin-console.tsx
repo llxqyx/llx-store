@@ -3633,8 +3633,8 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
                     </> : null}
                     {provider.type === "EPAY" ? <>
                       <label>易支付接口地址<input name="epayApiUrl" defaultValue={String(cfg.apiUrl ?? "")} placeholder="服务商提供的接口地址" /></label>
-                      <label>异步通知地址<input name="epayNotifyUrl" defaultValue={String(cfg.notifyUrl ?? "https://xqw.llxqy.me/v1/payments/epay/notify")} /></label>
-                      <label>同步返回地址<input name="epayReturnUrl" defaultValue={String(cfg.returnUrl ?? "https://xqw.llxqy.me/account")} /></label>
+                      <label>异步通知地址<input name="epayNotifyUrl" defaultValue={String(cfg.notifyUrl ?? "https://shop.example.com/v1/payments/epay/notify")} /></label>
+                      <label>同步返回地址<input name="epayReturnUrl" defaultValue={String(cfg.returnUrl ?? "https://shop.example.com/account")} /></label>
                       <label>签名方式<select name="epaySignType" defaultValue={String(cfg.signType ?? "MD5")}><option value="MD5">MD5</option><option value="RSA">RSA</option></select></label>
                     </> : null}
                     {["EPAY", "ALIPAY", "WECHAT_PAY"].includes(provider.type) ? <>
@@ -3667,8 +3667,8 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
                 <label>收款账户名称（码支付）<input name="accountName" placeholder="例如：集解" /></label>
                 <label>扫码付款说明（码支付）<input name="qrInstructions" placeholder="付款备注填写订单号" /></label>
                 <label>易支付接口地址<input name="epayApiUrl" placeholder="https://pay.example.com/submit.php" /></label>
-                <label>易支付异步通知地址<input name="epayNotifyUrl" placeholder="https://xqw.llxqy.me/v1/payments/epay/notify" /></label>
-                <label>易支付同步返回地址<input name="epayReturnUrl" placeholder="https://xqw.llxqy.me/account" /></label>
+                <label>易支付异步通知地址<input name="epayNotifyUrl" placeholder="https://shop.example.com/v1/payments/epay/notify" /></label>
+                <label>易支付同步返回地址<input name="epayReturnUrl" placeholder="https://shop.example.com/account" /></label>
                 <label>易支付签名方式<select name="epaySignType" defaultValue="MD5"><option value="MD5">MD5</option><option value="RSA">RSA</option></select></label>
                 <label>密钥（只写入，不回显）<input name="secret" type="password" /></label>
                 <label><input name="simulatedMode" type="checkbox" /> 模拟模式（支付宝/微信/易支付，仅非生产）</label>
@@ -3821,11 +3821,11 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
             {plugins.map((plugin) => {
               const cfg = plugin.config ?? {};
               const fields: Array<[string, string, string]> =
-                plugin.code === "telegram-shop" ? [["chatId", "Telegram 频道/群 Chat ID", "@频道用户名或 -100 开头 ID"], ["shopUrl", "商城地址", "https://xqw.llxqy.me"], ["botUsername", "Bot 用户名", ""]] :
+                plugin.code === "telegram-shop" ? [["chatId", "Telegram 频道/群 Chat ID", "@频道用户名或 -100 开头 ID"], ["shopUrl", "商城地址", "https://shop.example.com"], ["botUsername", "Bot 用户名", ""]] :
                 plugin.code === "notify-admin-email" ? [["recipients", "管理员邮箱（多个用逗号分隔）", "admin@example.com"]] :
                 plugin.code.startsWith("notify-") ? [] :
-                plugin.type === "GOOGLE_OIDC" || plugin.type === "LLX_ID" ? [["issuer", "Issuer 地址", ""], ["clientId", "Client ID", ""], ["redirectUri", "回调地址", "https://xqw.llxqy.me/v1/auth/oauth/callback"]] :
-                plugin.type === "QQ_LOGIN" ? [["appId", "QQ App ID", ""], ["redirectUri", "回调地址", "https://xqw.llxqy.me/v1/auth/qq/callback"]] :
+                plugin.type === "GOOGLE_OIDC" || plugin.type === "LLX_ID" ? [["issuer", "Issuer 地址", ""], ["clientId", "Client ID", ""], ["redirectUri", "回调地址", "https://shop.example.com/v1/auth/oauth/callback"]] :
+                plugin.type === "QQ_LOGIN" ? [["appId", "QQ App ID", ""], ["redirectUri", "回调地址", "https://shop.example.com/v1/auth/qq/callback"]] :
                 plugin.code === "smtp" ? [["host", "SMTP 服务器", "smtp.example.com"], ["port", "端口", "465"], ["username", "发件邮箱账号", ""], ["fromName", "发件人名称", "集解"], ["fromEmail", "发件邮箱", ""], ["secure", "SSL（true/false）", "true"]] :
                 plugin.code === "payment-epay" ? [["apiBaseUrl", "易支付接口地址", "https://pay.example.com"], ["merchantId", "商户 ID（PID）", ""], ["notifyUrl", "异步回调地址", ""], ["returnUrl", "同步返回地址", ""]] :
                 plugin.code === "payment-qr" ? [["accountName", "收款账户名", ""], ["instructions", "付款说明", "付款时请备注订单号"]] :
@@ -4525,7 +4525,7 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
                       <div className="inline-actions">
                         {tenant.status === "PENDING" ? <button onClick={() => void updateTenantStatus(tenant, "ACTIVE", "审核通过并开通")}>审核通过</button> : null}
                         {tenant.status === "PENDING" ? <button onClick={() => void updateTenantStatus(tenant, "SUSPENDED", "拒绝申请")}>拒绝申请</button> : null}
-                        {tenant.status === "ACTIVE" && tenant.slug !== "llxjt" ? <button onClick={() => void updateTenantStatus(tenant, "SUSPENDED", "停用店铺")}>停用</button> : null}
+                        {tenant.status === "ACTIVE" && tenant.slug !== tenantSlug ? <button onClick={() => void updateTenantStatus(tenant, "SUSPENDED", "停用店铺")}>停用</button> : null}
                         {tenant.status === "SUSPENDED" ? <button onClick={() => void updateTenantStatus(tenant, "ACTIVE", "重新开通")}>重新开通</button> : null}
                         {tenant.status === "SUSPENDED" ? <button onClick={() => void updateTenantStatus(tenant, "PENDING", "改回待审核")}>改回待审核</button> : null}
                       </div>

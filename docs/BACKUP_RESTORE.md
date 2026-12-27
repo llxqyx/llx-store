@@ -1,4 +1,4 @@
-# 林惜集团 备份与恢复指南
+# 示例商城 备份与恢复指南
 
 ## 1. 备份范围
 
@@ -30,8 +30,8 @@ npm run db:backup
 - 对应的 `.sha256` 校验文件与 `.manifest` 清单（大小/哈希/加密
   状态/归档条目数，不含主机与凭据；应与备份分离保存，恢复时核对）
 
-默认拒绝生产主机名（`llxqy.me`、`*.llxqy.me`、`*.llxqy.icu`、
-`llx-server`，可用 `BACKUP_DENY_HOSTS` 追加）与
+默认拒绝生产主机名（`example.com`、`*.example.com`、`*.example.com`、
+`生产主机名`，可用 `BACKUP_DENY_HOSTS` 追加）与
 `NODE_ENV=production`；已批准的生产备份窗口须显式设置
 `ALLOW_PRODUCTION_BACKUP=yes`。`BACKUP_RETENTION_DAYS` 控制保留
 天数（默认 14，0 为不清理；目录无 `.llx-backup-dir` 标记且非空时

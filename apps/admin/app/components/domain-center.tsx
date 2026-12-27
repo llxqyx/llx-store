@@ -10,12 +10,57 @@ type DomainItem = UnknownRecord & { id: string };
 type DraftValue = string | boolean;
 type Draft = Record<string, DraftValue>;
 
+interface StoreOpening extends UnknownRecord {
+  tenantId: string;
+  name: string;
+  slug: string;
+  kind: string;
+  state: string;
+  planCode?: string | null;
+  cycle?: string | null;
+  openedAt?: string | null;
+  expiresAt?: string | null;
+  graceEndsAt?: string | null;
+  daysRemaining?: number | null;
+  parentName?: string | null;
+  parentSlug?: string | null;
+  domainCount?: number;
+  primaryHostname?: string | null;
+}
+
 interface DomainCenterResponse extends UnknownRecord {
   items?: DomainItem[];
   stats?: UnknownRecord | null;
   policy?: UnknownRecord | null;
   isPlatformAdmin?: boolean;
   dns?: { cnameTarget?: string | null; configured?: boolean } | null;
+  stores?: StoreOpening[];
+  scope?: string;
+}
+
+const storeStateLabels: Record<string, string> = {
+  MAIN: "主站",
+  MERCHANT: "商家店铺",
+  ACTIVE: "已开通",
+  EXPIRING_SOON: "即将到期",
+  GRACE: "宽限期",
+  EXPIRED: "已过期",
+  SUSPENDED: "已暂停",
+  CANCELLED: "已取消",
+  PENDING: "待开通",
+};
+
+function storeStateClass(state: string): string {
+  if (state === "ACTIVE" || state === "MAIN") return "domain-pill domain-pill-ok";
+  if (state === "EXPIRING_SOON" || state === "GRACE" || state === "PENDING") return "domain-pill domain-pill-warn";
+  if (state === "EXPIRED" || state === "SUSPENDED" || state === "CANCELLED") return "domain-pill domain-pill-bad";
+  return "domain-pill";
+}
+
+function sslPillClass(status: string): string {
+  if (status === "VALID") return "domain-pill domain-pill-ok";
+  if (status === "EXPIRING" || status === "PENDING" || status === "UNKNOWN") return "domain-pill domain-pill-warn";
+  return "domain-pill domain-pill-bad";
 }
 
 export type DomainCenterRequest = <T>(path: string, init?: RequestInit) => Promise<T>;
@@ -56,12 +101,16 @@ const statusLabels: Record<string, string> = {
   UNBOUND: "已解绑",
   UNKNOWN: "未知",
   VALID: "正常",
+  PENDING_DNS: "待验证",
+  EXPIRING: "即将过期",
   VERIFIED: "已验证",
   VERIFYING: "验证中",
 };
 
 const typeLabels: Record<string, string> = {
   BRANCH: "分站域名",
+  SYSTEM_SUBDOMAIN: "系统子域名",
+  EXTERNAL: "外部域名",
   CUSTOM: "自有域名",
   HEADQUARTERS: "总部域名",
   HQ: "总部域名",
@@ -101,7 +150,10 @@ const statLabels: Record<string, string> = {
   sslErrorCount: "SSL 异常",
   sslExpired: "SSL 已过期",
   sslExpiringSoon: "SSL 即将过期",
-  sslPending: "SSL 待检测",
+  sslPending: "SSL 待配置",
+  sslValid: "SSL 正常",
+  sslInvalid: "SSL 异常",
+  tenantCount: "店铺数",
   system: "系统域名",
   systemCount: "系统域名",
   total: "域名总数",
@@ -418,9 +470,23 @@ export function DomainCenter({
   const [suffixConfig, setSuffixConfig] = useState<null | {
     suffix: string;
     config: { hostname: string; records: Array<{ type: string; host: string; value: string | null; purpose: string }>; reverseProxy: string; blocked: string[] };
-    detection?: { status: string; detail: string; probeHostname: string; checkedAt: string; certificate: string; note: string };
+    detection?: {
+      status: string; detail: string; probeHostname: string; checkedAt: string;
+      certificate: string; note: string;
+      certificateDetail?: {
+        status: string; ok: boolean; source: string; issuer?: string | null;
+        expiresAt?: string | null; subjectAltName?: string | null;
+        daysRemaining?: number | null; detail: string;
+      };
+    };
+    ok?: boolean;
+    dnsOk?: boolean;
+    certificateReady?: boolean;
   }>(null);
   const [seoDraft, setSeoDraft] = useState<Draft>({});
+  const [editHostname, setEditHostname] = useState("");
+  const [editType, setEditType] = useState("CUSTOM");
+  const [editExpiresAt, setEditExpiresAt] = useState("");
 
   const items = useMemo(() => (Array.isArray(data?.items) ? data.items.filter((item) => item && typeof item.id === "string") : []), [data]);
   const selectedItem = useMemo(
@@ -484,11 +550,19 @@ export function DomainCenter({
       setLoading(true);
       try {
         const query = new URLSearchParams({
+          scope: "platform",
           search: filters.search,
           status: filters.status,
           type: filters.type,
+          pageSize: "200",
         });
-        const result = await request<DomainCenterResponse>(`${BASE}?${query.toString()}`);
+        let result: DomainCenterResponse;
+        try {
+          result = await request<DomainCenterResponse>(`${BASE}?${query.toString()}`);
+        } catch {
+          query.set("scope", "tenant");
+          result = await request<DomainCenterResponse>(`${BASE}?${query.toString()}`);
+        }
         setData(result);
         // 可选后缀仅总部可管理；非总部视角接口返回 403 时隐藏该区，不影响域名列表。
         try {
@@ -524,7 +598,13 @@ export function DomainCenter({
   useEffect(() => {
     setSeoDraft(draftFromRecord(seoOriginal));
     setTransferSlug("");
-  }, [selectedItem?.id, seoOriginal]);
+    if (selectedItem) {
+      setEditHostname(hostnameOf(selectedItem));
+      setEditType(typeOf(selectedItem) || "CUSTOM");
+      const expires = text(selectedItem.expiresAt);
+      setEditExpiresAt(expires ? expires.slice(0, 10) : "");
+    }
+  }, [selectedItem?.id, seoOriginal]); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function run(key: string, action: () => Promise<unknown>, success: string) {
     setBusy(key);
@@ -628,14 +708,74 @@ export function DomainCenter({
     }, `${hostnameOf(item)}：${label}已完成`);
   }
 
+  async function deleteDomain(item: DomainItem) {
+    const hostname = hostnameOf(item);
+    const primary = item.isPrimary === true;
+    const typed = window.prompt(
+      `删除域名 ${hostname} 后记录、检测历史与监控配置一并清除，不可恢复。${primary ? "这是主域名，删除后将自动提升其他可用域名为新主域名；若无可用候选，总部可强制删除。" : ""}\n请输入完整域名确认删除：`,
+    );
+    if (typed === null) return;
+    if (typed.trim().toLowerCase() !== hostname.toLowerCase()) {
+      setError("输入的域名不一致，已取消删除");
+      return;
+    }
+    const path = `${BASE}/${encodeURIComponent(item.id)}`;
+    const ok = await run(
+      `${item.id}:delete`,
+      () => request(path, { method: "DELETE", body: JSON.stringify({ confirmHostname: hostname }) }),
+      `${hostname} 已删除`,
+    );
+    if (!ok && primary && data?.isPlatformAdmin
+      && window.confirm(`${hostname} 是唯一可用主域名，普通删除被拒绝。确认总部强制删除吗？删除后该店铺将无域名入口。`)) {
+      await run(
+        `${item.id}:delete-force`,
+        () => request(path, { method: "DELETE", body: JSON.stringify({ confirmHostname: hostname, force: true }) }),
+        `${hostname} 已强制删除`,
+      );
+    }
+  }
+
+  async function submitEditDomain(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!selectedItem) return;
+    const payload: UnknownRecord = {
+      hostname: editHostname.trim(),
+      domainType: editType,
+      expiresAt: editExpiresAt ? new Date(`${editExpiresAt}T23:59:59`).toISOString() : null,
+    };
+    await run(
+      `${selectedItem.id}:edit`,
+      async () => {
+        const result = await request<UnknownRecord>(`${BASE}/${encodeURIComponent(selectedItem.id)}`, {
+          method: "PATCH",
+          body: JSON.stringify(payload),
+        });
+        const ssl = asRecord(result.ssl);
+        if (ssl && text(ssl.detail)) {
+          return { ...result, message: `域名已保存。自动 SSL 实测：${text(ssl.detail)}` };
+        }
+        if (result.dnsRecord) {
+          const record = asRecord(result.dnsRecord);
+          return {
+            ...result,
+            message: `域名已保存，等待所有权验证：请添加 TXT 记录 ${text(record.host)} → ${text(record.value)}，生效后点“验证”。`,
+          };
+        }
+        return result;
+      },
+      "域名已保存",
+    );
+  }
+
   async function submitBulk(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!selectedIds.length) {
       setError("请先勾选要批量处理的域名");
       return;
     }
-    const actionLabel = bulkAction === "CHECK_DNS" ? "检测 DNS" : bulkAction === "CHECK_SSL" ? "检测 SSL" : bulkAction === "VERIFY" ? "验证" : bulkAction === "FREEZE" ? "冻结" : bulkAction === "UNFREEZE" ? "解冻" : "解绑";
-    if (["FREEZE", "UNBIND"].includes(bulkAction) && !window.confirm(`确认批量${actionLabel} ${selectedIds.length} 个域名吗？`)) return;
+    const actionLabel = bulkAction === "CHECK_DNS" ? "检测 DNS" : bulkAction === "CHECK_SSL" ? "检测 SSL" : bulkAction === "VERIFY" ? "验证" : bulkAction === "FREEZE" ? "冻结" : bulkAction === "UNFREEZE" ? "解冻" : bulkAction === "DELETE" ? "删除" : "解绑";
+    if (["FREEZE", "UNBIND", "DELETE"].includes(bulkAction)
+      && !window.confirm(`确认批量${actionLabel} ${selectedIds.length} 个域名吗？${bulkAction === "DELETE" ? "删除后记录不可恢复。" : ""}`)) return;
     const ok = await run(
       "bulk",
       () => post(`${BASE}/bulk`, { ids: selectedIds, action: bulkAction }),
@@ -702,11 +842,13 @@ export function DomainCenter({
     try {
       const result = await post(`${BASE}/system-suffixes/${encodeURIComponent(item.id)}/resolution-check`, { prefix: "shop" }) as typeof suffixConfig & { ok?: boolean };
       setSuffixConfig(result);
-      if (result.ok && result.detection?.status === "OK") {
-        setMessage(`后缀 ${item.suffix} 泛解析检测通过：${result.detection.detail}（仅检测，未改动任何 DNS）`);
+      if (result.ok) {
+        setMessage(`后缀 ${item.suffix} 检测通过：泛解析与泛域名证书均已实际生效（仅检测，未改动任何 DNS）`);
       } else {
         setMessage(null);
-        setError(`后缀 ${item.suffix} 泛解析检测未通过（${result.detection?.status ?? "未返回结果"}）：${result.detection?.detail ?? "请按提示配置后重新检测"}`);
+        const dnsPart = result.detection?.status === "OK" ? "泛解析已生效" : `泛解析未生效（${result.detection?.status ?? "未返回结果"}）`;
+        const certPart = result.certificateReady ? "泛证书已实际生效" : "泛证书未实际生效";
+        setError(`后缀 ${item.suffix} 检测未全部通过：${dnsPart}，${certPart}。详情见下方检测结果，不要视为已可自动启用 HTTPS。`);
       }
     } catch (checkError) {
       setError(checkError instanceof Error ? checkError.message : "解析检测失败");
@@ -824,6 +966,57 @@ export function DomainCenter({
         )}
       </section>
 
+      <section className="card" aria-labelledby="domain-stores-title">
+        <div className="domain-section-head">
+          <div>
+            <h2 id="domain-stores-title">下级分站开通与到期</h2>
+            <p className="muted">
+              {data?.scope === "platform"
+                ? "全部店铺的开通时间、套餐与到期状态；主站无套餐订阅，商家店铺单独标注。"
+                : "本店下级分站的开通时间、套餐与到期状态。"}
+            </p>
+          </div>
+          <span className="status">{(data?.stores ?? []).length} 个店铺</span>
+        </div>
+        {(data?.stores ?? []).length ? (
+          <div className="domain-store-grid">
+            {(data?.stores ?? []).map((store) => (
+              <article key={store.tenantId} className="domain-store-card">
+                <div className="domain-store-head">
+                  <div>
+                    <strong>{store.name}</strong>
+                    <small>{store.slug}{store.parentSlug ? ` · 上级 ${store.parentName ?? store.parentSlug}` : ""}</small>
+                  </div>
+                  <span className={storeStateClass(store.state)}>
+                    {storeStateLabels[store.state] ?? store.state}
+                  </span>
+                </div>
+                <dl className="domain-store-meta">
+                  <div><dt>类型</dt><dd>{store.kind === "MAIN" ? "主站" : store.kind === "MERCHANT" ? "商家店铺" : "分站"}</dd></div>
+                  <div><dt>套餐</dt><dd>{store.planCode ? `${store.planCode}${store.cycle ? ` · ${store.cycle === "YEARLY" ? "年付" : "月付"}` : ""}` : "—"}</dd></div>
+                  <div><dt>开通时间</dt><dd>{dateText(store.openedAt)}</dd></div>
+                  <div>
+                    <dt>到期时间</dt>
+                    <dd>
+                      {dateText(store.expiresAt)}
+                      {typeof store.daysRemaining === "number" && store.expiresAt
+                        ? store.daysRemaining >= 0
+                          ? `（剩 ${store.daysRemaining} 天）`
+                          : `（已过期 ${Math.abs(store.daysRemaining)} 天）`
+                        : ""}
+                    </dd>
+                  </div>
+                  <div><dt>主域名</dt><dd>{store.primaryHostname ?? "未设置"}</dd></div>
+                  <div><dt>域名数</dt><dd>{store.domainCount ?? 0}</dd></div>
+                </dl>
+              </article>
+            ))}
+          </div>
+        ) : (
+          <p className="muted">暂无下级分站。客户在个人中心申请分店并付款确认后，这里会显示开通与到期状态。</p>
+        )}
+      </section>
+
       <DomainMonitorPanel request={request} isPlatformAdmin={Boolean(data?.isPlatformAdmin)} />
 
       <section className={`card domain-dns ${dnsConfigured ? "" : "domain-dns-warning"}`} aria-labelledby="domain-dns-title">
@@ -850,11 +1043,11 @@ export function DomainCenter({
       <div className="grid domain-top-grid">
         <section className="card">
           <h2>{tr("domain.assignSystem")}</h2>
-          <p className="muted">填写自己想要的前缀，例如 abc，系统域名为 abc.llxqy.icu；留空则自动分配。</p>
+          <p className="muted">填写自己想要的前缀，例如 abc，系统域名为 abc.example.com；留空则自动分配。</p>
           <form onSubmit={allocateSystem}>
             <label>
               域名前缀（可选）
-              <input value={systemLabel} onChange={(event) => setSystemLabel(event.target.value)} placeholder="例如：abc（生成 abc.llxqy.icu）" autoComplete="off" />
+              <input value={systemLabel} onChange={(event) => setSystemLabel(event.target.value)} placeholder="例如：abc（生成 abc.example.com）" autoComplete="off" />
             </label>
             <button className="button button-primary" type="submit" disabled={busy !== null}>
               {busy === "allocate-system" ? tr("domain.assigning") : tr("domain.assignSystem")}
@@ -936,6 +1129,7 @@ export function DomainCenter({
                             <option value="FREEZE">{tr("domain.freeze")}</option>
               <option value="UNFREEZE">{tr("domain.unfreeze")}</option>
               <option value="UNBIND">{tr("domain.unbind")}</option>
+              <option value="DELETE">删除域名</option>
             </select>
           </label>
           <button className="button button-secondary" type="submit" disabled={busy !== null || !selectedIds.length}>
@@ -986,7 +1180,15 @@ export function DomainCenter({
                         <div className="domain-badges">
                           {primary ? <span className="status domain-primary">主域名</span> : null}
                           <span className="status">{typeText(typeOf(item))}</span>
-                          <span className="status">{statusText(item.status, locale)}</span>
+                          <span className="status">{statusText(item.domainStatus ?? item.status, locale)}</span>
+                          <span className={sslPillClass(text(item.sslStatus))}>
+                            SSL {statusText(item.sslStatus, locale)}
+                          </span>
+                          {asRecord(item.store).state ? (
+                            <span className={storeStateClass(text(asRecord(item.store).state))}>
+                              {storeStateLabels[text(asRecord(item.store).state)] ?? text(asRecord(item.store).state)}
+                            </span>
+                          ) : null}
                         </div>
                       </div>
 
@@ -999,7 +1201,24 @@ export function DomainCenter({
                         <div><dt>最近检测</dt><dd>{dateText(checkedAt)}</dd></div>
                         <div><dt>创建时间</dt><dd>{dateText(item.createdAt)}</dd></div>
                         <div><dt>更新时间</dt><dd>{dateText(item.updatedAt)}</dd></div>
+                        <div><dt>开通时间</dt><dd>{dateText(asRecord(item.store).openedAt)}</dd></div>
+                        <div>
+                          <dt>套餐到期</dt>
+                          <dd>
+                            {dateText(asRecord(item.store).expiresAt)}
+                            {typeof asRecord(item.store).daysRemaining === "number" && asRecord(item.store).expiresAt
+                              ? Number(asRecord(item.store).daysRemaining) >= 0
+                                ? `（剩 ${String(asRecord(item.store).daysRemaining)} 天）`
+                                : `（已过期 ${Math.abs(Number(asRecord(item.store).daysRemaining))} 天）`
+                              : ""}
+                          </dd>
+                        </div>
+                        <div><dt>套餐</dt><dd>{text(asRecord(item.store).planCode) || "—"}</dd></div>
+                        <div><dt>域名注册到期</dt><dd>{dateText(item.expiresAt)}</dd></div>
                       </dl>
+                      {text(asRecord(item.lastSslDetail).note) ? (
+                        <p className="domain-ssl-note">SSL 说明：{text(asRecord(item.lastSslDetail).note)}</p>
+                      ) : null}
 
                       {itemError ? <p className="domain-item-error">异常：{itemError}</p> : null}
                       {Object.keys(dnsRecord).length ? (
@@ -1021,7 +1240,9 @@ export function DomainCenter({
                           <button type="button" disabled={busy !== null} onClick={() => void itemAction(item, "freeze", "冻结", `确认冻结 ${hostname} 吗？冻结后该域名可能无法访问。`)}>{tr("domain.freeze")}</button>
                         )}
                         <button type="button" disabled={busy !== null} onClick={() => setSelectedId(item.id)}>{tr("domain.detailsSeoTransfer")}</button>
+                        <button type="button" disabled={busy !== null} onClick={() => setSelectedId(item.id)}>编辑域名</button>
                         <button className="domain-danger-button" type="button" disabled={busy !== null} onClick={() => void itemAction(item, "unbind", "解绑", `确认解绑 ${hostname} 吗？解绑后需重新申请和验证。`)}>{tr("domain.unbind")}</button>
+                        <button className="domain-danger-button" type="button" disabled={busy !== null} onClick={() => void deleteDomain(item)}>删除域名</button>
                       </div>
                     </li>
                   );
@@ -1039,6 +1260,57 @@ export function DomainCenter({
           <p className="muted">
             {tenantNameOf(selectedItem) || "所属店铺未返回"} · {typeText(typeOf(selectedItem))} · {statusText(selectedItem.status, locale)} · DNS {nestedStatus(selectedItem, ["dnsStatus", "dnsState"], "dns")} · SSL {nestedStatus(selectedItem, ["sslStatus", "sslState", "certificateStatus"], "ssl")}
           </p>
+
+          <form className="domain-edit-form" onSubmit={submitEditDomain}>
+            <h3>编辑域名</h3>
+            <p className="muted">
+              改主机名后旧验证与检测结论作废：系统子域名直接激活并自动实测 SSL；
+              自有/外部域名回到待验证，需按新 TXT 记录完成验证。
+            </p>
+            <div className="domain-form-grid">
+              <label>
+                完整域名
+                <input
+                  value={editHostname}
+                  onChange={(event) => setEditHostname(event.target.value.toLowerCase())}
+                  placeholder="例如：abc.example.com 或 shop.example.com"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  required
+                />
+              </label>
+              <label>
+                域名类型
+                <select value={editType} onChange={(event) => setEditType(event.target.value)}>
+                  <option value="SYSTEM_SUBDOMAIN">系统子域名（分站/商家后缀）</option>
+                  <option value="CUSTOM">自有域名</option>
+                  <option value="EXTERNAL">外部域名</option>
+                </select>
+              </label>
+              <label>
+                域名注册到期（可选）
+                <input
+                  type="date"
+                  value={editExpiresAt}
+                  onChange={(event) => setEditExpiresAt(event.target.value)}
+                />
+              </label>
+            </div>
+            <div className="inline-actions domain-actions">
+              <button className="button button-primary" type="submit" disabled={busy !== null}>
+                {busy === `${selectedItem.id}:edit` ? "保存中…" : "保存域名修改"}
+              </button>
+              <button
+                className="domain-danger-button"
+                type="button"
+                disabled={busy !== null}
+                onClick={() => void deleteDomain(selectedItem)}
+              >
+                删除域名
+              </button>
+            </div>
+          </form>
 
           <div className="grid domain-detail-grid">
             <div className="domain-subcard">
@@ -1115,7 +1387,7 @@ export function DomainCenter({
           <div className="domain-section-head">
             <div>
               <h2 id="domain-suffix-title">域名后缀池（分站 / 商家）</h2>
-              <p className="muted">分站后缀默认 llxqy.icu、商家后缀默认 llxqy.online，两池分开管理、互不可选；停用或删除只影响新申请，已分配域名不受影响。每个池至少保留一个启用后缀。</p>
+              <p className="muted">分站后缀默认 example.com、商家后缀默认 example.net，两池分开管理、互不可选；停用或删除只影响新申请，已分配域名不受影响。每个池至少保留一个启用后缀。</p>
             </div>
             <span className="status">{suffixes.filter((item) => item.enabled).length} 个启用</span>
           </div>
@@ -1135,8 +1407,8 @@ export function DomainCenter({
             <label>
               用途
               <select value={newSuffixPurpose} onChange={(event) => setNewSuffixPurpose(event.target.value)}>
-                <option value="BRANCH">分站后缀（默认 llxqy.icu）</option>
-                <option value="MERCHANT">商家后缀（默认 llxqy.online）</option>
+                <option value="BRANCH">分站后缀（默认 example.com）</option>
+                <option value="MERCHANT">商家后缀（默认 example.net）</option>
               </select>
             </label>
             <label className="domain-suffix-check">
@@ -1230,35 +1502,70 @@ export function DomainCenter({
             </ul>
           )}
           {suffixConfig ? (
-            <div className="domain-suffix-config" aria-label="自动生成的解析配置">
-              <h3>自动生成的解析配置（示例域名 {suffixConfig.config.hostname}）</h3>
-              <ul className="list">
+            <div className="domain-check-result" aria-label="域名池检测结果">
+              <div className="domain-section-head">
+                <div>
+                  <h3>检测结果 · 示例域名 {suffixConfig.config.hostname}</h3>
+                  <p className="muted">只检测、不改 DNS、不签发证书；客户新申请分站时按此实际状态自动记录 SSL。</p>
+                </div>
+                <span className={suffixConfig.ok ? "domain-pill domain-pill-ok" : "domain-pill domain-pill-bad"}>
+                  {suffixConfig.ok ? "泛解析与泛证书均已生效" : "尚未全部生效"}
+                </span>
+              </div>
+              <div className="domain-check-grid">
+                <article className={`domain-check-card ${suffixConfig.detection?.status === "OK" ? "domain-check-ok" : "domain-check-bad"}`}>
+                  <small>泛解析（DNS）</small>
+                  <strong>{suffixConfig.detection?.status === "OK" ? "已生效" : "未生效"}</strong>
+                  <p>{suffixConfig.detection?.detail ?? "尚未检测"}</p>
+                  {suffixConfig.detection ? (
+                    <small>探测域名 {suffixConfig.detection.probeHostname} · {dateText(suffixConfig.detection.checkedAt)}</small>
+                  ) : null}
+                </article>
+                <article className={`domain-check-card ${suffixConfig.detection?.certificateDetail?.ok ? "domain-check-ok" : "domain-check-bad"}`}>
+                  <small>泛域名证书实际状态</small>
+                  <strong>
+                    {suffixConfig.detection?.certificateDetail?.ok
+                      ? "已实际生效"
+                      : `未实际生效（${suffixConfig.detection?.certificateDetail?.status ?? "未检测"}）`}
+                  </strong>
+                  <p>{suffixConfig.detection?.certificateDetail?.detail ?? suffixConfig.detection?.certificate ?? "尚未检测"}</p>
+                  {suffixConfig.detection?.certificateDetail ? (
+                    <small>
+                      来源 {suffixConfig.detection.certificateDetail.source === "tls-probe" ? "TLS 实测" : suffixConfig.detection.certificateDetail.source === "cert-file" ? "证书文件实测" : "无可信证据"}
+                      {suffixConfig.detection.certificateDetail.issuer ? ` · 签发者 ${suffixConfig.detection.certificateDetail.issuer}` : ""}
+                      {suffixConfig.detection.certificateDetail.expiresAt ? ` · 到期 ${dateText(suffixConfig.detection.certificateDetail.expiresAt)}` : ""}
+                      {suffixConfig.detection.certificateDetail.subjectAltName ? ` · SAN ${suffixConfig.detection.certificateDetail.subjectAltName}` : ""}
+                    </small>
+                  ) : null}
+                </article>
+              </div>
+              <h4>应配置的解析记录</h4>
+              <div className="domain-record-table">
                 {suffixConfig.config.records.map((record) => (
-                  <li key={record.host}>
-                    <div>
-                      <strong>{record.type} {record.host} → {record.value ?? "待总部配置（BLOCKED）"}</strong>
-                      <small>{record.purpose}</small>
-                    </div>
-                  </li>
+                  <div key={record.host} className="domain-record-row">
+                    <span className="domain-pill">{record.type}</span>
+                    <strong>{record.host}</strong>
+                    <span className="domain-record-arrow">→</span>
+                    <span>{record.value ?? "待总部配置"}</span>
+                    <small>{record.purpose}</small>
+                  </div>
                 ))}
-              </ul>
+              </div>
+              <h4>反向代理参考配置</h4>
               <pre>{suffixConfig.config.reverseProxy}</pre>
-              {suffixConfig.detection ? (
-                <p>
-                  <strong>泛解析检测：{suffixConfig.detection.status}</strong>
-                  <br />{suffixConfig.detection.detail}
-                  <br /><small>探测域名 {suffixConfig.detection.probeHostname} · {suffixConfig.detection.checkedAt}</small>
-                  <br />{suffixConfig.detection.certificate}
-                  <br /><small>{suffixConfig.detection.note}</small>
-                </p>
+              {suffixConfig.config.blocked.length ? (
+                <>
+                  <h4>待总部落地事项</h4>
+                  <ul className="domain-blocked-list">
+                    {suffixConfig.config.blocked.map((item) => <li key={item}>{item}</li>)}
+                  </ul>
+                </>
               ) : null}
-              <ul>
-                {suffixConfig.config.blocked.map((item) => <li key={item}>{item}</li>)}
-              </ul>
+              {suffixConfig.detection?.note ? <p className="muted">{suffixConfig.detection.note}</p> : null}
               <button
                 className="button button-secondary"
                 type="button"
-                onClick={() => void copyText(JSON.stringify(suffixConfig.config, null, 2),)}
+                onClick={() => void copyText(JSON.stringify(suffixConfig.config, null, 2))}
               >
                 复制配置
               </button>
@@ -1302,84 +1609,114 @@ export function DomainCenter({
 function DomainStyles() {
   return (
     <style>{`
-      .domain-center { display: grid; gap: 16px; color: #171717; font-size: 16px; line-height: 1.55; }
-      .domain-center .card, .domain-center .hero-card { background: #fff; border-color: #e3e0d8; color: #171717; }
-      .domain-center .muted, .domain-center small { color: #5f5a50; }
-      .domain-center label { color: #2b2b2b; font-size: 15px; }
+      .domain-center { display: grid; gap: 16px; color: #1a2433; font-size: 15px; line-height: 1.55; }
+      .domain-center .card, .domain-center .hero-card { background: #fff; border: 1px solid #e1e7ef; border-radius: 10px; color: #1a2433; }
+      .domain-center .muted, .domain-center small { color: #667085; }
+      .domain-center label { color: #344054; font-size: 14px; font-weight: 600; }
       .domain-center input, .domain-center select, .domain-center textarea {
-        background: #fff; border-color: #d8d2c4; color: #171717; font-size: 16px; min-height: 48px;
+        background: #fff; border: 1px solid #ccd6e4; border-radius: 8px; color: #1a2433; font-size: 15px; min-height: 44px;
       }
       .domain-center textarea { line-height: 1.5; }
-      .domain-center .button-primary { background: #171717; color: #fff; }
-      .domain-center .button-secondary { background: #fff; border-color: #cfc7b4; color: #171717; }
+      .domain-center .button-primary { background: #175cd3; border: 1px solid #175cd3; color: #fff; }
+      .domain-center .button-primary:hover:not(:disabled) { background: #144db3; }
+      .domain-center .button-secondary { background: #fff; border: 1px solid #ccd6e4; color: #344054; }
       .domain-hero { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; margin: 24px 0 0; }
       .domain-hero h1 { margin-bottom: 8px; }
       .domain-hero p { margin-bottom: 0; }
       .domain-hero-side { display: grid; justify-items: end; gap: 10px; flex: 0 0 auto; }
       .domain-section-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 16px; }
-      .domain-section-head h2, .domain-section-head p { margin-bottom: 4px; }
+      .domain-section-head h2, .domain-section-head h3, .domain-section-head p { margin-bottom: 4px; }
       .domain-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(132px, 1fr)); gap: 10px; }
-      .domain-stat { display: grid; gap: 2px; padding: 14px; border: 1px solid #e3e0d8; border-radius: 8px; background: #fffdf7; }
+      .domain-stat { display: grid; gap: 2px; padding: 14px; border: 1px solid #e1e7ef; border-radius: 8px; background: #f8fafc; }
       .domain-stat strong { font-size: 26px; line-height: 1.15; }
-      .domain-stat span { color: #8a7a52; font-size: 12px; overflow-wrap: anywhere; }
-      .domain-stat-alert { border-color: #d8b45a; background: #fff8e6; }
-      .domain-dns-warning { border-color: #d8b45a !important; background: #fffaf0 !important; }
-      .domain-warning-text { color: #6b5518; font-size: 17px; }
-      .domain-record { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) auto; gap: 12px; align-items: end; padding: 14px; border: 1px solid #e3e0d8; border-radius: 8px; background: #fffdf7; }
+      .domain-stat span { color: #98a2b3; font-size: 12px; overflow-wrap: anywhere; }
+      .domain-stat-alert { border-color: #fedf89; background: #fffaeb; }
+      .domain-dns-warning { border-color: #fedf89 !important; background: #fffaeb !important; }
+      .domain-warning-text { color: #b54708; font-size: 16px; }
+      .domain-record { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) auto; gap: 12px; align-items: end; padding: 14px; border: 1px solid #e1e7ef; border-radius: 8px; background: #f8fafc; }
       .domain-record small, .domain-record strong { display: block; overflow-wrap: anywhere; }
       .domain-top-grid, .domain-detail-grid { align-items: start; }
       .domain-filter { display: grid; grid-template-columns: minmax(180px, 2fr) minmax(150px, 1fr) minmax(150px, 1fr) auto; gap: 12px; align-items: end; }
       .domain-filter-actions { display: flex; gap: 8px; }
-      .domain-bulk { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; margin-top: 16px; padding: 14px; border: 1px solid #e3e0d8; border-radius: 8px; background: #faf9f6; }
+      .domain-bulk { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; margin-top: 16px; padding: 14px; border: 1px solid #e1e7ef; border-radius: 8px; background: #f8fafc; }
       .domain-bulk label { min-width: min(240px, 100%); }
-      .domain-empty { padding: 28px 16px; text-align: center; border: 1px dashed #cfc7b4; border-radius: 8px; margin-top: 16px; }
+      .domain-empty { padding: 28px 16px; text-align: center; border: 1px dashed #ccd6e4; border-radius: 8px; margin-top: 16px; }
       .domain-suffix-create { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; margin-bottom: 16px; }
       .domain-suffix-create label:first-child { flex: 1 1 260px; }
-      .domain-suffix-check { display: flex; align-items: center; gap: 8px; min-height: 48px; }
+      .domain-suffix-check { display: flex; align-items: center; gap: 8px; min-height: 44px; }
       .domain-suffix-check input { width: 20px; min-height: 20px; }
       .domain-suffix-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
       .domain-suffix-list li > div:first-child { flex: 1 1 220px; min-width: 0; }
       .domain-suffix-list strong, .domain-suffix-list small { display: block; overflow-wrap: anywhere; }
       .domain-suffix-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-      .domain-suffix-config { margin-top: 18px; padding: 16px; border: 1px solid #e3e0d8; border-radius: 8px; background: #fffdf7; }
-      .domain-suffix-config pre { overflow-x: auto; padding: 12px; border-radius: 8px; background: #171717; color: #f5f0e6; font-size: 13px; line-height: 1.6; }
       .domain-group { margin-top: 22px; }
-      .domain-group > h3 { display: flex; justify-content: space-between; gap: 12px; padding-bottom: 8px; border-bottom: 2px solid #171717; font-size: 18px; }
-      .domain-group > h3 span { color: #9a7b2d; font-size: 14px; white-space: nowrap; }
+      .domain-group > h3 { display: flex; justify-content: space-between; gap: 12px; padding-bottom: 8px; border-bottom: 2px solid #0b2a52; font-size: 17px; }
+      .domain-group > h3 span { color: #175cd3; font-size: 14px; white-space: nowrap; }
       .domain-list { display: grid; gap: 12px; margin: 0; padding: 0; list-style: none; }
-      .domain-item { padding: 16px; border: 1px solid #e3e0d8; border-radius: 8px; background: #fff; }
-      .domain-item-selected { border-color: #9a7b2d; box-shadow: inset 3px 0 0 #d8b45a; }
+      .domain-item { padding: 16px; border: 1px solid #e1e7ef; border-radius: 8px; background: #fff; }
+      .domain-item-selected { border-color: #175cd3; box-shadow: inset 3px 0 0 #175cd3; }
       .domain-item-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; }
       .domain-select { display: flex !important; align-items: flex-start; gap: 10px; min-width: 0; cursor: pointer; }
       .domain-select input { flex: 0 0 auto; margin-top: 3px; }
       .domain-hostname, .domain-detail-host { overflow-wrap: anywhere; word-break: break-word; }
-      .domain-hostname { font-size: 19px; font-weight: 800; line-height: 1.35; }
+      .domain-hostname { font-size: 18px; font-weight: 700; line-height: 1.35; }
       .domain-badges { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; flex: 0 0 auto; }
-      .domain-center .status { background: #fbf7ea; border-color: #e2d5ae; color: #6b5518; }
-      .domain-center .domain-primary { background: #171717; border-color: #171717; color: #f3d98b; }
+      .domain-center .status { background: #eef4ff; border: 1px solid #b9d2f7; color: #175cd3; }
+      .domain-center .domain-primary { background: #0b2a52; border-color: #0b2a52; color: #fff; }
+      .domain-pill { display: inline-flex; align-items: center; padding: 2px 10px; border-radius: 999px; border: 1px solid #ccd6e4; background: #f8fafc; color: #344054; font-size: 13px; font-weight: 600; white-space: nowrap; }
+      .domain-pill-ok { background: #ecfdf3; border-color: #a6f4c5; color: #067647; }
+      .domain-pill-warn { background: #fffaeb; border-color: #fedf89; color: #b54708; }
+      .domain-pill-bad { background: #fef3f2; border-color: #f3c2bb; color: #b42318; }
       .domain-meta { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin: 16px 0 0; }
-      .domain-meta dt { color: #777064; font-size: 13px; font-weight: 700; }
+      .domain-meta dt { color: #667085; font-size: 13px; font-weight: 700; }
       .domain-meta dd { margin: 2px 0 0; overflow-wrap: anywhere; }
-      .domain-item-error { padding: 10px 12px; border-radius: 6px; background: #fff1f0; color: #8f1d14; overflow-wrap: anywhere; }
-      .domain-token { padding: 10px 12px; border-radius: 6px; background: #faf9f6; overflow-wrap: anywhere; }
-      .domain-actions button { background: #fff; border-color: #cfc7b4; color: #171717; min-height: 44px; }
-      .domain-actions button:hover:not(:disabled) { border-color: #9a7b2d; color: #6b5518; }
+      .domain-item-error { padding: 10px 12px; border-radius: 6px; background: #fef3f2; color: #b42318; overflow-wrap: anywhere; }
+      .domain-token, .domain-ssl-note { padding: 10px 12px; border-radius: 6px; background: #f8fafc; border: 1px solid #e1e7ef; overflow-wrap: anywhere; }
+      .domain-actions button { background: #fff; border: 1px solid #ccd6e4; color: #344054; min-height: 42px; border-radius: 8px; padding: 6px 14px; }
+      .domain-actions button:hover:not(:disabled) { border-color: #175cd3; color: #175cd3; background: #eef4ff; }
       .domain-actions button:disabled { cursor: not-allowed; opacity: .48; }
-      .domain-actions .domain-danger-button { border-color: #e5b8b3; color: #a42318; }
-      .domain-subcard { padding: 16px; border: 1px solid #e3e0d8; border-radius: 8px; background: #fffdf7; }
+      .domain-actions .domain-danger-button { border-color: #f3c2bb; color: #b42318; }
+      .domain-actions .domain-danger-button:hover:not(:disabled) { background: #fef3f2; border-color: #b42318; color: #b42318; }
+      .domain-subcard { padding: 16px; border: 1px solid #e1e7ef; border-radius: 8px; background: #f8fafc; }
       .domain-subcard h3 { margin-top: 0; }
-      .domain-seo-form, .domain-records { margin-top: 22px; padding-top: 20px; border-top: 1px solid #e3e0d8; }
+      .domain-seo-form, .domain-records, .domain-edit-form { margin-top: 22px; padding-top: 20px; border-top: 1px solid #e1e7ef; }
+      .domain-edit-form { margin-top: 16px; }
       .domain-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
       .domain-form-grid label small { font-weight: 400; overflow-wrap: anywhere; }
-      .domain-check { display: flex !important; align-items: center; gap: 10px; min-height: 48px; padding: 10px 12px; border: 1px solid #e3e0d8; border-radius: 8px; background: #fff; }
+      .domain-check { display: flex !important; align-items: center; gap: 10px; min-height: 44px; padding: 10px 12px; border: 1px solid #e1e7ef; border-radius: 8px; background: #fff; }
       .domain-records .list li { background: #fff; }
+      .domain-store-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
+      .domain-store-card { padding: 16px; border: 1px solid #e1e7ef; border-radius: 8px; background: #fff; }
+      .domain-store-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+      .domain-store-head strong, .domain-store-head small { display: block; overflow-wrap: anywhere; }
+      .domain-store-head strong { font-size: 16px; }
+      .domain-store-meta { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 14px 0 0; }
+      .domain-store-meta dt { color: #667085; font-size: 13px; font-weight: 700; }
+      .domain-store-meta dd { margin: 2px 0 0; overflow-wrap: anywhere; }
+      .domain-check-result { margin-top: 18px; padding: 18px; border: 1px solid #e1e7ef; border-radius: 10px; background: #f8fafc; }
+      .domain-check-result h4 { margin: 18px 0 8px; }
+      .domain-check-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; }
+      .domain-check-card { padding: 16px; border-radius: 8px; border: 1px solid #e1e7ef; background: #fff; }
+      .domain-check-card small { display: block; }
+      .domain-check-card strong { display: block; font-size: 19px; margin: 4px 0 8px; }
+      .domain-check-card p { margin: 0 0 8px; overflow-wrap: anywhere; }
+      .domain-check-ok { border-color: #a6f4c5; background: #ecfdf3; }
+      .domain-check-ok strong { color: #067647; }
+      .domain-check-bad { border-color: #f3c2bb; background: #fef3f2; }
+      .domain-check-bad strong { color: #b42318; }
+      .domain-record-table { display: grid; gap: 8px; }
+      .domain-record-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid #e1e7ef; border-radius: 8px; background: #fff; overflow-wrap: anywhere; }
+      .domain-record-arrow { color: #98a2b3; }
+      .domain-check-result pre { overflow-x: auto; padding: 14px; border-radius: 8px; background: #0b2a52; color: #e6eefc; font-size: 13px; line-height: 1.6; }
+      .domain-blocked-list { margin: 0; padding-left: 20px; }
+      .domain-blocked-list li { margin: 4px 0; }
       @media (max-width: 900px) {
         .domain-filter { grid-template-columns: 1fr 1fr; }
         .domain-meta { grid-template-columns: repeat(2, minmax(0, 1fr)); }
         .domain-record { grid-template-columns: 1fr 1fr; }
       }
       @media (max-width: 640px) {
-        .domain-center { gap: 12px; font-size: 16px; }
+        .domain-center { gap: 12px; }
         .domain-hero, .domain-section-head, .domain-item-head { flex-direction: column; }
         .domain-hero-side { justify-items: start; }
         .domain-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -1389,10 +1726,11 @@ function DomainStyles() {
         .domain-filter-actions .button, .domain-bulk .button, .domain-record .button { flex: 1 1 140px; }
         .domain-bulk label { width: 100%; }
         .domain-badges { justify-content: flex-start; }
-        .domain-hostname { font-size: 18px; }
+        .domain-hostname { font-size: 17px; }
         .domain-meta { grid-template-columns: 1fr 1fr; gap: 10px; }
+        .domain-store-grid, .domain-check-grid { grid-template-columns: 1fr; }
         .domain-actions button { flex: 1 1 132px; }
-        .domain-center input, .domain-center select, .domain-center textarea, .domain-center .button { min-height: 50px; }
+        .domain-center input, .domain-center select, .domain-center textarea, .domain-center .button { min-height: 48px; }
       }
       @media (max-width: 380px) {
         .domain-meta { grid-template-columns: 1fr; }

@@ -23,6 +23,8 @@ export default function HomePage() {
   const [campaigns, setCampaigns] = useState<Array<{ id: string; name: string; description: string | null; type: string; salePriceMinor: number | null; discountPercent: number; endsAt: string; remainingStock: number | null; product: { slug: string; name: string; priceMinor: number; currency: string } | null }>>([]);
   const [now, setNow] = useState(Date.now());
   const [error, setError] = useState<string | null>(null);
+  const [brandName, setBrandName] = useState("商城");
+  const [bannerUrl, setBannerUrl] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -50,6 +52,14 @@ export default function HomePage() {
 
   useEffect(() => { void load(); }, [load]);
   useEffect(() => {
+    void api<{ brand: { brandName: string; backgroundImageUrl: string | null } | null }>("/v1/store/brand")
+      .then((result) => {
+        if (!result.brand) return;
+        setBrandName(result.brand.brandName);
+        const bg = result.brand.backgroundImageUrl;
+        setBannerUrl(bg && !bg.startsWith("linear-gradient(") ? bg : null);
+      })
+      .catch(() => undefined);
     void api<{ items: typeof campaigns }>("/v1/campaigns").then((result) => setCampaigns(result.items)).catch(() => undefined);
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
@@ -64,10 +74,12 @@ export default function HomePage() {
   return (
     <main className="page-shell">
       <section className="hero">
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img className="hero-banner" src="/banner-llxjt.jpg" alt="林惜集团" />
-        <h1>林惜集团官方商城</h1>
-        <p>多板块全线直供 · 集团直营。选择商品和规格，加入购物车后即可结算。</p>
+        {bannerUrl ? (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img className="hero-banner" src={bannerUrl} alt={brandName} />
+        ) : null}
+        <h1>{brandName}官方商城</h1>
+        <p>选择商品和规格，加入购物车后即可结算。</p>
         <form className="search-bar" onSubmit={search}>
           <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索商品名称、说明或 SKU" aria-label="搜索商品" />
           <button className="button button-primary" type="submit">搜索</button>

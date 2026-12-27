@@ -26,7 +26,6 @@ import {
   checkDomainQuota,
   effectivePolicy,
   evaluateDnsRecords,
-  evaluateSslCertificate,
   generateVerificationToken,
   hashVerificationToken,
   initialDomainStatus,
@@ -35,6 +34,7 @@ import {
   isVerificationTokenExpired,
   normalizeHostname,
   normalizeSuffixPurpose,
+  planDomainDelete,
   planFreeze,
   planPrimarySwitch,
   planUnbind,
@@ -44,8 +44,10 @@ import {
   statusAfterReviewApproval,
   statusAfterVerification,
   summarizeDomains,
+  summarizeStoreOpening,
   txtRecordsMatchTokenHash,
   validateDomainSeo,
+  validateSystemLabel,
   verificationTxtHost,
   withDnsTimeout,
   type DomainPolicyLike,
@@ -53,7 +55,7 @@ import {
 import { loadAllSuffixOptions, loadSuffixOptions, serializeSuffixOption } from "../domain-suffixes.js";
 import { AppError, badRequest, conflict, notFound } from "../errors.js";
 import { tryResolveTenant } from "../tenant.js";
-import { probeTlsPinned } from "../domain-monitor-service.js";
+import { applyAutoDomainSsl, checkDomainSslActual } from "../domain-ssl-service.js";
 
 /**
  * 分店域名管理中心。
@@ -62,9 +64,71 @@ import { probeTlsPinned } from "../domain-monitor-service.js";
  * 旧接口 /v1/admin/domains 保留兼容，但令牌同样只存哈希（见 multitenant.ts）。
  */
 
-type DomainWithTenant = TenantDomain & {
-  tenant?: { id: string; name: string; slug: string; status: string } | null;
+type TenantSummary = {
+  id: string;
+  name: string;
+  slug: string;
+  status: string;
+  parentTenantId?: string | null;
+  depth?: number;
+  createdAt?: Date;
+  parentTenant?: { id: string; name: string; slug: string } | null;
+  merchantShop?: { id: string } | null;
+  storeSubscription?: {
+    planCode: string;
+    cycle: string;
+    status: string;
+    currentPeriodStart: Date;
+    currentPeriodEnd: Date;
+    graceEndsAt: Date | null;
+    autoRenew: boolean;
+  } | null;
 };
+
+type DomainWithTenant = TenantDomain & { tenant?: TenantSummary | null };
+
+const tenantSummarySelect = {
+  id: true,
+  name: true,
+  slug: true,
+  status: true,
+  parentTenantId: true,
+  depth: true,
+  createdAt: true,
+  parentTenant: { select: { id: true, name: true, slug: true } },
+  merchantShop: { select: { id: true } },
+  storeSubscription: {
+    select: {
+      planCode: true, cycle: true, status: true,
+      currentPeriodStart: true, currentPeriodEnd: true,
+      graceEndsAt: true, autoRenew: true,
+    },
+  },
+} as const;
+
+/** 下级分站开通/到期状态：总部与上级在域名列表直接可见，不必另查订阅。 */
+function storeOpeningOf(tenant: TenantSummary | null | undefined) {
+  if (!tenant) return null;
+  const summary = summarizeStoreOpening({
+    tenantStatus: tenant.status,
+    parentTenantId: tenant.parentTenantId ?? null,
+    isMerchantShop: Boolean(tenant.merchantShop),
+    tenantCreatedAt: tenant.createdAt ?? null,
+    subscription: tenant.storeSubscription ?? null,
+  });
+  return {
+    tenantId: tenant.id,
+    name: tenant.name,
+    slug: tenant.slug,
+    tenantStatus: tenant.status,
+    parentTenantId: tenant.parentTenantId ?? null,
+    parentName: tenant.parentTenant?.name ?? null,
+    parentSlug: tenant.parentTenant?.slug ?? null,
+    depth: tenant.depth ?? 0,
+    kind: tenant.merchantShop ? "MERCHANT" : tenant.parentTenantId ? "BRANCH" : "MAIN",
+    ...summary,
+  };
+}
 
 interface Actor {
   auth: AuthContext;
@@ -78,9 +142,17 @@ const optionalTenantId = z.string().min(1).max(128).optional();
 
 function serializeDomain(domain: DomainWithTenant) {
   // 永不回显明文令牌或令牌哈希。
-  const { verificationToken: _token, verificationTokenHash: _hash, ...rest } = domain;
-  // dnsStatus 别名与前端字段对齐，避免已检测结果显示“未返回”。
-  return { ...rest, dnsStatus: domain.lastDnsStatus };
+  const { verificationToken: _token, verificationTokenHash: _hash, tenant, ...rest } = domain;
+  // dnsStatus/status 别名与前端字段对齐，避免已检测结果显示“未返回”。
+  return {
+    ...rest,
+    status: domain.domainStatus,
+    dnsStatus: domain.lastDnsStatus,
+    tenant: tenant
+      ? { id: tenant.id, name: tenant.name, slug: tenant.slug, status: tenant.status }
+      : null,
+    store: storeOpeningOf(tenant),
+  };
 }
 
 export function registerDomainCenterRoutes(
@@ -145,7 +217,7 @@ export function registerDomainCenterRoutes(
   ): Promise<DomainWithTenant> {
     const domain = await prisma.tenantDomain.findUnique({
       where: { id },
-      include: { tenant: { select: { id: true, name: true, slug: true, status: true } } },
+      include: { tenant: { select: tenantSummarySelect } },
     });
     if (!domain) throw notFound("域名不存在");
     if (options.platformOnly) {
@@ -414,47 +486,93 @@ export function registerDomainCenterRoutes(
         domain: serializeDomain(domain),
       };
     }
-    // SSRF 防护：先全量校验解析地址并钉住 IP 再连 443，解析到内网
-    // /保留地址时拒绝连接，绝不直连主机名二次解析。
-    const probe = await probeTlsPinned(domain.hostname);
-    const validTo = probe.certificate?.valid_to ? new Date(probe.certificate.valid_to) : null;
-    const validFrom = probe.certificate?.valid_from ? new Date(probe.certificate.valid_from) : null;
-    const evaluated = probe.error
-      ? { status: "INVALID" as const, daysRemaining: null, detail: `TLS 连接失败（${probe.error}），域名可能未接入或未配置证书` }
-      : evaluateSslCertificate({
-          validFrom,
-          validTo,
-          authorized: probe.authorized,
-          authorizationError: probe.authorizationError,
-          warningDays: policy.sslExpiryWarningDays,
-          hostname: domain.hostname,
-          subjectAltName: probe.certificate?.subjectaltname ?? null,
-        });
-    const issuerRaw = probe.certificate?.issuer?.O ?? probe.certificate?.issuer?.CN ?? null;
-    const issuer = Array.isArray(issuerRaw) ? issuerRaw.join(", ") : issuerRaw;
+    // 实际状态检测：TLS 实测优先，证书文件实测兜底；声明开关
+    // WILDCARD_SSL_READY 不作为生效依据，实测未通过如实记 INVALID。
+    const result = await checkDomainSslActual(domain.hostname, {
+      certPath: config.wildcardSslCertPath ?? null,
+      declaredReady: config.wildcardSslReady,
+      warningDays: policy.sslExpiryWarningDays,
+      failureStatus: "INVALID",
+    });
     const detail = {
-      daysRemaining: evaluated.daysRemaining,
-      authorized: probe.authorized,
-      authorizationError: probe.authorizationError,
-      subjectAltName: probe.certificate?.subjectaltname ?? null,
-      detail: evaluated.detail,
-      note: "仅做 TLS 检测并记录结果，不签发、不续期证书",
+      mode: "manual-check",
+      source: result.source,
+      daysRemaining: result.daysRemaining,
+      authorized: result.authorized,
+      authorizationError: result.authorizationError,
+      subjectAltName: result.subjectAltName,
+      detail: result.detail,
+      note: result.detail,
     };
     const updated = await mutateDomain(who, domain, "SSL_CHECKED", {
-      sslStatus: evaluated.status,
-      sslExpiresAt: validTo,
-      sslIssuer: issuer,
-      sslLastCheckedAt: new Date(),
+      sslStatus: result.status,
+      sslExpiresAt: result.sslExpiresAt,
+      sslIssuer: result.sslIssuer,
+      sslLastCheckedAt: result.checkedAt,
       lastSslDetail: detail as Prisma.InputJsonValue,
-    }, { sslStatus: evaluated.status });
+    }, { sslStatus: result.status, source: result.source });
     return {
-      ok: evaluated.status === "VALID",
+      ok: result.ok,
       checked: true,
-      status: evaluated.status,
-      sslExpiresAt: validTo,
-      sslIssuer: issuer,
+      status: result.status,
+      sslExpiresAt: result.sslExpiresAt,
+      sslIssuer: result.sslIssuer,
       ...detail,
       domain: serializeDomain(updated),
+    };
+  }
+
+  /** 开通/分配后自动 SSL：实测回写，失败只记 PENDING+原因，不阻断开通。 */
+  async function autoSsl(domain: { id: string; tenantId: string; hostname: string }, actorId: string) {
+    const { policy } = await loadPolicy();
+    return applyAutoDomainSsl(prisma, domain, {
+      certPath: config.wildcardSslCertPath ?? null,
+      declaredReady: config.wildcardSslReady,
+      warningDays: policy.sslExpiryWarningDays,
+      actorId,
+    });
+  }
+
+  /**
+   * 删除域名（硬删除）：连同域名事件与监控配置/记录/告警一并清除，
+   * 指向它的旧域名跳转自动解除；主域名删除按计划提升候选。
+   * force 仅总部可用（删唯一主域名）。审计记录保留在平台/租户审计中。
+   */
+  async function doDeleteDomain(who: Actor, domain: DomainWithTenant, force: boolean) {
+    if (force) requirePlatformPermission(who.auth, "platform.tenants.manage");
+    const siblings = await tenantDomains(domain.tenantId);
+    const plan = planDomainDelete(siblings, domain.id, { force });
+    await withTenantTransaction(prisma, domain.tenantId, async (tx) => {
+      await tx.tenantDomain.updateMany({
+        where: { redirectToDomainId: domain.id },
+        data: { redirectToDomainId: null },
+      });
+      await tx.domainMonitorAlert.deleteMany({ where: { domainId: domain.id, tenantId: domain.tenantId } });
+      await tx.domainMonitorCheck.deleteMany({ where: { domainId: domain.id, tenantId: domain.tenantId } });
+      await tx.domainMonitorConfig.deleteMany({ where: { domainId: domain.id, tenantId: domain.tenantId } });
+      await tx.domainEvent.deleteMany({ where: { domainId: domain.id, tenantId: domain.tenantId } });
+      await tx.tenantDomain.delete({ where: { id: domain.id } });
+      if (plan.promoteDomainId) {
+        await tx.tenantDomain.update({
+          where: { id: plan.promoteDomainId },
+          data: { isPrimary: true },
+        });
+      }
+    });
+    await audit(who, domain.tenantId, "domain.deleted", domain.id, {
+      hostname: domain.hostname,
+      domainType: domain.domainType,
+      wasPrimary: plan.wasPrimary,
+      promotedDomainId: plan.promoteDomainId,
+      force,
+    });
+    return {
+      deleted: true,
+      id: domain.id,
+      hostname: domain.hostname,
+      wasPrimary: plan.wasPrimary,
+      promotedDomainId: plan.promoteDomainId,
+      remainingCount: plan.remainingCount,
     };
   }
 
@@ -473,7 +591,7 @@ export function registerDomainCenterRoutes(
       requirePlatformPermission(who.auth, "platform.tenants.read");
       const domains = await prisma.tenantDomain.findMany({
         where: query.tenantId ? { tenantId: query.tenantId } : undefined,
-        include: { tenant: { select: { id: true, name: true, slug: true, status: true } } },
+        include: { tenant: { select: tenantSummarySelect } },
         orderBy: [{ tenantId: "asc" }, { createdAt: "asc" }],
         take: 5000,
       });
@@ -482,7 +600,7 @@ export function registerDomainCenterRoutes(
     const tenant = await resolveTargetTenant(who, query.tenantId, false);
     const domains = await prisma.tenantDomain.findMany({
       where: { tenantId: tenant.id },
-      include: { tenant: { select: { id: true, name: true, slug: true, status: true } } },
+      include: { tenant: { select: tenantSummarySelect } },
       orderBy: { createdAt: "asc" },
     });
     return { scope: "tenant", tenant, domains };
@@ -530,6 +648,9 @@ export function registerDomainCenterRoutes(
     const query = scopeQuery
       .extend({
         q: z.string().trim().max(200).optional(),
+        search: z.string().trim().max(200).optional(),
+        status: z.string().trim().max(64).optional(),
+        type: z.string().trim().max(64).optional(),
         domainStatus: z.enum(["PENDING_REVIEW", "PENDING_DNS", "ACTIVE", "FROZEN", "UNBOUND", "REJECTED", "EXPIRED"]).optional(),
         domainType: z.enum(["SYSTEM_SUBDOMAIN", "CUSTOM", "EXTERNAL"]).optional(),
         verificationStatus: z.enum(["UNVERIFIED", "PENDING", "VERIFIED", "FAILED", "EXPIRED"]).optional(),
@@ -539,23 +660,93 @@ export function registerDomainCenterRoutes(
         pageSize: z.coerce.number().int().min(1).max(200).default(50),
       })
       .parse(req.query);
-    const { scope, domains } = await scopedDomains(who, query);
+    const { scope, tenant, domains } = await scopedDomains(who, query);
+    const keyword = (query.q ?? query.search ?? "").toLowerCase();
+    const wantedStatus = query.domainStatus ?? query.status;
+    const wantedType = query.domainType ?? query.type;
     const filtered = domains.filter((domain) => {
-      if (query.q && !domain.hostname.includes(query.q.toLowerCase())) return false;
-      if (query.domainStatus && domain.domainStatus !== query.domainStatus) return false;
-      if (query.domainType && domain.domainType !== query.domainType) return false;
+      if (keyword
+        && !domain.hostname.includes(keyword)
+        && !(domain.tenant?.name ?? "").toLowerCase().includes(keyword)
+        && !(domain.tenant?.slug ?? "").toLowerCase().includes(keyword)) return false;
+      if (wantedStatus && domain.domainStatus !== wantedStatus) return false;
+      if (wantedType && domain.domainType !== wantedType) return false;
       if (query.verificationStatus && domain.verificationStatus !== query.verificationStatus) return false;
       if (query.sslStatus && domain.sslStatus !== query.sslStatus) return false;
       if (query.isPrimary && domain.isPrimary !== (query.isPrimary === "true")) return false;
       return true;
     });
     const start = (query.page - 1) * query.pageSize;
+    const { policy } = await loadPolicy();
+    const summary = summarizeDomains(domains, {
+      sslWarningDays: policy.sslExpiryWarningDays,
+      domainWarningDays: policy.domainExpiryWarningDays,
+    });
+    const storeTenants = scope === "platform"
+      ? await prisma.tenant.findMany({
+          select: tenantSummarySelect,
+          orderBy: [{ depth: "asc" }, { createdAt: "asc" }],
+          take: 1000,
+        })
+      : tenant
+        ? await prisma.tenant.findMany({
+            where: { parentTenantId: tenant.id },
+            select: tenantSummarySelect,
+            orderBy: { createdAt: "asc" },
+            take: 1000,
+          })
+        : [];
+    const domainCountByTenant = new Map<string, { count: number; primaryHostname: string | null }>();
+    for (const domain of domains) {
+      const entry = domainCountByTenant.get(domain.tenantId) ?? { count: 0, primaryHostname: null };
+      entry.count += 1;
+      if (domain.isPrimary) entry.primaryHostname = domain.hostname;
+      domainCountByTenant.set(domain.tenantId, entry);
+    }
+    if (scope !== "platform" && storeTenants.length) {
+      const childDomains = await prisma.tenantDomain.findMany({
+        where: { tenantId: { in: storeTenants.map((t) => t.id) } },
+        select: { tenantId: true, hostname: true, isPrimary: true },
+        take: 5000,
+      });
+      for (const domain of childDomains) {
+        const entry = domainCountByTenant.get(domain.tenantId) ?? { count: 0, primaryHostname: null };
+        entry.count += 1;
+        if (domain.isPrimary) entry.primaryHostname = domain.hostname;
+        domainCountByTenant.set(domain.tenantId, entry);
+      }
+    }
+    const stores = storeTenants.map((storeTenant) => ({
+      ...storeOpeningOf(storeTenant),
+      domainCount: domainCountByTenant.get(storeTenant.id)?.count ?? 0,
+      primaryHostname: domainCountByTenant.get(storeTenant.id)?.primaryHostname ?? null,
+    }));
     return {
       scope,
       total: filtered.length,
       page: query.page,
       pageSize: query.pageSize,
       items: filtered.slice(start, start + query.pageSize).map(serializeDomain),
+      isPlatformAdmin: who.isPlatformManager,
+      isPlatformReader: who.isPlatformReader,
+      stats: {
+        total: summary.total,
+        active: summary.byStatus.ACTIVE ?? 0,
+        pendingReview: summary.byStatus.PENDING_REVIEW ?? 0,
+        frozen: summary.byStatus.FROZEN ?? 0,
+        unbound: summary.byStatus.UNBOUND ?? 0,
+        anomalies: summary.anomalies.length,
+        sslValid: summary.bySsl.VALID ?? 0,
+        sslPending: summary.bySsl.PENDING ?? 0,
+        sslInvalid: (summary.bySsl.INVALID ?? 0) + (summary.bySsl.EXPIRED ?? 0),
+        tenantCount: summary.tenantCount,
+      },
+      policy,
+      dns: {
+        cnameTarget: config.domainCnameTarget ?? null,
+        configured: Boolean(config.domainCnameTarget),
+      },
+      stores,
     };
   });
 
@@ -905,23 +1096,47 @@ export function registerDomainCenterRoutes(
       cnameTarget: config.domainCnameTarget ?? null,
       errorCode,
     });
+    const { policy } = await loadPolicy();
+    const certCheck = await checkDomainSslActual(probeHostname, {
+      certPath: config.wildcardSslCertPath ?? null,
+      declaredReady: config.wildcardSslReady,
+      warningDays: policy.sslExpiryWarningDays,
+      failureStatus: "PENDING",
+    });
+    const certificateReady = certCheck.ok;
     await writePlatformAudit(prisma, who.auth.user.id, "domain.suffix_resolution_checked", "SystemDomainSuffix", id, {
       suffix: row.suffix,
       probeHostname,
       status: detection.status,
+      certificateStatus: certCheck.status,
+      certificateSource: certCheck.source,
     });
     return {
       suffix: serializeSuffixOption(row),
       config: poolConfig,
-      ok: detection.status === "OK",
+      ok: detection.status === "OK" && certificateReady,
+      dnsOk: detection.status === "OK",
+      certificateReady,
       detection: {
         ...detection,
         probeHostname,
         cnameRecords: cnameRecords ?? [],
         aRecords: aRecords ?? [],
         checkedAt: new Date().toISOString(),
-        certificate: "BLOCKED：泛域名证书需 DNS-01 验证签发并部署，本系统不签发证书",
-        note: "仅检测，不改生产 DNS；配置需总部在 DNS 服务商处落地后重新检测",
+        certificate: certificateReady
+          ? `泛域名证书已实际生效：${certCheck.detail}`
+          : `泛域名证书未实际生效（${certCheck.status}）：${certCheck.detail}`,
+        certificateDetail: {
+          status: certCheck.status,
+          ok: certCheck.ok,
+          source: certCheck.source,
+          issuer: certCheck.sslIssuer,
+          expiresAt: certCheck.sslExpiresAt,
+          subjectAltName: certCheck.subjectAltName,
+          daysRemaining: certCheck.daysRemaining,
+          detail: certCheck.detail,
+        },
+        note: "仅检测，不改生产 DNS、不签发证书；泛解析与泛证书需总部落地后重新检测，客户新申请分站时会自动按此实际状态记录 SSL",
       },
     };
   });
@@ -929,9 +1144,9 @@ export function registerDomainCenterRoutes(
   /* ---------------- 分配 / 申请 ---------------- */
 
   /**
-   * 系统二级域名分配：用户自选前缀 label，拼上平台后缀（默认 llxqy.icu，
+   * 系统二级域名分配：用户自选前缀 label，拼上平台后缀（默认 example.com，
    * 策略表 > DOMAIN_SYSTEM_SUFFIX > 默认值），校验格式/保留词/唯一后直接激活。
-   * 这里只写数据库记录，不改动任何 DNS；*.llxqy.icu 的解析由总部另行配置。
+   * 这里只写数据库记录，不改动任何 DNS；*.example.com 的解析由总部另行配置。
    */
   async function doAllocateSystem(
     who: Actor,
@@ -999,7 +1214,7 @@ export function registerDomainCenterRoutes(
     const body = z
       .object({
         tenantId: optionalTenantId,
-        // 用户自选二级域名前缀，如填 abc 分配 abc.llxqy.icu；不填则用店铺 slug。
+        // 用户自选二级域名前缀，如填 abc 分配 abc.example.com；不填则用店铺 slug。
         label: z.string().trim().max(63).optional(),
         suffix: z.string().trim().min(1).max(253).optional(),
         makePrimary: z.boolean().default(false),
@@ -1007,7 +1222,12 @@ export function registerDomainCenterRoutes(
       .parse(req.body ?? {});
     const tenant = await resolveTargetTenant(who, body.tenantId, true);
     const created = await doAllocateSystem(who, tenant, body.label, body.makePrimary, body.suffix);
-    return reply.code(201).send({ domain: serializeDomain(created) });
+    const ssl = await autoSsl(created, who.auth.user.id);
+    const refreshed = await prisma.tenantDomain.findUnique({ where: { id: created.id } });
+    return reply.code(201).send({
+      domain: serializeDomain(refreshed ?? created),
+      ssl: { status: ssl.status, ok: ssl.ok, source: ssl.source, detail: ssl.detail },
+    });
   });
 
   app.post("/v1/domain-center/request", async (req, reply) => {
@@ -1016,7 +1236,7 @@ export function registerDomainCenterRoutes(
       .object({
         tenantId: optionalTenantId,
         hostname: z.string().trim().min(1).max(253).optional(),
-        // 申请系统二级域名时用户填写前缀 label（如 abc -> abc.llxqy.icu）。
+        // 申请系统二级域名时用户填写前缀 label（如 abc -> abc.example.com）。
         label: z.string().trim().max(63).optional(),
         suffix: z.string().trim().min(1).max(253).optional(),
         domainType: z.enum(["SYSTEM_SUBDOMAIN", "CUSTOM", "EXTERNAL"]).default("CUSTOM"),
@@ -1027,12 +1247,17 @@ export function registerDomainCenterRoutes(
     const tenant = await resolveTargetTenant(who, body.tenantId, true);
     if (body.domainType === "SYSTEM_SUBDOMAIN") {
       if (!body.label && !body.hostname) {
-        throw badRequest("申请系统二级域名请填写前缀 label，例如 abc 将分配 abc.llxqy.icu");
+        throw badRequest("申请系统二级域名请填写前缀 label，例如 abc 将分配 abc.example.com");
       }
       // 兼容直接填完整 hostname 的调用：取其第一段作为前缀，后缀以平台配置为准。
       const label = body.label ?? (body.hostname as string).trim().toLowerCase().split(".")[0];
       const created = await doAllocateSystem(who, tenant, label, body.makePrimary, body.suffix);
-      return reply.code(201).send({ domain: serializeDomain(created) });
+      const ssl = await autoSsl(created, who.auth.user.id);
+      const refreshed = await prisma.tenantDomain.findUnique({ where: { id: created.id } });
+      return reply.code(201).send({
+        domain: serializeDomain(refreshed ?? created),
+        ssl: { status: ssl.status, ok: ssl.ok, source: ssl.source, detail: ssl.detail },
+      });
     }
     if (!body.hostname) throw badRequest("请填写要绑定的完整域名");
     const hostname = assertHostname(body.hostname);
@@ -1459,13 +1684,157 @@ export function registerDomainCenterRoutes(
     };
   });
 
+
+  /* ---------------- 编辑 / 删除 ---------------- */
+
+  app.patch("/v1/domain-center/:id", async (req) => {
+    const who = await actor(req, true);
+    const { id } = idParam.parse(req.params);
+    const body = z
+      .object({
+        hostname: z.string().trim().min(1).max(253).optional(),
+        domainType: z.enum(["SYSTEM_SUBDOMAIN", "CUSTOM", "EXTERNAL"]).optional(),
+        expiresAt: z.coerce.date().nullable().optional(),
+      })
+      .strict()
+      .refine((value) => Object.keys(value).length > 0, "至少提供一项要修改的内容")
+      .parse(req.body ?? {});
+    const domain = await loadDomain(who, id, { write: true });
+    if (domain.transferStatus === "PENDING") {
+      throw badRequest("该域名有待审核的转移申请，请先处理转移再编辑");
+    }
+    if (body.expiresAt && body.expiresAt.getTime() <= Date.now()) {
+      throw badRequest("域名到期时间必须晚于当前时间");
+    }
+    const nextType = body.domainType ?? domain.domainType;
+    const nextHostname = body.hostname ? assertHostname(body.hostname) : domain.hostname;
+    const hostnameChanged = nextHostname !== domain.hostname;
+    const typeChanged = nextType !== domain.domainType;
+    if (!hostnameChanged && !typeChanged && body.expiresAt === undefined) {
+      return { domain: serializeDomain(domain), changed: false };
+    }
+    if (isLocalHostname(nextHostname)) throw badRequest("不能绑定本地域名");
+    const { policy } = await loadPolicy();
+    const branchSuffixes = await loadSuffixOptions(prisma, policy.systemDomainSuffix, "BRANCH");
+    const merchantSuffixes = await loadSuffixOptions(
+      prisma, config.domainMerchantSuffix ?? null, "MERCHANT",
+    );
+    const allSuffixes = [...branchSuffixes, ...merchantSuffixes];
+    const underSystemSuffix = allSuffixes.some((option) => isUnderSuffix(nextHostname, option.suffix));
+    if (hostnameChanged || typeChanged) {
+      if (nextType === "SYSTEM_SUBDOMAIN") {
+        if (!underSystemSuffix) {
+          throw badRequest("系统二级域名必须位于总部启用的域名后缀之下，请从后缀池选择后缀");
+        }
+        const label = nextHostname.split(".")[0] ?? "";
+        const checked = validateSystemLabel(label, policy.reservedWords);
+        if (!checked.ok) throw badRequest(checked.reason);
+        if (nextHostname.split(".").length !== (allSuffixes.find((o) => isUnderSuffix(nextHostname, o.suffix))?.suffix.split(".").length ?? 0) + 1) {
+          throw badRequest("系统二级域名只能是一级子域名，例如 abc.example.com");
+        }
+      } else if (underSystemSuffix) {
+        throw badRequest("该域名位于平台系统域名之下，类型应为系统二级域名");
+      }
+      if (hostnameChanged) {
+        const taken = await prisma.tenantDomain.findUnique({ where: { hostname: nextHostname } });
+        if (taken && taken.id !== domain.id) {
+          throw conflict("该域名已被其他店铺绑定，如需转移请由原店铺发起转移申请");
+        }
+      }
+    }
+    const now = new Date();
+    let issuedToken: string | null = null;
+    let issuedExpiresAt: Date | null = null;
+    const data: Prisma.TenantDomainUncheckedUpdateInput = {
+      hostname: nextHostname,
+      domainType: nextType,
+      ...(body.expiresAt !== undefined ? { expiresAt: body.expiresAt } : {}),
+    };
+    if (hostnameChanged || typeChanged) {
+      data.lastDnsStatus = "UNKNOWN";
+      data.lastDnsCheckedAt = null;
+      data.lastDnsDetail = undefined;
+      data.sslStatus = "PENDING";
+      data.sslExpiresAt = null;
+      data.sslIssuer = null;
+      data.sslLastCheckedAt = null;
+      data.lastSslDetail = {
+        mode: "edited",
+        hostname: nextHostname,
+        note: "域名已编辑，SSL 等待自动实测或手动检测",
+      } as Prisma.InputJsonValue;
+      data.redirectToDomainId = null;
+      if (nextType === "SYSTEM_SUBDOMAIN") {
+        data.domainStatus = domain.domainStatus === "FROZEN" ? "FROZEN" : "ACTIVE";
+        data.verificationStatus = "VERIFIED";
+        data.verified = true;
+        data.verifiedAt = now;
+        data.activatedAt = domain.activatedAt ?? now;
+        data.verificationToken = null;
+        data.verificationTokenHash = null;
+        data.verificationTokenExpiresAt = null;
+        data.unboundAt = null;
+      } else {
+        const issued = issueToken(policy);
+        issuedToken = issued.token;
+        issuedExpiresAt = issued.expiresAt;
+        data.domainStatus = domain.domainStatus === "FROZEN" ? "FROZEN" : initialDomainStatus(policy);
+        data.verificationStatus = "PENDING";
+        data.verified = false;
+        data.verifiedAt = null;
+        data.activatedAt = null;
+        data.isPrimary = false;
+        data.verificationToken = null;
+        data.verificationTokenHash = issued.hash;
+        data.verificationTokenExpiresAt = issued.expiresAt;
+        data.unboundAt = null;
+      }
+    }
+    const updated = await mutateDomain(who, domain, "EDITED", data, {
+      fromHostname: domain.hostname,
+      toHostname: nextHostname,
+      fromType: domain.domainType,
+      toType: nextType,
+    });
+    let ssl: { status: string; ok: boolean; source: string; detail: string } | null = null;
+    if ((hostnameChanged || typeChanged) && nextType === "SYSTEM_SUBDOMAIN") {
+      const result = await autoSsl(updated, who.auth.user.id);
+      ssl = { status: result.status, ok: result.ok, source: result.source, detail: result.detail };
+    }
+    const refreshed = await prisma.tenantDomain.findUnique({
+      where: { id: domain.id },
+      include: { tenant: { select: tenantSummarySelect } },
+    });
+    return {
+      domain: serializeDomain(refreshed ?? updated),
+      changed: true,
+      ssl,
+      ...(issuedToken
+        ? { verificationTokenExpiresAt: issuedExpiresAt, ...dnsInstructions(nextHostname, issuedToken) }
+        : {}),
+    };
+  });
+
+  app.delete("/v1/domain-center/:id", async (req) => {
+    const who = await actor(req, true);
+    const { id } = idParam.parse(req.params);
+    const body = z
+      .object({ force: z.boolean().default(false), confirmHostname: z.string().trim().max(253).optional() })
+      .parse(req.body ?? {});
+    const domain = await loadDomain(who, id, { write: true });
+    if (body.confirmHostname && body.confirmHostname.toLowerCase() !== domain.hostname) {
+      throw badRequest("确认域名与要删除的域名不一致，已取消删除");
+    }
+    return doDeleteDomain(who, domain, body.force);
+  });
+
   /* ---------------- 批量 ---------------- */
 
   app.post("/v1/domain-center/bulk", async (req) => {
     const who = await actor(req, true);
     const body = z
       .object({
-        action: z.enum(["FREEZE", "UNFREEZE", "UNBIND", "CHECK_DNS", "CHECK_SSL"]),
+        action: z.enum(["FREEZE", "UNFREEZE", "UNBIND", "CHECK_DNS", "CHECK_SSL", "DELETE"]),
         ids: z.array(z.string().min(1).max(128)).min(1).max(100),
         reason: z.string().trim().max(500).optional(),
         force: z.boolean().default(false),
@@ -1481,6 +1850,7 @@ export function registerDomainCenterRoutes(
         if (body.action === "FREEZE") status = (await doFreeze(who, domain, body.reason)).domainStatus;
         else if (body.action === "UNFREEZE") status = (await doUnfreeze(who, domain)).domainStatus;
         else if (body.action === "UNBIND") status = (await doUnbind(who, domain, body.force)).domainStatus;
+        else if (body.action === "DELETE") status = (await doDeleteDomain(who, domain, body.force)).deleted ? "DELETED" : "FAILED";
         else if (body.action === "CHECK_DNS") status = (await doCheckDns(who, domain)).status;
         else status = (await doCheckSsl(who, domain)).status;
         const checkFailed = (body.action === "CHECK_DNS" && status !== "OK")

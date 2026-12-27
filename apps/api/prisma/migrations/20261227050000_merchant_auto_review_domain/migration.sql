@@ -1,9 +1,9 @@
 -- 前向迁移：商家申请自动通过 + 违禁词总部 CRUD + 商家/分站域名后缀分池。
 --
--- 1. SystemDomainSuffix.purpose：BRANCH=分站后缀池（默认 llxqy.icu），
---    MERCHANT=商家后缀池（默认 llxqy.online）；存量行回填 BRANCH，
+-- 1. SystemDomainSuffix.purpose：BRANCH=分站后缀池（默认 example.com），
+--    MERCHANT=商家后缀池（默认 example.net）；存量行回填 BRANCH，
 --    默认位改为每池至多一个（部分唯一索引按 purpose），seed 商家默认
---    后缀 llxqy.online；分站默认后缀缺失时补 llxqy.icu（不覆盖总部已
+--    后缀 example.net；分站默认后缀缺失时补 example.com（不覆盖总部已
 --    配置的其它分站默认后缀）。
 -- 2. ForbiddenWord：总部后台增删改启停的违禁词表。商家申请资料命中
 --    任一启用词时不自动通过、转人工审核；未命中提交即自动通过。
@@ -32,36 +32,36 @@ CREATE UNIQUE INDEX IF NOT EXISTS "SystemDomainSuffix_single_default_per_purpose
 CREATE INDEX IF NOT EXISTS "SystemDomainSuffix_purpose_enabled_sortOrder_idx"
   ON "SystemDomainSuffix"("purpose", "enabled", "sortOrder");
 
--- 商家默认后缀 llxqy.online：已存在同后缀行时只纠正用途（若它曾被当作
+-- 商家默认后缀 example.net：已存在同后缀行时只纠正用途（若它曾被当作
 -- 分站后缀且是分站默认，先取消其默认位并把分站默认让给排序最前的启用项）。
 DO $$
 DECLARE
   v_was_branch_default boolean;
 BEGIN
   SELECT ("purpose" = 'BRANCH' AND "isDefault") INTO v_was_branch_default
-  FROM "SystemDomainSuffix" WHERE "suffix" = 'llxqy.online';
+  FROM "SystemDomainSuffix" WHERE "suffix" = 'example.net';
   IF v_was_branch_default THEN
-    UPDATE "SystemDomainSuffix" SET "isDefault" = false WHERE "suffix" = 'llxqy.online';
+    UPDATE "SystemDomainSuffix" SET "isDefault" = false WHERE "suffix" = 'example.net';
     UPDATE "SystemDomainSuffix" SET "isDefault" = true
     WHERE "id" = (
       SELECT "id" FROM "SystemDomainSuffix"
-      WHERE "purpose" = 'BRANCH' AND "enabled" AND "suffix" <> 'llxqy.online'
+      WHERE "purpose" = 'BRANCH' AND "enabled" AND "suffix" <> 'example.net'
       ORDER BY "sortOrder" ASC, "createdAt" ASC LIMIT 1
     );
   END IF;
 END $$;
 INSERT INTO "SystemDomainSuffix" ("id", "suffix", "purpose", "enabled", "isDefault", "sortOrder")
-VALUES ('seed-llxqy-online-merchant', 'llxqy.online', 'MERCHANT', true, true, 0)
+VALUES ('seed-example-online-merchant', 'example.net', 'MERCHANT', true, true, 0)
 ON CONFLICT ("suffix") DO UPDATE SET "purpose" = 'MERCHANT', "enabled" = true;
--- 商家池无默认项时把 llxqy.online 设为默认（上一步冲突更新未设默认位）。
+-- 商家池无默认项时把 example.net 设为默认（上一步冲突更新未设默认位）。
 UPDATE "SystemDomainSuffix" SET "isDefault" = true
-WHERE "suffix" = 'llxqy.online'
+WHERE "suffix" = 'example.net'
   AND NOT EXISTS (
     SELECT 1 FROM "SystemDomainSuffix" WHERE "purpose" = 'MERCHANT' AND "isDefault"
   );
--- 分站池为空/无启用项时补 llxqy.icu；已有分站配置不覆盖。
+-- 分站池为空/无启用项时补 example.com；已有分站配置不覆盖。
 INSERT INTO "SystemDomainSuffix" ("id", "suffix", "purpose", "enabled", "isDefault", "sortOrder")
-SELECT 'seed-llxqy-icu-branch', 'llxqy.icu', 'BRANCH', true, true, 0
+SELECT 'seed-example-icu-branch', 'example.com', 'BRANCH', true, true, 0
 WHERE NOT EXISTS (
   SELECT 1 FROM "SystemDomainSuffix" WHERE "purpose" = 'BRANCH' AND "enabled"
 )
@@ -127,6 +127,6 @@ BEGIN
 END $$;
 
 COMMENT ON TABLE "ForbiddenWord" IS '违禁词：总部后台 CRUD，商家申请命中启用词转人工审核，未命中自动通过';
-COMMENT ON COLUMN "SystemDomainSuffix"."purpose" IS 'BRANCH=分站后缀池（默认 llxqy.icu）；MERCHANT=商家后缀池（默认 llxqy.online）';
+COMMENT ON COLUMN "SystemDomainSuffix"."purpose" IS 'BRANCH=分站后缀池（默认 example.com）；MERCHANT=商家后缀池（默认 example.net）';
 COMMENT ON COLUMN "MerchantApplication"."reviewMode" IS 'AUTO=未命中违禁词自动通过；MANUAL=命中违禁词转人工';
 COMMENT ON COLUMN "Merchant"."shopTenantId" IS '审核通过自动生成的商家独立后台子租户（无套餐订阅）';

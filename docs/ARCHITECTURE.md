@@ -1,4 +1,4 @@
-# 林惜集团 架构说明
+# 示例商城 架构说明
 
 ## 已确认路线
 
@@ -83,7 +83,7 @@ Phase 1 的订单创建已经包含：
 
 当前邮件发送通过可注入的 `sendAuthEmail` 接口预留；没有配置真实邮件服务时不会声称邮件已发送。开发环境可显式启用 `EXPOSE_DEV_AUTH_TOKENS=true` 返回验证/重置令牌，生产配置会拒绝该开关。
 
-未来 LLX ID 应通过 OIDC 或等价标准协议接入。林惜集团 不直接读写 LLX ID 或 LLX Mail 生产数据库。
+未来 LLX ID 应通过 OIDC 或等价标准协议接入。示例商城 不直接读写 LLX ID 或 LLX Mail 生产数据库。
 
 ## Telegram 与 S+T
 

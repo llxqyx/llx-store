@@ -13,7 +13,7 @@ export interface SmtpConfigInput {
   secure?: boolean;
   user?: string;
   password?: string;
-  /** 发件人，如 "林惜集团 <no-reply@example.com>" 或裸邮箱。 */
+  /** 发件人，如 "示例商城 <no-reply@example.com>" 或裸邮箱。 */
   from?: string;
   /** 生产环境时额外拒绝占位域名与明文端口。 */
   production?: boolean;

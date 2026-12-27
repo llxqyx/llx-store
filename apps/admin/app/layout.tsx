@@ -4,8 +4,8 @@ import { AdminScrollRestoration } from "./components/scroll-restoration";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "林惜集团管理后台",
-  description: "林惜集团管理后台",
+  title: "商城管理后台",
+  description: "商城管理后台",
 };
 
 export default function RootLayout({ children }: Readonly<{ children: ReactNode }>) {

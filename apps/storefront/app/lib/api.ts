@@ -138,7 +138,9 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
       signal: init.signal ?? controller.signal,
       credentials: "include",
       headers: {
-        "content-type": "application/json",
+        // 无请求体（如 DELETE 删除商品）不带 JSON 头，
+        // 避免空 JSON 体被服务端拒绝（400）。
+        ...(init.body ? { "content-type": "application/json" } : {}),
         "x-tenant-slug": tenantSlug,
         "x-llx-csrf": "1",
         ...(init.headers ?? {}),

@@ -51,7 +51,7 @@ const baseConfig: ApiConfig = {
   s3ForcePathStyle: false,
   localStorageDir: "./storage-test",
   publicApiUrl: "http://localhost:4000",
-  domainSystemSuffix: "llxqy.icu",
+  domainSystemSuffix: "example.com",
 };
 
 const openApps: Array<Awaited<ReturnType<typeof buildApp>>> = [];
@@ -344,7 +344,7 @@ describe("易支付全流程", () => {
     const { call, fake } = await harness();
     await call("POST", "/v1/platform/epay/channels", {
       code: "ali-qr", name: "支付宝码支付", type: "ALIPAY", mode: "QR_MANUAL", enabled: true,
-      qrCodeUrl: "https://example.com/qr.png", accountName: "林惜集团",
+      qrCodeUrl: "https://example.com/qr.png", accountName: "示例商城",
     });
     const noMerchant = await call(
       "POST",

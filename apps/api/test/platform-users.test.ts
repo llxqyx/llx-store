@@ -37,8 +37,8 @@ const config: ApiConfig = {
   s3ForcePathStyle: false,
   localStorageDir: "./storage-test",
   publicApiUrl: "http://localhost:4000",
-  domainSystemSuffix: "llxqy.icu",
-  domainCnameTarget: "ingress.llxqy.me",
+  domainSystemSuffix: "example.com",
+  domainCnameTarget: "ingress.example.com",
 };
 
 const openApps: Array<Awaited<ReturnType<typeof buildApp>>> = [];

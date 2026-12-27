@@ -17,8 +17,8 @@
 # 清单存在时一律核对其中 sha256 与备份实际哈希；恢复前先以
 # pg_restore --list 预检归档可读，预检失败时目标库保持未动。
 #
-# 生产保护（无覆盖开关）：目标主机为 llxqy.me、*.llxqy.me、*.llxqy.icu、
-# llx-server 或命中 BACKUP_DENY_HOSTS 时一律拒绝；NODE_ENV=production 时拒绝。
+# 生产保护（无覆盖开关）：目标主机为 example.com、*.example.com、*.example.com、
+# 生产主机名 或命中 BACKUP_DENY_HOSTS 时一律拒绝；NODE_ENV=production 时拒绝。
 # 生产恢复必须走单独批准的变更流程，不得用本脚本绕过。
 set -euo pipefail
 umask 077

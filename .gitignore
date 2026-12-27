@@ -14,3 +14,9 @@ coverage
 *.dump
 *.dump.enc
 *.sha256
+
+# 店铺品牌图与收款码为运营资产，不进源码仓库
+apps/storefront/public/banner-*.jpg
+apps/storefront/public/logo-*.jpg
+apps/storefront/public/payment-qr-*.jpg
+storage-test/

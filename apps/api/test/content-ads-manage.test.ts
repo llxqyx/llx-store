@@ -18,7 +18,7 @@ const baseConfig: ApiConfig = {
   port: 4000,
   databaseUrl: "postgresql://llx:password@localhost:5432/llx_store",
   ...testSecretFields(),
-  corsOrigins: ["https://xqw.llxqy.me"],
+  corsOrigins: ["https://shop.example.com"],
   allowDevTenantHeader: true,
   exposeDevAuthTokens: false,
   sessionTtlDays: 30,
@@ -28,17 +28,17 @@ const baseConfig: ApiConfig = {
   emailMock: true,
   smtpPort: 587,
   smtpSecure: false,
-  publicStorefrontUrl: "https://xqw.llxqy.me",
+  publicStorefrontUrl: "https://shop.example.com",
   requireAdminMfa: false,
-  webauthnRpId: "xqw.llxqy.me",
+  webauthnRpId: "shop.example.com",
   webauthnRpName: "LLX Store",
-  webauthnOrigin: "https://xqw.llxqy.me",
+  webauthnOrigin: "https://shop.example.com",
   storageMock: true,
   s3Region: "auto",
   s3ForcePathStyle: false,
   localStorageDir: "./storage-test",
-  publicApiUrl: "https://xqw.llxqy.me",
-  domainSystemSuffix: "llxqy.icu",
+  publicApiUrl: "https://shop.example.com",
+  domainSystemSuffix: "example.com",
 };
 
 const openApps: Array<Awaited<ReturnType<typeof buildApp>>> = [];
@@ -189,13 +189,13 @@ describe("内容与广告编辑删除上下线", () => {
     const preflight = await app.inject({
       method: "OPTIONS", url: "/v1/admin/business-center/content-pages/page-1",
       headers: {
-        origin: "https://xqw.llxqy.me",
+        origin: "https://shop.example.com",
         "access-control-request-method": "PATCH",
         "access-control-request-headers": "content-type,x-tenant-slug,x-llx-csrf,authorization",
       },
     });
     expect(preflight.statusCode).toBeLessThan(300);
-    expect(preflight.headers["access-control-allow-origin"]).toBe("https://xqw.llxqy.me");
+    expect(preflight.headers["access-control-allow-origin"]).toBe("https://shop.example.com");
     expect(String(preflight.headers["access-control-allow-methods"])).toContain("PATCH");
     expect(String(preflight.headers["access-control-allow-methods"])).toContain("DELETE");
 

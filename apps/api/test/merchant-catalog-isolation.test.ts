@@ -5,7 +5,7 @@ import type { ApiConfig } from "../src/config.js";
 import { testSecretFields } from "./helpers/test-config.js";
 
 /**
- * 商家商品展示隔离：主站（llxjt）前台只展示自营商品（merchantId 为空），
+ * 商家商品展示隔离：主站（main）前台只展示自营商品（merchantId 为空），
  * 商家商品只在带 merchantId 的商家店铺上下文展示；详情无上下文 404。
  */
 
@@ -36,13 +36,13 @@ const config: ApiConfig = {
   s3ForcePathStyle: false,
   localStorageDir: "./storage-test",
   publicApiUrl: "http://localhost:4000",
-  domainSystemSuffix: "llxqy.icu",
+  domainSystemSuffix: "example.com",
 };
 
 const tenant = {
-  id: "tenant-llxjt",
-  slug: "llxjt",
-  name: "林惜集团",
+  id: "tenant-main",
+  slug: "main",
+  name: "示例商城",
   mode: "INDEPENDENT",
   status: "ACTIVE",
   defaultCurrency: "CNY",
@@ -162,7 +162,7 @@ describe("商家商品展示隔离", () => {
     return app;
   }
 
-  const headers = { "x-tenant-slug": "llxjt" };
+  const headers = { "x-tenant-slug": "main" };
 
   it("主站商品列表只返回自营商品，分类计数只算自营", async () => {
     const instance = await start();

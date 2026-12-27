@@ -541,7 +541,7 @@ model DomainPolicy {
 }
 
 /// 可选系统域名后缀（分池）：purpose=BRANCH 为分站后缀池（默认
-/// llxqy.icu），purpose=MERCHANT 为商家后缀池（默认 llxqy.online）；
+/// example.com），purpose=MERCHANT 为商家后缀池（默认 example.net）；
 /// 总部后台增删、启停、设默认、排序，申请时从对应池启用列表中选择，
 /// 提交由服务端按本表校验，两池互不可选、默认位互不占用。
 /// 无 RLS（同 DomainPolicy 平台配置先例），写入由平台权限校验负责；
@@ -2692,7 +2692,7 @@ model MerchantApplication {
   contactPhone     String?
   businessScope    String?
   qualificationUrl String?
-  /// 商家域名：申请时选定/自动生成的前缀 + 商家后缀（默认 llxqy.online），
+  /// 商家域名：申请时选定/自动生成的前缀 + 商家后缀（默认 example.net），
   /// hostname 全局唯一即预留；拒绝后改写为带申请 id 的失效主机名释放。
   domainPrefix     String?
   domainSuffix     String?
@@ -2702,8 +2702,8 @@ model MerchantApplication {
   /// 命中的违禁词清单 [{word, field}]，人工审核时供管理员核对。
   matchedForbiddenWords Json?
   /// PENDING / APPROVED / REJECTED / FROZEN。APPROVED 时同事务建 Merchant
-  /// 并自动配置商家域名（llxqy.online）与独立后台（子租户+店主成员+品牌，
-  /// 无套餐订阅，与分站 llxqy.icu+套餐区分）；FROZEN 时同步冻结 Merchant
+  /// 并自动配置商家域名（example.net）与独立后台（子租户+店主成员+品牌，
+  /// 无套餐订阅，与分站 example.com+套餐区分）；FROZEN 时同步冻结 Merchant
   /// 及其独立店铺。
   status           String    @default("PENDING")
   reviewNote       String?
@@ -2719,8 +2719,8 @@ model MerchantApplication {
 
 /// 平台内入驻商家实体：隶属于某个平台店铺租户，在该店铺内售卖自有商品，
 /// 按 commissionRateBps 向平台缴佣；审核通过自动配置商家域名
-/// （默认 前缀.llxqy.online）与独立后台（子租户+店主成员+品牌）。
-/// 商家不是分站：无套餐订阅、不能开通下级分站，分站走 llxqy.icu+套餐。
+/// （默认 前缀.example.net）与独立后台（子租户+店主成员+品牌）。
+/// 商家不是分站：无套餐订阅、不能开通下级分站，分站走 example.com+套餐。
 model Merchant {
   id                String               @id @default(cuid())
   tenantId          String
@@ -2752,7 +2752,7 @@ model Merchant {
   approvedByUserId  String?
   approvedAt        DateTime?
   /// 独立后台：审核通过自动生成的商家子租户（parentTenantId=所在平台店铺，
-  /// 无套餐订阅）与商家域名（默认 前缀.llxqy.online）。存量商家为空，
+  /// 无套餐订阅）与商家域名（默认 前缀.example.net）。存量商家为空，
   /// 管理员再次审核通过时补生成。
   shopTenantId      String?              @unique
   hostname          String?              @unique

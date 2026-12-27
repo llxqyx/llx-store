@@ -182,8 +182,8 @@ export default function MerchantSettingsPage() {
           ) : null}
         </dl>
         <p className="mc-muted">
-          商家隶属平台店铺经营，域名为商家后缀（默认 .llxqy.online）并有独立后台，无套餐订阅；
-          需要分站（.llxqy.icu + 套餐）时请到客户中心「我的分站」申请。
+          商家隶属平台店铺经营，域名为商家后缀（默认 .example.net）并有独立后台，无套餐订阅；
+          需要分站（.example.com + 套餐）时请到客户中心「我的分站」申请。
         </p>
       </section>
     </div>

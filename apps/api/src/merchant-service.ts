@@ -6,9 +6,9 @@ import { badRequest, conflict } from "./errors.js";
  * 商家中心领域逻辑（商家≠分站）：
  * - 商家是平台店铺内入驻经营者，隶属单个平台店铺、按佣金结算；
  * - 申请未命中违禁词时提交即自动通过，命中转人工审核；审核通过同事务
- *   创建 Merchant 并自动配置商家域名（默认 前缀.llxqy.online）与独立
+ *   创建 Merchant 并自动配置商家域名（默认 前缀.example.net）与独立
  *   后台（子租户 + 店主成员 + 品牌 + 主域名，无套餐订阅、不可开下级
- *   分站；分站走 llxqy.icu + 套餐，见商业中心）；
+ *   分站；分站走 example.com + 套餐，见商业中心）；
  * - 冻结/恢复同步 Merchant、其平台内商品与独立店铺/域名；
  * - 结算按订单生成并快照佣金率，审核通过后计入可提现余额；
  * - 提现只做申请与审核记录，真实打款在线下完成，不冒充自动出款。
@@ -146,7 +146,7 @@ export interface MerchantShopInfo {
 /**
  * 自动配置商家独立后台（须在所在平台店铺租户事务内调用）：
  * 子租户（parent=平台店铺、无套餐/邀请码）+ 店主成员 + 品牌 + 主域名
- * （商家后缀池，默认 llxqy.online）。成员/品牌为租户表，写入前把事务
+ * （商家后缀池，默认 example.net）。成员/品牌为租户表，写入前把事务
  * GUC 切到新租户、写完切回平台店铺，保证 RLS 下同事务原子开通；
  * 域名只写数据库记录，不改 DNS、不签发证书（泛解析/通配符证书由总部
  * 另行落地，未落地时 sslStatus=PENDING 不虚构已生效）。
@@ -252,16 +252,16 @@ export async function provisionMerchantShop(
       activatedAt: now,
       seoTitle: application.name,
       seoDescription: application.businessScope ?? null,
-      sslStatus: input.wildcardSslReady ? "VALID" : "PENDING",
-      sslIssuer: input.wildcardSslReady ? "Let's Encrypt（通配符）" : null,
-      sslLastCheckedAt: now,
+      // 开通时先记待配置，事务提交后由自动 SSL 实测回写真实状态：
+      // 泛证书真实覆盖才 VALID，声明开关不作数，不虚报已生效。
+      sslStatus: "PENDING",
+      sslIssuer: null,
+      sslLastCheckedAt: null,
       lastSslDetail: {
         mode: "wildcard",
         hostname,
         purpose: "MERCHANT",
-        note: input.wildcardSslReady
-          ? "通配符证书已配置，商家域名自动启用 HTTPS"
-          : `等待 *.${suffix} 泛解析与通配符证书配置，见 docs/泛域名与自动SSL教程.md`,
+        note: `等待自动 SSL 实测：*.${suffix} 泛解析与通配符证书实际生效后记为 VALID，见 docs/泛域名与自动SSL教程.md`,
       },
     },
   });

@@ -52,7 +52,7 @@ const baseConfig: ApiConfig = {
   s3ForcePathStyle: false,
   localStorageDir: "./storage-test",
   publicApiUrl: "http://localhost:4000",
-  domainSystemSuffix: "llxqy.icu",
+  domainSystemSuffix: "example.com",
   authAuditRetentionDays: 180,
 };
 

@@ -175,8 +175,7 @@ export interface EvaluateGateOptions {
 
 /** llx_app 关键限权表：以下权限必须为假（与 db-init 例外清单一致）。 */
 const APP_FORBIDDEN_SPECIAL: Record<string, string> = {
-  "DomainEvent:UPDATE": "DomainEvent 为追加式审计，llx_app 不得 UPDATE",
-  "DomainEvent:DELETE": "DomainEvent 为追加式审计，llx_app 不得 DELETE",
+  "DomainEvent:UPDATE": "DomainEvent 为追加式审计，llx_app 不得 UPDATE（DELETE 仅用于域名硬删除时连带清除，见迁移 20261227090000）",
   "MfaTotpUse:UPDATE": "MfaTotpUse 核销记录不可改写，llx_app 不得 UPDATE（防改 counter 重放 TOTP）",
   "SubscriptionReminder:INSERT": "SubscriptionReminder 由平台生成，llx_app 只读，不得 INSERT",
   "SubscriptionReminder:UPDATE": "SubscriptionReminder 由平台生成，llx_app 只读，不得 UPDATE",

@@ -247,7 +247,7 @@ describe("完成接口扫描闸门（路由级）", () => {
       s3ForcePathStyle: false,
       localStorageDir: dir,
       publicApiUrl: "http://localhost:4000",
-      domainSystemSuffix: "llxqy.icu",
+      domainSystemSuffix: "example.com",
       ...overrides,
     };
     const fake = createFakePrisma();

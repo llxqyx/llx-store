@@ -136,13 +136,22 @@ describe("数据库角色启动门禁判定", () => {
       appSnapshot({
         specialPrivileges: {
           ...base.specialPrivileges,
-          "DomainEvent:DELETE": true,
+          "DomainEvent:UPDATE": true,
           "StoreSubscription.status:UPDATE": true,
         },
       }),
       "llx_app",
     );
     expect(violations.join("\n")).toContain("DomainEvent");
+    // DomainEvent DELETE 已授权域名硬删除连带清除（迁移
+    // 20261227090000），门禁不得因此拒绝启动；UPDATE 仍禁止。
+    const deleteOnly = evaluateDatabaseRoleGate(
+      appSnapshot({
+        specialPrivileges: { ...base.specialPrivileges, "DomainEvent:DELETE": true },
+      }),
+      "llx_app",
+    );
+    expect(deleteOnly.join("\n")).not.toContain("DomainEvent");
     expect(violations.join("\n")).toContain("StoreSubscription.status");
   });
 

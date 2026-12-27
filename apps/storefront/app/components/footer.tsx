@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 import { api } from "../lib/api";
 
 export function Footer() {
-  const [brandName, setBrandName] = useState("林惜集团");
+  const [brandName, setBrandName] = useState("商城");
   const [title, setTitle] = useState("");
   const [text, setText] = useState("");
 

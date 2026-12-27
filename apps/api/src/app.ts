@@ -109,6 +109,27 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     },
   });
 
+  // 空 JSON 体按空对象处理：DELETE 等无请求体的调用若带
+  // content-type: application/json，Fastify 默认解析器会返回
+  // FST_ERR_CTP_EMPTY_JSON_BODY 400，商品删除等操作因此失败。
+  // 前台已改为无 body 时不带该头，这里再做服务端兜底，
+  // 兼容其它客户端；非空非法 JSON 仍返回 400。
+  app.addContentTypeParser(
+    "application/json",
+    { parseAs: "string" },
+    (_req, body, done) => {
+      const text = typeof body === "string" ? body : body.toString("utf8");
+      if (!text.trim()) return done(null, {});
+      try {
+        return done(null, JSON.parse(text));
+      } catch {
+        const error = new Error("请求体不是合法 JSON") as Error & { statusCode: number };
+        error.statusCode = 400;
+        return done(error, undefined);
+      }
+    },
+  );
+
   await app.register(helmet, {
     contentSecurityPolicy: {
       directives: {

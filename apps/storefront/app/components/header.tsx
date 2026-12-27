@@ -15,7 +15,7 @@ export function Header() {
   const pathname = usePathname();
   const [cartCount, setCartCount] = useState(0);
   const [userEmail, setUserEmail] = useState<string | null>(null);
-  const [brandName, setBrandName] = useState("林惜集团");
+  const [brandName, setBrandName] = useState("商城");
   const [logoUrl, setLogoUrl] = useState<string | null>(null);
   const [locale, setLocale] = useState("zh-CN");
   const [currency, setCurrency] = useState("CNY");

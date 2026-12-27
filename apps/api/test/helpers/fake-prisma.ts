@@ -93,6 +93,11 @@ const RELATIONS: Record<string, Record<string, [string, string, boolean]>> = {
   passkeyCredential: { user: ["user", "userId", true] },
   userIdentity: { user: ["user", "userId", true] },
   tenantDomain: { tenant: ["tenant", "tenantId", true] },
+  tenant: {
+    parentTenant: ["tenant", "parentTenantId", true],
+    storeSubscription: ["storeSubscription", "tenantId", false],
+    merchantShop: ["merchant", "shopTenantId", false],
+  },
   tenantBrand: { tenant: ["tenant", "tenantId", true] },
   order: {
     items: ["orderItem", "orderId", false],
@@ -359,7 +364,7 @@ export function createFakePrisma(): FakePrisma {
         const target = table(targetModel).find((item) => item.id === row[foreignKey]);
         output[key] = target
           ? options.select
-            ? applySelect(target, options.select)
+            ? present(targetModel, target, { select: options.select })
             : withRelations(targetModel, target, options.include)
           : null;
       } else {
@@ -370,11 +375,13 @@ export function createFakePrisma(): FakePrisma {
         if (options.take) children = children.slice(0, options.take);
         const presented = children.map((child) =>
           options.select
-            ? applySelect(child, options.select)
+            ? present(targetModel, child, { select: options.select })
             : withRelations(targetModel, child, options.include),
         );
         // 一对一反向关系返回单个对象或 null，而非数组。
-        const singularReverse = model === "user" && key === "platformAdmin";
+        const singularReverse =
+          (model === "user" && key === "platformAdmin") ||
+          (model === "tenant" && (key === "storeSubscription" || key === "merchantShop"));
         output[key] = singularReverse ? (presented[0] ?? null) : presented;
       }
     }
@@ -382,7 +389,18 @@ export function createFakePrisma(): FakePrisma {
   }
 
   function present(model: string, row: FakeRow, args: any): FakeRow {
-    if (args?.select) return applySelect(row, args.select);
+    if (args?.select) {
+      const relationKeys = Object.keys(args.select).filter(
+        (key) => RELATIONS[model]?.[key] && typeof args.select[key] === "object",
+      );
+      if (!relationKeys.length) return applySelect(row, args.select);
+      const include: FakeRow = {};
+      for (const key of relationKeys) include[key] = args.select[key];
+      const resolved = withRelations(model, row, include);
+      const picked = applySelect(row, args.select);
+      for (const key of relationKeys) picked[key] = resolved[key] ?? null;
+      return picked;
+    }
     return withRelations(model, row, args?.include);
   }
 

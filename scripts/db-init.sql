@@ -45,10 +45,11 @@
 --   - 迁移中明确限权的特殊表按例外清单收敛，不套用普通表四权：
 --     MfaTotpUse 只授 SELECT/INSERT/DELETE（核销记录不可改写，
 --     防改 counter 重放 TOTP；清理需 DELETE）；
---     AuthAuditArchive、TenantDomain、DomainPolicy、StoreApplication、
+--     AuthAuditArchive、DomainPolicy、StoreApplication、
 --     PlatformSubscriptionOrder、JobDeadLetter、JobAlert
 --     只授 SELECT/INSERT/UPDATE（不可删）；
---     DomainEvent 只授 SELECT/INSERT（追加式审计，不可改删）；
+--     DomainEvent 只授 SELECT/INSERT/DELETE（追加式审计不可改；DELETE
+--     仅供域名硬删除连带清除，迁移 20261227090000）；
 --     StorePlan 只授 SELECT/INSERT（套餐更新走 llx_platform）；
 --     SubscriptionReminder 只授 SELECT（平台生成，租户只读）；
 --     StoreSubscription 只授表级 SELECT + pendingPlanCode/pendingCycle/
@@ -245,7 +246,7 @@ BEGIN
     SELECT c.relname,
            CASE c.relname
              WHEN 'MfaTotpUse' THEN 'SELECT, INSERT, DELETE'
-             WHEN 'DomainEvent' THEN 'SELECT, INSERT'
+             WHEN 'DomainEvent' THEN 'SELECT, INSERT, DELETE' -- 域名硬删除连带清除事件（迁移 20261227090000）
              WHEN 'AuthAuditArchive' THEN 'SELECT, INSERT, UPDATE'
              WHEN 'TenantDomain' THEN 'SELECT, INSERT, UPDATE, DELETE'
              WHEN 'DomainPolicy' THEN 'SELECT, INSERT, UPDATE'
@@ -273,9 +274,9 @@ BEGIN
              WHEN 'MerchantSettlement' THEN 'SELECT, INSERT, UPDATE'
              WHEN 'MerchantWithdrawal' THEN 'SELECT, INSERT, UPDATE'
              WHEN 'MerchantOrderNote' THEN 'SELECT, INSERT, UPDATE, DELETE'
-             WHEN 'DomainMonitorConfig' THEN 'SELECT, INSERT, UPDATE'
-             WHEN 'DomainMonitorCheck' THEN 'SELECT, INSERT, UPDATE'
-             WHEN 'DomainMonitorAlert' THEN 'SELECT, INSERT, UPDATE'
+             WHEN 'DomainMonitorConfig' THEN 'SELECT, INSERT, UPDATE, DELETE' -- 域名硬删除连带清除监控数据
+             WHEN 'DomainMonitorCheck' THEN 'SELECT, INSERT, UPDATE, DELETE' -- 域名硬删除连带清除监控数据
+             WHEN 'DomainMonitorAlert' THEN 'SELECT, INSERT, UPDATE, DELETE' -- 域名硬删除连带清除监控数据
              WHEN 'ContentPage' THEN 'SELECT, INSERT, UPDATE, DELETE' -- 内容管理可删除（后台处理）
              WHEN 'Advertisement' THEN 'SELECT, INSERT, UPDATE, DELETE' -- 广告管理可删除（后台处理）
              WHEN 'Warehouse' THEN 'SELECT, INSERT, UPDATE'

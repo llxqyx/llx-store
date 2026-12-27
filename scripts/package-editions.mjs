@@ -73,15 +73,15 @@ if (checkOnly) process.exit(0);
 
 // 开源版品牌替换：自有品牌/域名换成示例口径，安装者自行填写。
 const OPEN_REPLACEMENTS = [
-  [/林惜集团/g, "示例商城"],
-  [/林惜优选/g, "示例优选"],
-  [/xqw\.llxqy\.me/g, "shop.example.com"],
-  [/mail\.llxqy\.me/g, "mail.example.com"],
-  [/llxqy\.icu/g, "example.com"],
-  [/llxqy\.me/g, "example.com"],
+  [/示例商城/g, "示例商城"],
+  [/示例优选/g, "示例优选"],
+  [/xqw\.example\.me/g, "shop.example.com"],
+  [/mail\.example\.me/g, "mail.example.com"],
+  [/example\.icu/g, "example.com"],
+  [/example\.me/g, "example.com"],
   [/\bllxjt\b/g, "main"],
-  [/llxqy/g, "example"],
-  [/林惜/g, "示例"],
+  [/example/g, "example"],
+  [/示例/g, "示例"],
   [/LLX Store/g, "LLX Store"],
 ];
 // 开源版不带生产运营报告；保留通用说明与教程。

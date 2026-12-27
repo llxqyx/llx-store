@@ -118,16 +118,20 @@ const envSchema = z.object({
   LISTENER_TOKEN: z.string().trim().min(32).optional(),
   // 分店域名接入：CNAME 应指向的平台域名；未配置时 check-dns 明确返回未配置，不做虚构判定。
   DOMAIN_CNAME_TARGET: z.string().trim().toLowerCase().regex(/^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/).optional(),
-  // 系统二级域名后缀，默认 llxqy.icu（分店申请 abc 即分配 abc.llxqy.icu）；
+  // 系统二级域名后缀，默认 example.com（分店申请 abc 即分配 abc.example.com）；
   // 域名策略表中的 systemDomainSuffix 优先于此环境变量。仅为配置，不改动任何 DNS。
-  DOMAIN_SYSTEM_SUFFIX: z.string().trim().toLowerCase().regex(/^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+([a-z]{2,}|localhost)$/).default("llxqy.icu"),
-  // 商家域名后缀，默认 llxqy.online（商家申请 abc 即分配 abc.llxqy.online 并生成独立后台）；
-  // 与分站后缀 llxqy.icu 分池管理，总部后台商家后缀列表优先于此环境变量。仅为配置，不改 DNS。
-  DOMAIN_MERCHANT_SUFFIX: z.string().trim().toLowerCase().regex(/^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+([a-z]{2,}|localhost)$/).default("llxqy.online"),
-  // 泛域名通配符证书已在反向代理安装并验证后才设 true；新分站开通时
-  // 据此把系统子域名 SSL 状态记为 VALID，否则记 PENDING 待配置。
-  // 本项只是状态口径，不签发证书；签发/续期见 docs/泛域名与自动SSL教程.md。
+  DOMAIN_SYSTEM_SUFFIX: z.string().trim().toLowerCase().regex(/^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+([a-z]{2,}|localhost)$/).default("example.com"),
+  // 商家域名后缀，默认 example.net（商家申请 abc 即分配 abc.example.net 并生成独立后台）；
+  // 与分站后缀 example.com 分池管理，总部后台商家后缀列表优先于此环境变量。仅为配置，不改 DNS。
+  DOMAIN_MERCHANT_SUFFIX: z.string().trim().toLowerCase().regex(/^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+([a-z]{2,}|localhost)$/).default("example.net"),
+  // 泛域名通配符证书运维声明开关：仅作提示，绝不单独作为 SSL 已生效
+  // 的依据。分站开通/域名检测时以 TLS 实测或证书文件实测为准，
+  // 实测未通过一律记 PENDING/INVALID 并写明原因，不虚报 VALID。
   WILDCARD_SSL_READY: booleanFromEnv,
+  // 反向代理实际安装的通配符证书文件路径（PEM，可含链）。配置后自动
+  // SSL 检测会解析该文件核对 SAN 覆盖/有效期/签发者；未配置则只做
+  // TLS 实测。签发/续期见 docs/泛域名与自动SSL教程.md。
+  WILDCARD_SSL_CERT_PATH: z.string().trim().min(1).max(1024).optional(),
 });
 
 export interface ApiConfig {
@@ -199,9 +203,10 @@ export interface ApiConfig {
   listenerToken?: string;
   domainCnameTarget?: string;
   domainSystemSuffix: string;
-  /** 商家域名后缀（默认 llxqy.online）；可选以兼容存量测试/注入配置，缺省按 llxqy.online。 */
+  /** 商家域名后缀（默认 example.net）；可选以兼容存量测试/注入配置，缺省按 example.net。 */
   domainMerchantSuffix?: string;
   wildcardSslReady?: boolean;
+  wildcardSslCertPath?: string;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
@@ -317,6 +322,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
     domainSystemSuffix: parsed.DOMAIN_SYSTEM_SUFFIX,
     domainMerchantSuffix: parsed.DOMAIN_MERCHANT_SUFFIX,
     wildcardSslReady: parsed.WILDCARD_SSL_READY,
+    wildcardSslCertPath: parsed.WILDCARD_SSL_CERT_PATH,
   };
 }
 

@@ -98,8 +98,8 @@ describe("分店域名管理纯逻辑", () => {
       allocateSystemHostname({ label: "linxi", suffix: null, takenHostnames: [] }),
     ).toThrow(/未配置/);
     expect(isUnderSuffix("a.shops.example.com", "shops.example.com")).toBe(true);
-    // 默认后缀 llxqy.icu：用户填前缀 abc 分配 abc.llxqy.icu；env/策略可覆盖。
-    expect(effectivePolicy(null).systemDomainSuffix).toBe("llxqy.icu");
+    // 默认后缀 example.com：用户填前缀 abc 分配 abc.example.com；env/策略可覆盖。
+    expect(effectivePolicy(null).systemDomainSuffix).toBe("example.com");
     expect(effectivePolicy(null, "shops.example.com").systemDomainSuffix).toBe("shops.example.com");
     expect(
       effectivePolicy({ systemDomainSuffix: "store.example.com" }, "shops.example.com").systemDomainSuffix,
@@ -110,7 +110,7 @@ describe("分店域名管理纯逻辑", () => {
         suffix: effectivePolicy(null).systemDomainSuffix,
         takenHostnames: [],
       }).hostname,
-    ).toBe("abc.llxqy.icu");
+    ).toBe("abc.example.com");
     expect(isUnderSuffix("a.example.com", "shops.example.com")).toBe(false);
   });
 

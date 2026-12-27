@@ -123,7 +123,7 @@ try {
   });
   check("pre-restore 生产主机名 FAIL", () => {
     const r = run(["pre-restore", newest],
-      { DATABASE_URL: "postgresql://u:p@xqw.llxqy.me:5432/llx" });
+      { DATABASE_URL: "postgresql://u:p@shop.example.com:5432/llx" });
     assert.equal(r.status, 1);
     assert.match(r.stdout, /FAIL  目标主机不在生产拒绝名单/);
   });

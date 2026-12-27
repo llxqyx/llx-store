@@ -3,8 +3,8 @@ import { buildAuthEmail } from "../src/auth-email.js";
 
 describe("认证邮件文案", () => {
   it("邮箱验证邮件给可点击链接而不是裸令牌", () => {
-    const mail = buildAuthEmail("https://xqw.llxqy.me/", "EMAIL_VERIFICATION", "tok en+/=");
-    const url = "https://xqw.llxqy.me/verify-email?token=tok%20en%2B%2F%3D";
+    const mail = buildAuthEmail("https://shop.example.com/", "EMAIL_VERIFICATION", "tok en+/=");
+    const url = "https://shop.example.com/verify-email?token=tok%20en%2B%2F%3D";
     expect(mail.subject).toContain("验证");
     expect(mail.text).toContain(url);
     expect(mail.text).not.toContain("令牌：");
@@ -13,7 +13,7 @@ describe("认证邮件文案", () => {
   });
 
   it("登录验证码邮件保持 6 位码文案", () => {
-    const mail = buildAuthEmail("https://xqw.llxqy.me", "LOGIN_CHALLENGE", "123456");
+    const mail = buildAuthEmail("https://shop.example.com", "LOGIN_CHALLENGE", "123456");
     expect(mail.text).toContain("123456");
     expect(mail.html).toBeUndefined();
   });

@@ -46,6 +46,7 @@ import {
 import type { ApiConfig } from "../config.js";
 import { withPlatformTransaction, withTenantTransaction, withUserTransaction } from "../db.js";
 import { buildDomainPoolConfig, effectivePolicy, selectSystemDomainSuffix } from "../domain-service.js";
+import { applyAutoDomainSslForShop } from "../domain-ssl-service.js";
 import { loadSuffixOptions, serializeSuffixOption } from "../domain-suffixes.js";
 import {
   buildUserAvatarObjectKey,
@@ -246,11 +247,11 @@ export function registerCommercialCenterRoutes(
     await requireUser(req, prisma);
     const { suffixOptions } = await domainSuffixAndReserved();
     const merchantSuffixOptions = await loadSuffixOptions(
-      prisma, config.domainMerchantSuffix ?? "llxqy.online", "MERCHANT",
+      prisma, config.domainMerchantSuffix ?? "example.net", "MERCHANT",
     );
     return {
-      // suffixes=分站后缀池（默认 llxqy.icu）；merchantSuffixes=商家
-      // 后缀池（默认 llxqy.online），两池互不可选。
+      // suffixes=分站后缀池（默认 example.com）；merchantSuffixes=商家
+      // 后缀池（默认 example.net），两池互不可选。
       suffixes: suffixOptions.filter((item) => item.enabled).map(serializeSuffixOption),
       merchantSuffixes: merchantSuffixOptions.filter((item) => item.enabled).map(serializeSuffixOption),
       // 自动解析配置预览所需：接入指向与 BLOCKED 说明（不含任何密钥）。
@@ -1166,18 +1167,16 @@ export function registerCommercialCenterRoutes(
               seoTitle: application.seoTitle ?? application.storeName,
               seoDescription: application.seoDescription ?? application.intro,
               seoKeywords: application.seoKeywords,
-              // 系统子域名靠泛解析 + 通配符证书自动生效：运维确认证书
-              // 已装（WILDCARD_SSL_READY=true）才记 VALID，否则 PENDING，
-              // 不虚构已签发。自定义域名走域名中心验证与证书流程。
-              sslStatus: config.wildcardSslReady ? "VALID" : "PENDING",
-              sslIssuer: config.wildcardSslReady ? "Let's Encrypt（通配符）" : null,
-              sslLastCheckedAt: now,
+              // 系统子域名靠泛解析 + 通配符证书自动生效：开通时先记
+              // PENDING，事务提交后自动实测（TLS/证书文件）回写真实
+              // 状态，泛证书真实覆盖才 VALID，不按声明开关虚报。
+              sslStatus: "PENDING",
+              sslIssuer: null,
+              sslLastCheckedAt: null,
               lastSslDetail: {
                 mode: "wildcard",
                 hostname: application.hostname,
-                note: config.wildcardSslReady
-                  ? "通配符证书已配置，分站域名自动启用 HTTPS"
-                  : "等待泛解析与通配符证书配置，见 docs/泛域名与自动SSL教程.md",
+                note: "等待自动 SSL 实测：泛解析与通配符证书实际生效后记为 VALID，见 docs/泛域名与自动SSL教程.md",
               },
             },
           });
@@ -1290,8 +1289,23 @@ export function registerCommercialCenterRoutes(
       return { alreadyConfirmed: false, order: paid, tenantId };
     });
 
-    // 分站独立后台自动配置结果：主域名 + 后台地址 + 解析配置生成
-    // （只生成配置，不改 DNS；泛解析/证书落地前 HTTPS 为 BLOCKED）。
+    const primaryBeforeSsl = result.tenantId
+      ? await prisma.tenantDomain.findFirst({
+          where: { tenantId: result.tenantId, isPrimary: true },
+          select: { hostname: true },
+        })
+      : null;
+    const sslCheck = primaryBeforeSsl && result.tenantId
+      ? await applyAutoDomainSslForShop(
+          prisma,
+          { shopTenantId: result.tenantId, hostname: primaryBeforeSsl.hostname },
+          {
+            certPath: config.wildcardSslCertPath ?? null,
+            declaredReady: config.wildcardSslReady,
+            actorId: auth.user.id,
+          },
+        )
+      : null;
     const primaryDomain = result.tenantId
       ? await prisma.tenantDomain.findFirst({
           where: { tenantId: result.tenantId, isPrimary: true },
@@ -1309,6 +1323,8 @@ export function registerCommercialCenterRoutes(
             backendUrl: `https://${primaryDomain.hostname}/admin`,
             domainStatus: primaryDomain.domainStatus,
             sslStatus: primaryDomain.sslStatus,
+            sslDetail: sslCheck?.detail ?? null,
+            sslSource: sslCheck?.source ?? null,
           }
         : null,
     };

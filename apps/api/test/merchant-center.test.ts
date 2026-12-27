@@ -41,7 +41,7 @@ const baseConfig: ApiConfig = {
   s3ForcePathStyle: false,
   localStorageDir: "./storage-test",
   publicApiUrl: "http://localhost:4000",
-  domainSystemSuffix: "llxqy.icu",
+  domainSystemSuffix: "example.com",
 };
 
 const openApps: Array<Awaited<ReturnType<typeof buildApp>>> = [];
@@ -164,10 +164,10 @@ describe("商家中心", () => {
       commissionRateBps: 1500, scope: "MERCHANT_IN_PLATFORM",
     });
     expect(fake.tables.merchant).toHaveLength(1);
-    // 商家独立后台子租户 + .llxqy.online 域名
+    // 商家独立后台子租户 + .example.net 域名
     expect(fake.tables.tenant).toHaveLength(3);
     expect(fake.tables.tenantDomain ?? []).toHaveLength(1);
-    expect(fake.tables.tenantDomain[0].hostname).toMatch(/\.llxqy\.online$/);
+    expect(fake.tables.tenantDomain[0].hostname).toMatch(/\.example\.online$/);
     expect(fake.tables.storeSubscription ?? []).toHaveLength(0);
     expect(fake.tables.storeApplication ?? []).toHaveLength(0);
 
@@ -255,9 +255,14 @@ describe("商家中心", () => {
     expect(updated.json()).toMatchObject({ priceMinor: 12000, stock: 8, merchantId: merchantA.id });
     expect(fake.tables.inventoryLedger?.some((row) => row.reason === "MERCHANT_ADJUSTMENT")).toBe(true);
 
+    // 回归：DELETE 带 content-type: application/json 且空体
+    // （前台旧版 api() 无条件带 JSON 头）不得返回 400。
     const removed = await app.inject({
-      method: "DELETE", url: `/v1/merchant/products/${product.id}`, headers: headers(TOKENS.merchantA),
+      method: "DELETE", url: `/v1/merchant/products/${product.id}`,
+      headers: { ...headers(TOKENS.merchantA), "content-type": "application/json" },
+      payload: "",
     });
+    expect(removed.statusCode).toBe(200);
     expect(removed.json()).toMatchObject({ deleted: true, archived: false });
   });
 
@@ -661,7 +666,7 @@ describe("商家中心", () => {
       method: "PATCH", url: `/v1/admin/merchants/${merchant.id}/domain`,
       headers: headers(TOKENS.owner), payload: { prefix: "detail-shop" },
     });
-    expect(renamed.json().hostname).toBe("detail-shop.llxqy.online");
+    expect(renamed.json().hostname).toBe("detail-shop.example.net");
 
     const edited = await app.inject({
       method: "PATCH", url: `/v1/admin/merchants/${merchant.id}`,

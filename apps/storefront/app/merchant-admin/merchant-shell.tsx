@@ -25,8 +25,8 @@ import {
 /**
  * 商家独立个人后台外壳：左侧深蓝菜单 + 顶部商家信息，
  * 与客户中心、分站后台、总部后台完全分离。
- * 商家隶属平台店铺经营，审核通过自动配置商家域名（默认 .llxqy.online）
- * 与独立后台，无套餐订阅（分站为 .llxqy.icu + 套餐，商家≠分站）。
+ * 商家隶属平台店铺经营，审核通过自动配置商家域名（默认 .example.net）
+ * 与独立后台，无套餐订阅（分站为 .example.com + 套餐，商家≠分站）。
  */
 
 export interface MerchantProfile {
@@ -153,9 +153,9 @@ export function MerchantShell({ children }: { children: ReactNode }) {
         <div className="mc-card mc-apply">
           <h1>商家入驻</h1>
           <p className="mc-muted">
-            商家申请未命中违禁词时提交即自动通过，自动生成商家域名（默认 前缀.llxqy.online）
+            商家申请未命中违禁词时提交即自动通过，自动生成商家域名（默认 前缀.example.net）
             与独立后台，即可管理商品、处理订单、查看结算并申请提现；命中违禁词时转人工审核。
-            商家无套餐订阅；需要分站（.llxqy.icu + 套餐）时请到客户中心「我的分站」申请，两者互不替代。
+            商家无套餐订阅；需要分站（.example.com + 套餐）时请到客户中心「我的分站」申请，两者互不替代。
           </p>
           <Notice error={error} message={message} />
           {application ? (
@@ -304,7 +304,7 @@ function ApplyForm({
         <label>联系电话（可选）<input name="contactPhone" maxLength={40} autoComplete="tel" /></label>
         <label>
           商家域名前缀（可选）
-          <input name="domainPrefix" maxLength={32} autoCapitalize="none" autoCorrect="off" spellCheck={false} placeholder="例如 abc，生成 abc.llxqy.online" />
+          <input name="domainPrefix" maxLength={32} autoCapitalize="none" autoCorrect="off" spellCheck={false} placeholder="例如 abc，生成 abc.example.net" />
         </label>
         <label className="mc-wide">
           经营范围（可选）

@@ -22,6 +22,7 @@ import {
   selectSystemDomainSuffix,
 } from "../domain-service.js";
 import { loadSuffixOptions } from "../domain-suffixes.js";
+import { applyAutoDomainSslForShop } from "../domain-ssl-service.js";
 import { decideMerchantAutoReview } from "../forbidden-word-service.js";
 import { OutboundBlockedError } from "../outbound-http.js";
 import { validateTenantWebhookUrl } from "../webhook-delivery.js";
@@ -41,10 +42,10 @@ export function registerBusinessCenterRoutes(app: FastifyInstance, prisma: Prism
 
   // 商家与分站分开开通：
   // - 商家 = 在当前平台店铺内入驻经营（本路由），未命中总部违禁词时
-  //   提交即自动通过，自动配置商家域名（默认 前缀.llxqy.online）与
+  //   提交即自动通过，自动配置商家域名（默认 前缀.example.net）与
   //   独立后台（子租户+店主成员+品牌，无套餐订阅）；命中违禁词不
   //   自动通过、转人工审核（PENDING + 命中词落库）。
-  // - 分站 = 独立租户 + 分站域名（默认 llxqy.icu）+ 套餐订阅 + 独立
+  // - 分站 = 独立租户 + 分站域名（默认 example.com）+ 套餐订阅 + 独立
   //   后台，走商业中心申请与付款确认，商家审核不得代开通分站。
   app.post("/v1/merchant-applications", async (req, reply) => {
     const auth = await requireUser(req, prisma);
@@ -53,7 +54,7 @@ export function registerBusinessCenterRoutes(app: FastifyInstance, prisma: Prism
     const body = z.object({
       name: text(120), contactName: text(80), contactEmail: z.string().trim().email(),
       contactPhone: optionalText(40), businessScope: optionalText(500), qualificationUrl: z.string().url().optional(),
-      // 商家域名前缀（可选）：填 abc 分配 abc.llxqy.online；不填按商家
+      // 商家域名前缀（可选）：填 abc 分配 abc.example.net；不填按商家
       // 名称自动生成。domainSuffix 只能选总部启用的商家后缀池。
       domainPrefix: z.string().trim().min(3).max(32).optional(),
       domainSuffix: z.string().trim().min(1).max(253).optional(),
@@ -137,6 +138,11 @@ export function registerBusinessCenterRoutes(app: FastifyInstance, prisma: Prism
       throw error;
     }
     const { application, merchant, shop } = result;
+    const sslCheck = await applyAutoDomainSslForShop(prisma, shop, {
+      certPath: config.wildcardSslCertPath ?? null,
+      declaredReady: config.wildcardSslReady,
+      actorId: auth.user.id,
+    });
     const { matchedForbiddenWords: _hits, ...publicApplication } = application;
     return reply.code(201).send({
       ...publicApplication,
@@ -145,7 +151,9 @@ export function registerBusinessCenterRoutes(app: FastifyInstance, prisma: Prism
       // 命中词原文只供管理员核对，不回显给申请人（防拆字绕过试探）。
       matchedForbiddenWordCount: decision.hits.length,
       merchant: merchant ? serializeMerchant(merchant) : null,
-      shop,
+      shop: shop
+        ? { ...shop, sslStatus: sslCheck?.status ?? "PENDING", sslDetail: sslCheck?.detail ?? null }
+        : shop,
       domainConfig: application.domainPrefix && application.domainSuffix
         ? buildDomainPoolConfig({
             prefix: application.domainPrefix,
@@ -460,9 +468,19 @@ export function registerBusinessCenterRoutes(app: FastifyInstance, prisma: Prism
       merchantId: merchant?.id ?? null,
       commissionRateBps: merchant?.commissionRateBps ?? null,
     });
-    // 审核通过在同事务创建 Merchant 并自动配置商家域名与独立后台
-    // （无套餐订阅，不代开通分站）。
-    return { ...item, scope: "MERCHANT_IN_PLATFORM", merchant: merchant ? serializeMerchant(merchant) : null, shop };
+    const sslCheck = await applyAutoDomainSslForShop(prisma, shop, {
+      certPath: config.wildcardSslCertPath ?? null,
+      declaredReady: config.wildcardSslReady,
+      actorId: auth.user.id,
+    });
+    return {
+      ...item,
+      scope: "MERCHANT_IN_PLATFORM",
+      merchant: merchant ? serializeMerchant(merchant) : null,
+      shop: shop
+        ? { ...shop, sslStatus: sslCheck?.status ?? "PENDING", sslDetail: sslCheck?.detail ?? null }
+        : shop,
+    };
   });
 
   app.patch("/v1/admin/business-center/:kind/:id/toggle", async (req) => {

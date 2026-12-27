@@ -22,6 +22,34 @@ const overallLabels: Record<string, string> = {
   UNKNOWN: "未检测",
 };
 
+function overallClass(status: string): string {
+  if (status === "HEALTHY") return "domain-pill domain-pill-ok";
+  if (status === "WARNING") return "domain-pill domain-pill-warn";
+  if (status === "CRITICAL") return "domain-pill domain-pill-bad";
+  return "domain-pill";
+}
+
+function checkCardClass(value: string): string {
+  if (["OK", "VALID", "HEALTHY"].includes(value)) return "monitor-check-card monitor-check-ok";
+  if (["EXPIRING", "PENDING", "WARNING", "UNKNOWN", ""].includes(value)) return "monitor-check-card monitor-check-warn";
+  return "monitor-check-card monitor-check-bad";
+}
+
+const subCheckLabels: Record<string, string> = {
+  OK: "正常",
+  VALID: "正常",
+  EXPIRING: "即将过期",
+  EXPIRED: "已过期",
+  INVALID: "异常",
+  PENDING: "待配置",
+  UNKNOWN: "未检测",
+  NOT_FOUND: "未解析",
+  MISMATCH: "指向错误",
+  NOT_CONFIGURED: "未配置",
+  ERROR: "检测失败",
+  SKIPPED: "未启用",
+};
+
 function text(value: unknown): string {
   return typeof value === "string" ? value : value == null ? "" : String(value);
 }
@@ -246,7 +274,14 @@ export function DomainMonitorPanel({
           ["未检测", summary.unknown],
           ["未解决告警", summary.openAlerts],
         ].map(([label, value]) => (
-          <div key={String(label)} className="domain-stat">
+          <div
+            key={String(label)}
+            className={
+              ["警告", "严重异常", "未解决告警"].includes(String(label)) && Number(value ?? 0) > 0
+                ? "domain-stat domain-stat-alert"
+                : "domain-stat"
+            }
+          >
             <small>{text(label)}</small>
             <strong>{text(value ?? 0)}</strong>
           </div>
@@ -271,18 +306,55 @@ export function DomainMonitorPanel({
           </label>
 
           {selected ? (
-            <dl className="domain-detail-grid">
-              <div><dt>总体状态</dt><dd>{overallLabels[text(record(selected.config).lastStatus)] ?? "未检测"}</dd></div>
-              <div><dt>DNS</dt><dd>{text(selected.latestCheck?.dnsStatus) || "—"}</dd></div>
-              <div><dt>SSL</dt><dd>{text(selected.latestCheck?.sslStatus) || "—"}</dd></div>
-              <div><dt>网站状态码</dt><dd>{text(selected.latestCheck?.httpStatusCode) || "—"}</dd></div>
-              <div><dt>响应时间</dt><dd>{selected.latestCheck?.responseTimeMs != null ? `${text(selected.latestCheck.responseTimeMs)}ms` : "—"}</dd></div>
-              <div><dt>SEO 评分</dt><dd>{text(selected.latestCheck?.seoScore) || "—"}</dd></div>
-              <div><dt>上次检测</dt><dd>{dateText(record(selected.config).lastCheckAt)}</dd></div>
-              <div><dt>下次检测</dt><dd>{dateText(record(selected.config).nextCheckAt)}</dd></div>
-              <div><dt>连续失败</dt><dd>{text(record(selected.config).consecutiveFailures ?? 0)}</dd></div>
-              <div><dt>未解决告警</dt><dd>{selected.openAlerts}</dd></div>
-            </dl>
+            <>
+              <div className="monitor-selected-head">
+                <div>
+                  <strong>{text(selected.domain.hostname)}</strong>
+                  <small>
+                    {text(selected.tenant.name)}
+                    {selected.desensitized ? " · 下级脱敏只读" : ""}
+                  </small>
+                </div>
+                <span className={overallClass(text(record(selected.config).lastStatus))}>
+                  总体{overallLabels[text(record(selected.config).lastStatus)] ?? "未检测"}
+                </span>
+              </div>
+              <div className="monitor-check-grid">
+                {[
+                  ["DNS 解析", text(selected.latestCheck?.dnsStatus)],
+                  ["SSL 证书", text(selected.latestCheck?.sslStatus)],
+                  ["网站可用性", selected.latestCheck?.httpStatusCode != null ? String(selected.latestCheck.httpStatusCode) : ""],
+                  ["SEO 评分", selected.latestCheck?.seoScore != null ? `${text(selected.latestCheck.seoScore)} 分` : ""],
+                ].map(([label, value]) => (
+                  <article
+                    key={label}
+                    className={
+                      label === "网站可用性"
+                        ? checkCardClass(value.startsWith("2") || value.startsWith("3") ? "OK" : value ? "ERROR" : "")
+                        : label === "SEO 评分"
+                          ? checkCardClass(value && Number.parseInt(value, 10) >= 80 ? "OK" : value ? "WARNING" : "")
+                          : checkCardClass(value)
+                    }
+                  >
+                    <small>{label}</small>
+                    <strong>
+                      {label === "网站可用性" || label === "SEO 评分"
+                        ? value || "未检测"
+                        : subCheckLabels[value] ?? (value || "未检测")}
+                    </strong>
+                    {label === "网站可用性" && selected.latestCheck?.responseTimeMs != null ? (
+                      <small>响应 {text(selected.latestCheck.responseTimeMs)}ms</small>
+                    ) : null}
+                  </article>
+                ))}
+              </div>
+              <dl className="domain-meta monitor-meta">
+                <div><dt>上次检测</dt><dd>{dateText(record(selected.config).lastCheckAt)}</dd></div>
+                <div><dt>下次检测</dt><dd>{dateText(record(selected.config).nextCheckAt)}</dd></div>
+                <div><dt>连续失败</dt><dd>{text(record(selected.config).consecutiveFailures ?? 0)} 次</dd></div>
+                <div><dt>未解决告警</dt><dd>{selected.openAlerts} 条</dd></div>
+              </dl>
+            </>
           ) : null}
 
           {!readOnly ? (
@@ -319,10 +391,13 @@ export function DomainMonitorPanel({
           {seoChecks.length ? (
             <div>
               <h3>最近 SEO 检测（{text(seo.score)} 分）</h3>
-              <ul>
+              <ul className="monitor-seo-list">
                 {seoChecks.map((check) => (
-                  <li key={text(check.key)}>
-                    {check.ok ? "通过" : "未通过"} · {text(check.label)}：{text(check.detail)}
+                  <li key={text(check.key)} className={check.ok ? "monitor-seo-ok" : "monitor-seo-bad"}>
+                    <span className={check.ok ? "domain-pill domain-pill-ok" : "domain-pill domain-pill-bad"}>
+                      {check.ok ? "通过" : "未通过"}
+                    </span>
+                    <span><strong>{text(check.label)}</strong>：{text(check.detail)}</span>
                   </li>
                 ))}
               </ul>
@@ -332,12 +407,17 @@ export function DomainMonitorPanel({
           {checks.length ? (
             <div>
               <h3>最近检测记录</h3>
-              <ul>
+              <ul className="monitor-history-list">
                 {checks.slice(0, 10).map((check) => (
                   <li key={text(check.id)}>
-                    {dateText(check.checkedAt)} · {overallLabels[text(check.overallStatus)] ?? text(check.overallStatus)}
-                    {" "}· DNS {text(check.dnsStatus) || "—"} · SSL {text(check.sslStatus) || "—"}
-                    {" "}· HTTP {text(check.httpStatusCode) || "—"} · SEO {text(check.seoScore) || "—"}
+                    <span className={overallClass(text(check.overallStatus))}>
+                      {overallLabels[text(check.overallStatus)] ?? text(check.overallStatus)}
+                    </span>
+                    <span>
+                      {dateText(check.checkedAt)} · DNS {subCheckLabels[text(check.dnsStatus)] ?? text(check.dnsStatus) ?? "—"}
+                      {" "}· SSL {subCheckLabels[text(check.sslStatus)] ?? text(check.sslStatus) ?? "—"}
+                      {" "}· HTTP {text(check.httpStatusCode) || "—"} · SEO {text(check.seoScore) || "—"}
+                    </span>
                   </li>
                 ))}
               </ul>
@@ -350,9 +430,9 @@ export function DomainMonitorPanel({
       {!alerts.length ? (
         <p className="muted">当前没有未解决的域名监控告警。</p>
       ) : (
-        <ul>
+        <ul className="monitor-alert-list">
           {alerts.map((alert) => (
-            <li key={text(alert.id)}>
+            <li key={text(alert.id)} className="monitor-alert-card">
               <strong>{text(alert.title) || text(alert.type)}</strong>
               {alert.message ? `：${text(alert.message)}` : "（下级脱敏）"}
               {" "}· {text(alert.severity)} · 发生 {text(alert.occurrences)} 次 · {dateText(alert.lastSeenAt)}
@@ -368,6 +448,36 @@ export function DomainMonitorPanel({
           ))}
         </ul>
       )}
+      <MonitorStyles />
     </section>
+  );
+}
+
+function MonitorStyles() {
+  return (
+    <style>{`
+      .monitor-selected-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; margin: 16px 0 12px; }
+      .monitor-selected-head strong, .monitor-selected-head small { display: block; overflow-wrap: anywhere; }
+      .monitor-selected-head strong { font-size: 18px; }
+      .monitor-check-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; }
+      .monitor-check-card { padding: 16px; border-radius: 8px; border: 1px solid #e1e7ef; background: #fff; }
+      .monitor-check-card small { display: block; color: #667085; }
+      .monitor-check-card strong { display: block; font-size: 20px; margin-top: 4px; }
+      .monitor-check-ok { border-color: #a6f4c5; background: #ecfdf3; }
+      .monitor-check-ok strong { color: #067647; }
+      .monitor-check-warn { border-color: #fedf89; background: #fffaeb; }
+      .monitor-check-warn strong { color: #b54708; }
+      .monitor-check-bad { border-color: #f3c2bb; background: #fef3f2; }
+      .monitor-check-bad strong { color: #b42318; }
+      .monitor-meta { margin-bottom: 16px; }
+      .monitor-seo-list, .monitor-history-list, .monitor-alert-list { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+      .monitor-seo-list li, .monitor-history-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid #e1e7ef; border-radius: 8px; background: #fff; overflow-wrap: anywhere; }
+      .monitor-alert-card { padding: 12px 14px; border: 1px solid #fedf89; border-radius: 8px; background: #fffaeb; overflow-wrap: anywhere; }
+      .monitor-alert-card button { min-height: 40px; padding: 4px 14px; border-radius: 8px; border: 1px solid #ccd6e4; background: #fff; color: #344054; }
+      @media (max-width: 640px) {
+        .monitor-check-grid { grid-template-columns: 1fr 1fr; }
+        .monitor-selected-head { flex-direction: column; }
+      }
+    `}</style>
   );
 }

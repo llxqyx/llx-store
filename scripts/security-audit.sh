@@ -146,7 +146,7 @@ check_code "未配置 SMTP 返回 501" apps/api/src/email-service.ts 'EMAIL_NOT_
 check_code "登录风险步进验证已接入登录路由" apps/api/src/routes/auth.ts 'assessLoginRisk'
 
 # ---- 7. 备份/恢复生产保护 -----------------------------------------------------
-check_code "生产主机名拒绝名单存在" scripts/lib/pg-env.sh 'llxqy\.me'
+check_code "生产主机名拒绝名单存在" scripts/lib/pg-env.sh 'example\.me'
 check_code "备份脚本调用生产保护" scripts/db-backup.sh 'llx_guard_production_host'
 check_code "恢复脚本调用生产保护（无覆盖）" scripts/db-restore.sh 'no-override'
 check_code "恢复脚本默认拒绝（CONFIRM_RESTORE）" scripts/db-restore.sh 'CONFIRM_RESTORE'

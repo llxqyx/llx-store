@@ -36,13 +36,14 @@ import {
 } from "../storage-service.js";
 import { finalizeStorageAsset } from "../storage-finalize.js";
 import { resolveTenant } from "../tenant.js";
+import { applyAutoDomainSslForShop } from "../domain-ssl-service.js";
 
 /**
  * 商家中心：平台内入驻商家工作台 + 店铺管理员商家管理。
  *
  * 商家≠分站：商家隶属当前店铺租户，只经营自己归属（Product.merchantId）
  * 的商品、查看含自有商品的订单、维护发货备注、查看结算佣金流水并申请
- * 提现；审核通过自动配置商家域名（.llxqy.online）与独立后台子租户，
+ * 提现；审核通过自动配置商家域名（.example.net）与独立后台子租户，
  * 无套餐订阅。所有查询同时按 tenantId 与
  * merchantId 收窄，跨店/他人商家数据一律不可见（404 而非泄露存在性）。
  */
@@ -1382,11 +1383,18 @@ export function registerMerchantCenterRoutes(
       status: application.status,
       merchantId: merchant?.id ?? null,
     });
+    const sslCheck = await applyAutoDomainSslForShop(prisma, shop, {
+      certPath: config.wildcardSslCertPath ?? null,
+      declaredReady: config.wildcardSslReady,
+      actorId: auth.user.id,
+    });
     return {
       ...application,
       scope: MERCHANT_SCOPE,
       merchant: merchant ? serializeMerchant(merchant) : null,
-      shop,
+      shop: shop
+        ? { ...shop, sslStatus: sslCheck?.status ?? "PENDING", sslDetail: sslCheck?.detail ?? null }
+        : shop,
     };
   });
 
@@ -1818,9 +1826,18 @@ export function registerMerchantCenterRoutes(
       hostname: result.merchant.hostname ?? null,
       alreadyProvisioned: result.alreadyProvisioned,
     });
+    const sslCheck = result.alreadyProvisioned
+      ? null
+      : await applyAutoDomainSslForShop(prisma, result.shop, {
+          certPath: config.wildcardSslCertPath ?? null,
+          declaredReady: config.wildcardSslReady,
+          actorId: auth.user.id,
+        });
     return {
       merchant: serializeMerchant(result.merchant),
-      shop: result.shop,
+      shop: result.shop
+        ? { ...result.shop, sslStatus: sslCheck?.status ?? "PENDING", sslDetail: sslCheck?.detail ?? null }
+        : result.shop,
       alreadyProvisioned: result.alreadyProvisioned,
       backendUrl: result.merchant.hostname ? `https://${result.merchant.hostname}/admin` : null,
     };

@@ -1,4 +1,4 @@
-# 林惜集团 安装指南
+# 示例商城 安装指南
 
 版本：0.9.0（Phase 8 测试与交付基础版）
 
@@ -48,7 +48,7 @@ Compose 只把 PostgreSQL 和 Redis 绑定到 `127.0.0.1`，适合本地开发�
 npm run db:generate
 npm run db:migrate:deploy
 
-PLATFORM_ADMIN_EMAIL=admin@llxqy.me \
+PLATFORM_ADMIN_EMAIL=admin@example.com \
 PLATFORM_ADMIN_PASSWORD='replace-with-a-strong-password' \
 npm run db:seed
 ```

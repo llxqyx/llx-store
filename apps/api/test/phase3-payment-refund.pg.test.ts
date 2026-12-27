@@ -268,7 +268,7 @@ describePg("第三阶段支付退款（真实 API + 隔离 PostgreSQL）", () =>
       s3ForcePathStyle: false,
       localStorageDir: storageDir,
       publicApiUrl: "http://127.0.0.1:4000",
-      domainSystemSuffix: "llxqy.icu",
+      domainSystemSuffix: "example.com",
       listenerToken: `p3-listener-${RUN}-0123456789abcdef`,
     };
     app = await buildApp({

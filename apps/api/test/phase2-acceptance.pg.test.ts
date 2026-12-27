@@ -359,7 +359,7 @@ describePg("第二阶段业务验收（真实 API + 隔离 PostgreSQL）", () =>
       s3ForcePathStyle: false,
       localStorageDir: storageDir,
       publicApiUrl: "http://127.0.0.1:4000",
-      domainSystemSuffix: "llxqy.icu",
+      domainSystemSuffix: "example.com",
       listenerToken: `p2-listener-${RUN}-0123456789abcdef`,
     };
     app = await buildApp({
@@ -482,7 +482,7 @@ describePg("第二阶段业务验收（真实 API + 隔离 PostgreSQL）", () =>
     const application = applied.body.application as { id: string; status: string; hostname: string };
     const subOrder = applied.body.order as { id: string; status: string; amountMinor: number };
     expect(application.status).toBe("PENDING_PAYMENT");
-    expect(application.hostname).toBe(`${prefix}.llxqy.icu`);
+    expect(application.hostname).toBe(`${prefix}.example.com`);
     expect(subOrder.status).toBe("PENDING");
     expect(subOrder.amountMinor).toBeGreaterThan(0);
 
@@ -538,7 +538,7 @@ describePg("第二阶段业务验收（真实 API + 隔离 PostgreSQL）", () =>
     expect(newTenant.status).toBe("ACTIVE");
     const [memberCount, domainCount, subCount, appRow] = await Promise.all([
       owner.tenantMember.count({ where: { tenantId: newTenant.id, userId: ids.user_applicant, role: "OWNER", status: "ACTIVE" } }),
-      owner.tenantDomain.count({ where: { tenantId: newTenant.id, hostname: `${prefix}.llxqy.icu`, isPrimary: true } }),
+      owner.tenantDomain.count({ where: { tenantId: newTenant.id, hostname: `${prefix}.example.com`, isPrimary: true } }),
       owner.storeSubscription.count({ where: { tenantId: newTenant.id, status: "ACTIVE" } }),
       owner.storeApplication.findUniqueOrThrow({ where: { id: application.id } }),
     ]);

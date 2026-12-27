@@ -19,10 +19,10 @@ import { testSecretFields } from "./helpers/test-config.js";
 
 /**
  * 商家自动通过 + 违禁词总部 CRUD + 商家/分站域名后缀分池：
- * - 未命中违禁词提交即 APPROVED，同事务生成商家域名（.llxqy.online）
+ * - 未命中违禁词提交即 APPROVED，同事务生成商家域名（.example.net）
  *   与独立后台（子租户+店主成员+品牌+主域名，无套餐订阅）；
  * - 命中（含拆字绕过）保持 PENDING 转人工，命中词只供管理员核对；
- * - 分站后缀池默认 .llxqy.icu，与商家池互不可选。
+ * - 分站后缀池默认 .example.com，与商家池互不可选。
  * 全部内存假 Prisma，不连接真实数据库，不触碰生产。
  */
 
@@ -52,9 +52,9 @@ const config: ApiConfig = {
   s3ForcePathStyle: false,
   localStorageDir: "./storage-test",
   publicApiUrl: "http://localhost:4000",
-  domainSystemSuffix: "llxqy.icu",
-  domainMerchantSuffix: "llxqy.online",
-  domainCnameTarget: "ingress.llxqy.me",
+  domainSystemSuffix: "example.com",
+  domainMerchantSuffix: "example.net",
+  domainCnameTarget: "ingress.example.com",
 };
 
 const openApps: Array<Awaited<ReturnType<typeof buildApp>>> = [];
@@ -99,8 +99,8 @@ async function harness() {
     email: "owner@example.com", role: "OWNER", status: "ACTIVE", acceptedAt: new Date(),
   }]);
   fake.seed("systemDomainSuffix", [
-    { id: "sfx-branch", suffix: "llxqy.icu", purpose: "BRANCH", enabled: true, isDefault: true, sortOrder: 0, createdAt: new Date(), updatedAt: new Date() },
-    { id: "sfx-merchant", suffix: "llxqy.online", purpose: "MERCHANT", enabled: true, isDefault: true, sortOrder: 0, createdAt: new Date(), updatedAt: new Date() },
+    { id: "sfx-branch", suffix: "example.com", purpose: "BRANCH", enabled: true, isDefault: true, sortOrder: 0, createdAt: new Date(), updatedAt: new Date() },
+    { id: "sfx-merchant", suffix: "example.net", purpose: "MERCHANT", enabled: true, isDefault: true, sortOrder: 0, createdAt: new Date(), updatedAt: new Date() },
   ]);
   fake.seed("forbiddenWord", [
     { id: "fw-1", word: "违禁经营", category: "违禁", enabled: true, note: null, createdAt: new Date(), updatedAt: new Date() },
@@ -135,16 +135,16 @@ describe("违禁词纯逻辑", () => {
     expect(() => normalizeForbiddenWord("！！！")).toThrow();
   });
 
-  it("后缀分池：商家默认 llxqy.online、分站默认 llxqy.icu，互不可选", () => {
+  it("后缀分池：商家默认 example.net、分站默认 example.com，互不可选", () => {
     const rows = [
-      { id: "1", suffix: "llxqy.icu", purpose: "BRANCH", enabled: true, isDefault: true },
-      { id: "2", suffix: "llxqy.online", purpose: "MERCHANT", enabled: true, isDefault: true },
+      { id: "1", suffix: "example.com", purpose: "BRANCH", enabled: true, isDefault: true },
+      { id: "2", suffix: "example.net", purpose: "MERCHANT", enabled: true, isDefault: true },
     ];
-    expect(selectSystemDomainSuffix(undefined, rows, undefined, "MERCHANT")).toBe("llxqy.online");
-    expect(selectSystemDomainSuffix(undefined, rows)).toBe("llxqy.icu");
-    expect(() => selectSystemDomainSuffix("llxqy.icu", rows, undefined, "MERCHANT")).toThrow();
-    expect(() => selectSystemDomainSuffix("llxqy.online", rows)).toThrow();
-    expect(normalizeSuffixOptions([], undefined, "MERCHANT")[0].suffix).toBe("llxqy.online");
+    expect(selectSystemDomainSuffix(undefined, rows, undefined, "MERCHANT")).toBe("example.net");
+    expect(selectSystemDomainSuffix(undefined, rows)).toBe("example.com");
+    expect(() => selectSystemDomainSuffix("example.com", rows, undefined, "MERCHANT")).toThrow();
+    expect(() => selectSystemDomainSuffix("example.net", rows)).toThrow();
+    expect(normalizeSuffixOptions([], undefined, "MERCHANT")[0].suffix).toBe("example.net");
     // 每池至少保留一个启用：停用商家唯一后缀被拒，停用分站后缀不影响商家池判定口径
     expect(() => assertSuffixChangeKeepsEnabled(rows, { disableId: "2" })).toThrow(/商家/);
     expect(() => assertSuffixChangeKeepsEnabled(rows, { disableId: "1" })).toThrow(/分站/);
@@ -152,7 +152,7 @@ describe("违禁词纯逻辑", () => {
 });
 
 describe("商家申请自动通过", () => {
-  it("未命中：提交即通过并生成 .llxqy.online 域名与独立后台，无套餐", async () => {
+  it("未命中：提交即通过并生成 .example.net 域名与独立后台，无套餐", async () => {
     const { app, fake } = await harness();
     const res = await app.inject({
       method: "POST", url: "/v1/merchant-applications",
@@ -167,10 +167,10 @@ describe("商家申请自动通过", () => {
     expect(body.status).toBe("APPROVED");
     expect(body.reviewMode).toBe("AUTO");
     expect(body.autoApproved).toBe(true);
-    expect(body.hostname).toBe("alpha.llxqy.online");
-    expect(body.shop!.backendUrl).toBe("https://alpha.llxqy.online/admin");
+    expect(body.hostname).toBe("alpha.example.net");
+    expect(body.shop!.backendUrl).toBe("https://alpha.example.net/admin");
     expect(body.domainConfig.purpose).toBe("MERCHANT");
-    expect(body.merchant.hostname).toBe("alpha.llxqy.online");
+    expect(body.merchant.hostname).toBe("alpha.example.net");
     // 独立后台实体：子租户 + 店主成员 + 品牌 + 主域名；无分站套餐/申请
     const shop = fake.tables.tenant.find((t: any) => t.id === body.shop!.shopTenantId);
     expect(shop!.parentTenantId).toBe("tenant-a");
@@ -178,7 +178,7 @@ describe("商家申请自动通过", () => {
     expect(shop!.inviteCode ?? null).toBeNull();
     expect(fake.tables.tenantMember.some((m: any) => m.tenantId === shop!.id && m.userId === "user-customer" && m.role === "OWNER")).toBe(true);
     expect(fake.tables.tenantBrand.some((b: any) => b.tenantId === shop!.id)).toBe(true);
-    const domain = fake.tables.tenantDomain.find((d: any) => d.hostname === "alpha.llxqy.online");
+    const domain = fake.tables.tenantDomain.find((d: any) => d.hostname === "alpha.example.net");
     expect(domain!.domainStatus).toBe("ACTIVE");
     expect(domain!.isPrimary).toBe(true);
     expect(fake.tables.storeSubscription ?? []).toHaveLength(0);
@@ -218,7 +218,7 @@ describe("商家申请自动通过", () => {
     });
     expect(approved.statusCode).toBe(200);
     expect(approved.json().status).toBe("APPROVED");
-    expect(approved.json().shop!.hostname).toBe("beta.llxqy.online");
+    expect(approved.json().shop!.hostname).toBe("beta.example.net");
     expect(fake.tables.tenant).toHaveLength(2);
   });
 
@@ -241,7 +241,7 @@ describe("商家申请自动通过", () => {
       headers: headers(TOKENS.other),
       payload: {
         name: "Delta", contactName: "赵六", contactEmail: "d@example.com",
-        domainPrefix: "delta", domainSuffix: "llxqy.icu",
+        domainPrefix: "delta", domainSuffix: "example.com",
       },
     });
     expect(branchSuffix.statusCode).toBe(400);
@@ -266,7 +266,7 @@ describe("商家申请自动通过", () => {
     });
     expect(reapply.statusCode).toBe(201);
     expect(reapply.json().status).toBe("APPROVED");
-    expect(reapply.json().hostname).toBe("delta.llxqy.online");
+    expect(reapply.json().hostname).toBe("delta.example.net");
   });
 
   it("冻结商家暂停独立店铺与域名，恢复后重新启用", async () => {
@@ -344,8 +344,8 @@ describe("违禁词总部 CRUD", () => {
     });
     expect(list.statusCode).toBe(200);
     const suffixes = list.json().suffixes;
-    expect(suffixes.find((s: any) => s.suffix === "llxqy.online").purpose).toBe("MERCHANT");
-    expect(suffixes.find((s: any) => s.suffix === "llxqy.icu").purpose).toBe("BRANCH");
+    expect(suffixes.find((s: any) => s.suffix === "example.net").purpose).toBe("MERCHANT");
+    expect(suffixes.find((s: any) => s.suffix === "example.com").purpose).toBe("BRANCH");
     const disableMerchant = await app.inject({
       method: "PATCH", url: "/v1/domain-center/system-suffixes/sfx-merchant",
       headers: headers(TOKENS.platform), payload: { enabled: false },
@@ -359,9 +359,9 @@ describe("违禁词总部 CRUD", () => {
     expect(created.statusCode).toBe(201);
     const after = created.json().suffixes;
     expect(after.find((s: any) => s.suffix === "shop.example.com").isDefault).toBe(true);
-    expect(after.find((s: any) => s.suffix === "llxqy.online").isDefault).toBe(false);
+    expect(after.find((s: any) => s.suffix === "example.net").isDefault).toBe(false);
     // 分站默认不受商家池变更影响
-    expect(after.find((s: any) => s.suffix === "llxqy.icu").isDefault).toBe(true);
+    expect(after.find((s: any) => s.suffix === "example.com").isDefault).toBe(true);
   });
 });
 
@@ -371,7 +371,7 @@ describe("迁移文件", () => {
       join(process.cwd(), "prisma", "migrations", "20261227050000_merchant_auto_review_domain", "migration.sql"),
       "utf8",
     );
-    expect(sql).toContain("'llxqy.online', 'MERCHANT'");
+    expect(sql).toContain("'example.net', 'MERCHANT'");
     expect(sql).toContain("CREATE TABLE IF NOT EXISTS \"ForbiddenWord\"");
     expect(sql).toContain("SystemDomainSuffix_single_default_per_purpose_idx");
     expect(sql).toContain("MerchantApplication_hostname_key");

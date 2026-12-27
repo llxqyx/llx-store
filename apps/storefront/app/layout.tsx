@@ -5,8 +5,8 @@ import { Footer } from "./components/footer";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "林惜集团",
-  description: "林惜集团官方商城",
+  title: "商城",
+  description: "官方商城",
 };
 
 export const viewport: Viewport = {

@@ -313,7 +313,7 @@ export default function MyStoresSection() {
     : 0;
   const normalizedPrefix = prefix.trim().toLowerCase();
   const domainPreview = normalizedPrefix
-    ? `${normalizedPrefix}.${domainSuffix || "llxqy.icu"}`
+    ? `${normalizedPrefix}.${domainSuffix || "example.com"}`
     : "填写前缀后显示系统域名";
 
   const planName = useCallback((code: string | null | undefined) => {
@@ -578,7 +578,7 @@ export default function MyStoresSection() {
                   onChange={(event) => setStoreName(event.target.value)}
                   required
                   maxLength={80}
-                  placeholder="例如：林惜优选"
+                  placeholder="例如：示例优选"
                   autoComplete="organization"
                 />
               </label>
@@ -787,7 +787,7 @@ export default function MyStoresSection() {
                   <div className="my-store-domain-config" aria-label="自动生成的域名配置">
                     <h4>自动生成的域名配置</h4>
                     <div className="summary-item"><span>分站域名</span><strong>{domainPreview}</strong></div>
-                    <div className="summary-item"><span>解析方式</span><strong>泛解析 *.{domainSuffix || "llxqy.icu"}</strong></div>
+                    <div className="summary-item"><span>解析方式</span><strong>泛解析 *.{domainSuffix || "example.com"}</strong></div>
                     <div className="summary-item"><span>接入指向</span><strong>{cnameTarget ?? "待总部配置（BLOCKED）"}</strong></div>
                     <div className="summary-item"><span>开通时机</span><strong>先付款，总部确认后开通并分配域名</strong></div>
                     {allocationNote ? <p className="muted">{allocationNote}</p> : null}

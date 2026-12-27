@@ -46,6 +46,7 @@
     "install:wizard": "node scripts/install-wizard.mjs",
     "install:check": "node scripts/install-wizard.mjs --check",
     "bootstrap:main": "node scripts/bootstrap-main-store.mjs",
+    "stores:delete-branches": "node scripts/delete-branch-stores.mjs",
     "package:editions": "node scripts/package-editions.mjs",
     "install:one-click": "bash install.sh"
   },

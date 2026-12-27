@@ -2042,6 +2042,16 @@ export function registerPaymentRoutes(
       };
     }
     if (payment.qrProofUrl) {
+      // 历史外部链接可能是客户误填的任意网页（如下载页），直接打开会
+      // 跳到无关外站。只放行图片文件链接，其余明确报错、不跳转。
+      let legacy: URL | null = null;
+      try { legacy = new URL(payment.qrProofUrl); } catch { legacy = null; }
+      const isImage = legacy !== null
+        && (legacy.protocol === "https:" || legacy.protocol === "http:")
+        && /\.(png|jpe?g|webp|gif|bmp|avif)$/i.test(legacy.pathname);
+      if (!isImage) {
+        throw conflict("历史外部截图链接不是图片文件，无法预览，已阻止跳转到外部网站；请让客户重新上传付款截图");
+      }
       return { kind: "LEGACY_EXTERNAL_URL", legacyProofUrl: payment.qrProofUrl };
     }
     throw notFound("该支付单没有付款截图");

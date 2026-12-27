@@ -305,6 +305,27 @@ describe("支付后台管理列表", () => {
     expect(cross.statusCode).toBe(404);
   });
 
+  it("历史外部截图链接非图片时拒绝返回，避免后台跳到无关外站", async () => {
+    const h = await harness();
+    const row = h.fake.tables.payment?.find((item) => item.id === "payment-VERIFYING");
+    if (!row) throw new Error("missing payment fixture");
+    row.qrProofUrl = "https://tailscale.com/download/windows";
+    const blocked = await h.app.inject({
+      method: "GET", url: "/v1/admin/qr-payments/payment-VERIFYING/proof", headers: headers(),
+    });
+    expect(blocked.statusCode).toBe(409);
+    expect(JSON.stringify(blocked.json())).not.toContain("tailscale.com");
+    row.qrProofUrl = "https://example.com/proofs/pay-1.jpg";
+    const allowed = await h.app.inject({
+      method: "GET", url: "/v1/admin/qr-payments/payment-VERIFYING/proof", headers: headers(),
+    });
+    expect(allowed.statusCode).toBe(200);
+    expect(allowed.json()).toMatchObject({
+      kind: "LEGACY_EXTERNAL_URL",
+      legacyProofUrl: "https://example.com/proofs/pay-1.jpg",
+    });
+  });
+
   it("只读财务全部写操作 403 且状态不变", async () => {
     const h = await harness();
     for (const [paymentId, action] of [

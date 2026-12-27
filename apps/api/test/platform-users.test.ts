@@ -311,4 +311,75 @@ describe("总部用户权限", () => {
     });
     expect(mismatch.statusCode).toBe(404);
   });
+  it("管理员改密码撤销会话；积分调整落流水且不能扣成负数；店铺申请随列表返回", async () => {
+    const { app, fake } = await harness();
+    fake.seed("storeApplication", [{
+      id: "app-1", userId: "user-target", storeName: "目标分站", hostname: "target.example.com",
+      planCode: "basic", billingCycle: "MONTHLY", status: "PENDING_PAYMENT",
+    }]);
+    const list = await app.inject({
+      method: "GET", url: "/v1/admin/platform/users?q=target@", headers: headers(SUPER),
+    });
+    expect(list.json().items[0].storeApplications[0]).toMatchObject({ storeName: "目标分站", status: "PENDING_PAYMENT" });
+    expect(list.json().items[0].pointsTotal).toBe(0);
+
+    const weak = await app.inject({
+      method: "POST", url: "/v1/admin/platform/users/user-target/reset-password",
+      headers: headers(SUPER), payload: { password: "short1" },
+    });
+    expect(weak.statusCode).toBe(400);
+    const reset = await app.inject({
+      method: "POST", url: "/v1/admin/platform/users/user-target/reset-password",
+      headers: headers(SUPER), payload: { password: "NewPass123456" },
+    });
+    expect(reset.statusCode).toBe(200);
+    const target = fake.tables.user.find((row) => row.id === "user-target");
+    expect(target?.passwordHash).toBeTruthy();
+    expect(String(target?.passwordHash)).not.toContain("NewPass123456");
+    expect(fake.tables.session.find((row) => row.userId === "user-target")?.revokedAt).toBeTruthy();
+
+    const add = await app.inject({
+      method: "POST", url: "/v1/admin/platform/users/user-target/points",
+      headers: headers(SUPER), payload: { tenantId: "tenant-a", delta: 200, reason: "活动赠送" },
+    });
+    expect(add.statusCode).toBe(200);
+    expect(add.json()).toMatchObject({ balance: 200, tenantName: "甲店" });
+    expect(fake.tables.pointEntry).toHaveLength(1);
+    expect(fake.tables.pointEntry[0]).toMatchObject({ type: "ADMIN_ADJUST", points: 200, balanceAfter: 200 });
+
+    const over = await app.inject({
+      method: "POST", url: "/v1/admin/platform/users/user-target/points",
+      headers: headers(SUPER), payload: { tenantId: "tenant-a", delta: -300, reason: "扣回" },
+    });
+    expect(over.statusCode).toBe(409);
+  });
+
+  it("删除账号软删除匿名化释放邮箱，列表不再显示；唯一店主拒绝删除", async () => {
+    const { app, fake } = await harness();
+    const owner = await app.inject({
+      method: "DELETE", url: "/v1/admin/platform/users/user-customer", headers: headers(SUPER),
+    });
+    expect(owner.statusCode).toBe(409);
+
+    const removed = await app.inject({
+      method: "DELETE", url: "/v1/admin/platform/users/user-target", headers: headers(SUPER),
+    });
+    expect(removed.statusCode).toBe(200);
+    const target = fake.tables.user.find((row) => row.id === "user-target");
+    expect(target?.deletedAt).toBeTruthy();
+    expect(target?.email).not.toBe("target@example.com");
+    expect(target?.status).toBe("DISABLED");
+    expect(fake.tables.tenantMember.find((row) => row.id === "member-target")?.status).toBe("DISABLED");
+
+    const list = await app.inject({
+      method: "GET", url: "/v1/admin/platform/users?q=target@", headers: headers(SUPER),
+    });
+    expect(list.json().total).toBe(0);
+
+    const self = await app.inject({
+      method: "DELETE", url: "/v1/admin/platform/users/user-super", headers: headers(SUPER),
+    });
+    expect(self.statusCode).toBe(400);
+  });
+
 });

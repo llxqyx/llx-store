@@ -639,7 +639,7 @@ describe("商家中心", () => {
   });
 
 
-  it("总部商家详情补齐：统计/商品上下架/域名改前缀/删除空商家，有数据拒绝删除", async () => {
+  it("总部商家详情补齐：统计/商品上下架/域名改前缀/删除商家连商品，无订单可删可重新申请", async () => {
     const { app } = await harness();
     const { merchant } = await approveMerchant(app, TOKENS.merchantA, "详情商家");
     const product = await createProduct(app, TOKENS.merchantA, { name: "详情商品", priceMinor: 5000, stock: 3, status: "ACTIVE" });
@@ -674,8 +674,12 @@ describe("商家中心", () => {
     });
     expect(edited.json()).toMatchObject({ announcement: "新公告", defaultCarrier: "顺丰" });
 
-    const blocked = await app.inject({ method: "DELETE", url: `/v1/admin/merchants/${merchant.id}`, headers: headers(TOKENS.owner) });
-    expect(blocked.statusCode).toBe(409);
+    // 有商品但无订单/结算/提现：连商品一并删除，申请释放可重新申请。
+    const removedWithProduct = await app.inject({ method: "DELETE", url: `/v1/admin/merchants/${merchant.id}`, headers: headers(TOKENS.owner) });
+    expect(removedWithProduct.statusCode).toBe(200);
+    expect(removedWithProduct.json().deleted).toBe(true);
+    const goneWithProduct = await app.inject({ method: "GET", url: `/v1/admin/merchants/${merchant.id}`, headers: headers(TOKENS.owner) });
+    expect(goneWithProduct.statusCode).toBe(404);
 
     const { merchant: empty } = await approveMerchant(app, TOKENS.merchantB, "空商家");
     const deleted = await app.inject({ method: "DELETE", url: `/v1/admin/merchants/${empty.id}`, headers: headers(TOKENS.owner) });

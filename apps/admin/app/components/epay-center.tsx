@@ -11,36 +11,36 @@ import { AdminDialog, DataTable } from "./ui";
  * （/epay、/epay/merchants、/epay/channels、/epay/orders、
  * /epay/settlements、/epay/callbacks、/epay/docs）。
  *
- * 接口约定（前缀 /v1/admin/epay，金额以分 Minor 为单位，费率以基点
+ * 接口约定（前缀 /v1/platform/epay，金额以分 Minor 为单位，费率以基点
  * feeRateBps 表示，100 = 1%）：
- * - GET   /v1/admin/epay/stats?days=7|30|90
+ * - GET   /v1/platform/epay/stats?days=7|30|90
  *         -> { todayAmountMinor, todayOrders, totalAmountMinor, totalOrders,
  *              paidOrders, successRate, totalFeeMinor, merchantCount,
  *              activeMerchants, frozenMerchants, enabledChannels,
  *              pendingSettlements, pendingSettlementMinor,
  *              trend: [{ date, amountMinor, orders }],
  *              channelStats: [{ type, amountMinor, orders }] }
- * - GET   /v1/admin/epay/merchants?q=&status=&page=&pageSize= -> { items, total }
- * - POST  /v1/admin/epay/merchants
+ * - GET   /v1/platform/epay/merchants?q=&status=&page=&pageSize= -> { items, total }
+ * - POST  /v1/platform/epay/merchants
  *         { name, contactName?, contactEmail?, contactPhone?, feeRateBps,
  *           notifyUrl?, returnUrl?, remark? }
  *         -> { merchant, pid, key }（key 明文只在创建/重置时返回一次）
- * - PATCH /v1/admin/epay/merchants/:id  { name?, contactName?, contactEmail?,
+ * - PATCH /v1/platform/epay/merchants/:id  { name?, contactName?, contactEmail?,
  *           contactPhone?, feeRateBps?, notifyUrl?, returnUrl?, remark? }
- * - POST  /v1/admin/epay/merchants/:id/freeze   { reason? }
- * - POST  /v1/admin/epay/merchants/:id/unfreeze { reason? }
- * - POST  /v1/admin/epay/merchants/:id/reset-key -> { pid, key }（只显示一次）
- * - GET   /v1/admin/epay/channels -> { items }（type: alipay|wxpay|qqpay|bank）
- * - PATCH /v1/admin/epay/channels/:idOrType
+ * - POST  /v1/platform/epay/merchants/:id/freeze   { reason? }
+ * - POST  /v1/platform/epay/merchants/:id/unfreeze { reason? }
+ * - POST  /v1/platform/epay/merchants/:id/reset-key -> { pid, key }（只显示一次）
+ * - GET   /v1/platform/epay/channels -> { items }（type: alipay|wxpay|qqpay|bank）
+ * - PATCH /v1/platform/epay/channels/:idOrType
  *         { name?, enabled, feeRateBps, account?, appId?, secret?,
  *           gatewayUrl?, remark? }（secret 只写不回显，留空表示不修改）
- * - GET   /v1/admin/epay/orders?q=&status=&type=&merchantId=&from=&to=&page=&pageSize=
+ * - GET   /v1/platform/epay/orders?q=&status=&type=&merchantId=&from=&to=&page=&pageSize=
  *         -> { items, total }
- * - GET   /v1/admin/epay/orders/:id -> 订单详情
- * - GET   /v1/admin/epay/settlements?q=&status=&page=&pageSize= -> { items, total }
- * - POST  /v1/admin/epay/settlements/:id/review { decision: "APPROVED"|"REJECTED", reviewNote? }
- * - POST  /v1/admin/epay/settlements/:id/paid   { note? }（审核通过后标记已打款）
- * - GET   /v1/admin/epay/callback-logs?q=&status=&page=&pageSize= -> { items, total }
+ * - GET   /v1/platform/epay/orders/:id -> 订单详情
+ * - GET   /v1/platform/epay/settles?status=&page=&pageSize= -> { items, total }
+ * - POST  /v1/platform/epay/settles/:id/approve|reject { note? }
+ * - POST  /v1/platform/epay/settles/:id/mark-paid   { note? }（审核通过后标记已打款）
+ * - GET   /v1/platform/epay/callback-logs?q=&status=&page=&pageSize= -> { items, total }
  *
  * 响应字段做容错读取（items/list/rows/data、amountMinor/amount、
  * feeRateBps/feeRate 等别名均可），请求字段只发上面的约定名。
@@ -49,7 +49,7 @@ import { AdminDialog, DataTable } from "./ui";
 
 export type EpayCenterRequest = <T>(path: string, init?: RequestInit) => Promise<T>;
 
-const BASE = "/v1/admin/epay";
+const BASE = "/v1/platform/epay";
 const PAGE_SIZE = 20;
 
 type Rec = Record<string, unknown>;
@@ -102,7 +102,7 @@ function fmtMoney(minor: number | undefined): string {
 }
 /** 费率容错：feeRateBps/rateBps 为基点；*Percent 为百分比；feeRate/rate 大于 1 按百分比、否则按小数。 */
 function rateBps(obj: Rec): number | undefined {
-  const bps = num(pick(obj, ["feeRateBps", "rateBps", "commissionRateBps"]));
+  const bps = num(pick(obj, ["feeBpsOverride", "feeBps", "feeRateBps", "rateBps", "commissionRateBps"]));
   if (bps !== undefined) return bps;
   const percent = num(pick(obj, ["feeRatePercent", "ratePercent"]));
   if (percent !== undefined) return Math.round(percent * 100);
@@ -348,7 +348,7 @@ function EpayOverview({ request }: { request: EpayCenterRequest }) {
     setLoading(true);
     setError(null);
     try {
-      const resp = await getFirst(request, [`${BASE}/stats?days=${days}`, `${BASE}/overview?days=${days}`]);
+      const resp = await request(`${BASE}/stats`);
       const root = rec(resp);
       setStats(rec(pick(root, ["stats", "summary", "data"]) ?? root));
     } catch (loadError) {
@@ -566,11 +566,8 @@ function merchantBody(draft: MerchantDraft): Rec {
   const body: Rec = { name: draft.name.trim() };
   if (draft.contactName.trim()) body.contactName = draft.contactName.trim();
   if (draft.contactEmail.trim()) body.contactEmail = draft.contactEmail.trim();
-  if (draft.contactPhone.trim()) body.contactPhone = draft.contactPhone.trim();
   const bps = percentToBps(draft.feeRatePercent);
-  if (bps !== undefined) body.feeRateBps = bps;
-  if (draft.notifyUrl.trim()) body.notifyUrl = draft.notifyUrl.trim();
-  if (draft.returnUrl.trim()) body.returnUrl = draft.returnUrl.trim();
+  if (bps !== undefined) body.feeBpsOverride = bps;
   if (draft.remark.trim()) body.remark = draft.remark.trim();
   return body;
 }
@@ -590,10 +587,7 @@ function MerchantFields({
       <label>费率（%）<input value={draft.feeRatePercent} onChange={set("feeRatePercent")} required inputMode="decimal" placeholder="0.60" /></label>
       <label>联系人<input value={draft.contactName} onChange={set("contactName")} /></label>
       <label>联系邮箱<input value={draft.contactEmail} onChange={set("contactEmail")} type="email" /></label>
-      <label>联系电话<input value={draft.contactPhone} onChange={set("contactPhone")} /></label>
       <label>备注<input value={draft.remark} onChange={set("remark")} /></label>
-      <label>异步通知地址 notify_url（可选）<input value={draft.notifyUrl} onChange={set("notifyUrl")} placeholder="https://" /></label>
-      <label>同步跳转地址 return_url（可选）<input value={draft.returnUrl} onChange={set("returnUrl")} placeholder="https://" /></label>
     </>
   );
 }
@@ -724,9 +718,9 @@ function EpayMerchants({ request }: { request: EpayCenterRequest }) {
     setMessage(null);
     setError(null);
     try {
-      await request(`${BASE}/merchants/${encodeURIComponent(idOf(merchant))}/${frozen ? "unfreeze" : "freeze"}`, {
-        method: "POST",
-        body: JSON.stringify(reason ? { reason } : {}),
+      await request(`${BASE}/merchants/${encodeURIComponent(idOf(merchant))}`, {
+        method: "PATCH",
+        body: JSON.stringify({ status: frozen ? "ACTIVE" : "DISABLED", ...(reason ? { remark: reason } : {}) }),
       });
       setMessage(frozen ? `商户「${name}」已恢复` : `商户「${name}」已冻结`);
       await load();
@@ -800,8 +794,7 @@ function EpayMerchants({ request }: { request: EpayCenterRequest }) {
           <select value={status} onChange={(event) => setStatus(event.target.value)}>
             <option value="">全部状态</option>
             <option value="ACTIVE">正常</option>
-            <option value="FROZEN">已冻结</option>
-            <option value="DISABLED">已停用</option>
+            <option value="DISABLED">已冻结/停用</option>
           </select>
         </label>
         <span className="epay-filter-actions">
@@ -965,22 +958,28 @@ function EpayChannels({ request }: { request: EpayCenterRequest }) {
     const existing = channels[type];
     const target = existing && str(existing.id) ? str(existing.id) : type;
     const body: Rec = { enabled: enabledOverride ?? draft.enabled };
-    if (!existing) body.type = type;
+    if (!existing) {
+      body.code = type;
+      body.type = type.toUpperCase();
+      body.name = draft.name.trim() || label;
+    }
     if (enabledOverride === undefined) {
       if (draft.name.trim()) body.name = draft.name.trim();
-      if (bps !== undefined) body.feeRateBps = bps;
-      if (draft.account.trim()) body.account = draft.account.trim();
-      if (draft.appId.trim()) body.appId = draft.appId.trim();
-      if (draft.secret.trim()) body.secret = draft.secret.trim();
-      if (draft.gatewayUrl.trim()) body.gatewayUrl = draft.gatewayUrl.trim();
+      if (bps !== undefined) body.feeBps = bps;
+      if (draft.account.trim()) body.accountName = draft.account.trim();
+      const channelConfig: Rec = {};
+      if (draft.appId.trim()) channelConfig.appId = draft.appId.trim();
+      if (draft.secret.trim()) channelConfig.secret = draft.secret.trim();
+      if (draft.gatewayUrl.trim()) channelConfig.gatewayUrl = draft.gatewayUrl.trim();
+      if (Object.keys(channelConfig).length > 0) body.config = channelConfig;
       if (draft.remark.trim()) body.remark = draft.remark.trim();
     }
     setBusy(type);
     setMessage(null);
     setError(null);
     try {
-      await request(`${BASE}/channels/${encodeURIComponent(target)}`, {
-        method: "PATCH",
+      await request(existing ? `${BASE}/channels/${encodeURIComponent(target)}` : `${BASE}/channels`, {
+        method: existing ? "PATCH" : "POST",
         body: JSON.stringify(body),
       });
       setMessage(
@@ -1134,10 +1133,8 @@ function EpayOrders({ request }: { request: EpayCenterRequest }) {
         const params = new URLSearchParams({ page: String(nextPage), pageSize: String(PAGE_SIZE) });
         if (current.q.trim()) params.set("q", current.q.trim());
         if (current.status) params.set("status", current.status);
-        if (current.type) params.set("type", current.type);
-        if (current.merchantId.trim()) params.set("merchantId", current.merchantId.trim());
-        if (current.from) params.set("from", current.from);
-        if (current.to) params.set("to", current.to);
+        if (current.type) params.set("type", current.type.toUpperCase());
+        if (/^\d+$/.test(current.merchantId.trim())) params.set("pid", current.merchantId.trim());
         const resp = await request(`${BASE}/orders?${params.toString()}`);
         const list = itemsOf(resp);
         setItems(list);
@@ -1203,7 +1200,6 @@ function EpayOrders({ request }: { request: EpayCenterRequest }) {
             <option value="PAID">已支付</option>
             <option value="FAILED">支付失败</option>
             <option value="CLOSED">已关闭</option>
-            <option value="REFUNDED">已退款</option>
           </select>
         </label>
         <label>
@@ -1333,7 +1329,7 @@ function EpaySettlements({ request }: { request: EpayCenterRequest }) {
         const params = new URLSearchParams({ page: String(nextPage), pageSize: String(PAGE_SIZE) });
         if (nextQuery.trim()) params.set("q", nextQuery.trim());
         if (nextStatus) params.set("status", nextStatus);
-        const resp = await request(`${BASE}/settlements?${params.toString()}`);
+        const resp = await request(`${BASE}/settles?${params.toString()}`);
         const list = itemsOf(resp);
         setItems(list);
         setTotal(totalOf(resp, list.length));
@@ -1372,9 +1368,9 @@ function EpaySettlements({ request }: { request: EpayCenterRequest }) {
     setMessage(null);
     setError(null);
     try {
-      await request(`${BASE}/settlements/${encodeURIComponent(idOf(settlement))}/review`, {
+      await request(`${BASE}/settles/${encodeURIComponent(idOf(settlement))}/${decision === "APPROVED" ? "approve" : "reject"}`, {
         method: "POST",
-        body: JSON.stringify(note.trim() ? { decision, reviewNote: note.trim() } : { decision }),
+        body: JSON.stringify(note.trim() ? { note: note.trim() } : {}),
       });
       setMessage(decision === "APPROVED" ? "结算已审核通过，请打款后标记已打款" : "结算已驳回");
       await load();
@@ -1393,7 +1389,7 @@ function EpaySettlements({ request }: { request: EpayCenterRequest }) {
     setMessage(null);
     setError(null);
     try {
-      await request(`${BASE}/settlements/${encodeURIComponent(idOf(settlement))}/paid`, {
+      await request(`${BASE}/settles/${encodeURIComponent(idOf(settlement))}/mark-paid`, {
         method: "POST",
         body: JSON.stringify(note.trim() ? { note: note.trim() } : {}),
       });
@@ -1570,10 +1566,7 @@ function EpayCallbacks({ request }: { request: EpayCenterRequest }) {
         const params = new URLSearchParams({ page: String(nextPage), pageSize: String(PAGE_SIZE) });
         if (nextQuery.trim()) params.set("q", nextQuery.trim());
         if (nextStatus) params.set("status", nextStatus);
-        const resp = await getFirst(request, [
-          `${BASE}/callback-logs?${params.toString()}`,
-          `${BASE}/callbacks?${params.toString()}`,
-        ]);
+        const resp = await request(`${BASE}/callback-logs?${params.toString()}`);
         const list = itemsOf(resp);
         setItems(list);
         setTotal(totalOf(resp, list.length));

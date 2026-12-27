@@ -1063,6 +1063,8 @@ model User {
   status             UserStatus @default(ACTIVE)
   emailVerifiedAt    DateTime?
   lastLoginAt        DateTime?
+  /// 管理员删除账号时间：软删除匿名化，释放邮箱，保留历史关联。
+  deletedAt          DateTime?
   mfaEnabled         Boolean    @default(false)
   mfaSecretEncrypted String?
   mfaEnabledAt       DateTime?

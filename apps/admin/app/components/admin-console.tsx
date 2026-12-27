@@ -11,7 +11,7 @@ import { PlatformUsers } from "./platform-users";
 import { PlatformOps } from "./platform-ops";
 import { ProfileSettings, type AdminProfile } from "./profile-settings";
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { StatusBadge } from "./ui";
+import { AdminDialog, StatusBadge } from "./ui";
 import { formatDateTime, formatMoney, statusLabel } from "../lib/format";
 import {
   LOCALE_OPTIONS,
@@ -668,6 +668,7 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
   const [qrSearchInput, setQrSearchInput] = useState<string>("");
   const [qrSearch, setQrSearch] = useState<string>("");
   const [qrDetail, setQrDetail] = useState<{ paymentId: string; callbacks: Array<{ id: string; eventId: string; providerTradeId: string | null; amountMinor: number | null; outcome: string; reason: string | null; receivedAt: string }>; logs: Array<{ id: string; event: string; message: string; createdAt: string }> } | null>(null);
+  const [qrProofPreview, setQrProofPreview] = useState<{ url: string; orderNo: string } | null>(null);
   const [qrDevices, setQrDevices] = useState<Array<{ id: string; providerConfigId: string; name: string; status: string; keyId: string; secretVersion: number; lastSeenAt: string | null; lastCallbackAt: string | null }>>([]);
   const [qrCallbackEvents, setQrCallbackEvents] = useState<Array<{ id: string; eventId: string; providerTradeId: string | null; amountMinor: number | null; outcome: string; reason: string | null; receivedAt: string }>>([]);
   const [qrDeviceSecret, setQrDeviceSecret] = useState<string>("");
@@ -1684,13 +1685,23 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
     }
   }
 
-  async function viewQrProof(paymentId: string) {
+  async function viewQrProof(paymentId: string, orderNo: string) {
     try {
       const result = await api<{ kind: string; downloadUrl?: string; legacyProofUrl?: string }>(
         `/v1/admin/qr-payments/${paymentId}/proof`,
       );
       const url = result.downloadUrl ?? result.legacyProofUrl;
-      if (url) window.open(url, "_blank", "noopener,noreferrer");
+      if (!url) throw new Error("该支付单没有付款截图");
+      // 页内预览，不新开窗口跳转：历史外部链接若不是图片，后端已拦截，
+      // 这里再兜底校验，避免误跳到无关外站。
+      if (result.kind === "LEGACY_EXTERNAL_URL") {
+        let parsed: URL | null = null;
+        try { parsed = new URL(url); } catch { parsed = null; }
+        if (!parsed || !/\.(png|jpe?g|webp|gif|bmp|avif)$/i.test(parsed.pathname)) {
+          throw new Error("历史外部截图链接不是图片文件，无法预览，已阻止跳转到外部网站；请让客户重新上传付款截图");
+        }
+      }
+      setQrProofPreview({ url, orderNo });
     } catch (proofError) {
       setError(proofError instanceof Error ? proofError.message : "查看付款截图失败");
     }
@@ -3544,7 +3555,7 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
                           <button onClick={() => void reviewQrPayment(payment.id, "REOPEN")}>重新开放</button>
                         ) : null}
                         {payment.hasProof ? (
-                          <button onClick={() => void viewQrProof(payment.id)}>查看截图</button>
+                          <button onClick={() => void viewQrProof(payment.id, payment.order.orderNo)}>查看截图</button>
                         ) : null}
                         <button onClick={() => void viewQrDetail(payment.id)}>{qrDetail?.paymentId === payment.id ? "收起流水与回调" : "查看流水与回调"}</button>
                       </div>
@@ -3565,6 +3576,17 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
               </ul>
             )}
             </>) : null}
+            {qrProofPreview ? (
+              <AdminDialog title="付款截图" description={`订单 ${qrProofPreview.orderNo}`} onClose={() => setQrProofPreview(null)}>
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={qrProofPreview.url}
+                  alt={`订单 ${qrProofPreview.orderNo} 付款截图`}
+                  style={{ display: "block", width: "100%", maxHeight: "70dvh", objectFit: "contain", borderRadius: 8 }}
+                  onError={() => { setQrProofPreview(null); setError("付款截图加载失败，链接可能已失效；请让客户重新上传付款截图"); }}
+                />
+              </AdminDialog>
+            ) : null}
             <h2 id="qr-listener-devices">扫码监听设备</h2>
             <p className="muted">注册后把一次性显示的设备ID、keyId、密钥填到 Windows 监听程序的“绑定监听设备”页，服务端地址填本站域名。每台设备独立密钥，撤销后立即失效。</p>
             {qrDeviceSecret ? <pre className="muted" style={{ whiteSpace: "pre-wrap", wordBreak: "break-all" }}>{qrDeviceSecret}</pre> : null}

@@ -1894,8 +1894,9 @@ export function registerMerchantCenterRoutes(
     return serializeMerchant(merchant);
   });
 
-  // 删除商家：仅无商品/订单/结算/提现的空商家可删（含其独立店铺与域名），
-  // 有经营数据一律拒绝并提示冻结，避免误删财务与订单历史。
+  // 删除商家：无订单/结算/提现时可删（含其商品与独立店铺、域名），
+  // 删除后申请置为已拒绝并释放域名，用户可重新申请；有订单或财务
+  // 历史一律拒绝并提示冻结，避免误删财务与订单历史。
   app.delete("/v1/admin/merchants/:id", async (req) => {
     const { auth, tenant } = await admin(req, ["settings.manage"]);
     assertCsrf(req, auth);
@@ -1908,16 +1909,53 @@ export function registerMerchantCenterRoutes(
         tx.merchantSettlement.count({ where: { tenantId: tenant.id, merchantId: merchant.id } }),
         tx.merchantWithdrawal.count({ where: { tenantId: tenant.id, merchantId: merchant.id } }),
       ]);
-      if (products || orderItems || settlements || withdrawals) {
+      if (orderItems || settlements || withdrawals) {
         throw conflict(
-          `该商家已有经营数据（商品 ${products}、订单明细 ${orderItems}、结算 ${settlements}、提现 ${withdrawals}），不能删除；请冻结商家保留历史记录`,
+          `该商家已有经营数据（订单明细 ${orderItems}、结算 ${settlements}、提现 ${withdrawals}），不能删除；请冻结商家保留历史记录`,
         );
+      }
+      if (products) {
+        const ownProducts = await tx.product.findMany({
+          where: { tenantId: tenant.id, merchantId: merchant.id },
+          select: { id: true, reservedStock: true },
+        });
+        for (const product of ownProducts) {
+          const cartItems = await tx.cartItem.count({
+            where: { tenantId: tenant.id, productId: product.id },
+          });
+          if (cartItems > 0 || product.reservedStock > 0) {
+            // 有购物车占用等关联时归档并解除商家归属，不阻断商家删除。
+            await tx.product.update({
+              where: { id: product.id },
+              data: { status: "ARCHIVED", merchantId: null },
+            });
+            continue;
+          }
+          await tx.productImage.deleteMany({ where: { tenantId: tenant.id, productId: product.id } });
+          await tx.inventoryLedger.deleteMany({ where: { tenantId: tenant.id, productId: product.id } });
+          await tx.productVariant.deleteMany({ where: { tenantId: tenant.id, productId: product.id } });
+          await tx.product.delete({ where: { id: product.id } });
+        }
       }
       if (merchant.shopTenantId) {
         const shopProductCount = await tx.product.count({ where: { tenantId: merchant.shopTenantId } });
         const shopOrderCount = await tx.order.count({ where: { tenantId: merchant.shopTenantId } });
-        if (shopProductCount || shopOrderCount) {
-          throw conflict("商家独立店铺已有商品或订单，不能删除；请冻结商家");
+        if (shopOrderCount) {
+          throw conflict("商家独立店铺已有订单，不能删除；请冻结商家");
+        }
+        if (shopProductCount) {
+          await tx.$executeRaw`SELECT set_config('app.current_tenant_id', ${merchant.shopTenantId}, true)`;
+          const shopProducts = await tx.product.findMany({
+            where: { tenantId: merchant.shopTenantId },
+            select: { id: true },
+          });
+          for (const product of shopProducts) {
+            await tx.productImage.deleteMany({ where: { tenantId: merchant.shopTenantId, productId: product.id } });
+            await tx.inventoryLedger.deleteMany({ where: { tenantId: merchant.shopTenantId, productId: product.id } });
+            await tx.productVariant.deleteMany({ where: { tenantId: merchant.shopTenantId, productId: product.id } });
+            await tx.product.delete({ where: { id: product.id } });
+          }
+          await tx.$executeRaw`SELECT set_config('app.current_tenant_id', ${tenant.id}, true)`;
         }
         await tx.$executeRaw`SELECT set_config('app.current_tenant_id', ${merchant.shopTenantId}, true)`;
         await tx.tenantDomain.deleteMany({ where: { tenantId: merchant.shopTenantId } });

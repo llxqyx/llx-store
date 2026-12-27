@@ -3,11 +3,12 @@ import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import {
   assertCsrf,
+  hashPassword,
   requirePlatformPermission,
   requireUser,
 } from "../auth.js";
 import { withTenantTransaction } from "../db.js";
-import { AppError, badRequest, notFound } from "../errors.js";
+import { AppError, badRequest, conflict, notFound } from "../errors.js";
 
 /**
  * 总部用户权限：已注册用户列表、搜索、角色与状态管理、冻结/恢复。
@@ -48,6 +49,20 @@ const updateUserSchema = z
     "至少提供一个要更新的字段",
   );
 
+const resetPasswordSchema = z.object({
+  password: z
+    .string()
+    .min(12, "密码至少需要 12 个字符")
+    .max(128)
+    .refine((v) => /[A-Za-z]/.test(v) && /\d/.test(v), "密码必须同时包含字母和数字"),
+});
+
+const adjustPointsSchema = z.object({
+  tenantId: z.string().min(1).max(128),
+  delta: z.number().int().min(-1000000).max(1000000).refine((v) => v !== 0, "调整积分不能为 0"),
+  reason: z.string().trim().min(1).max(200),
+});
+
 const updateMembershipSchema = z
   .object({
     role: z
@@ -67,7 +82,7 @@ export function registerPlatformUserRoutes(
     requirePlatformPermission(auth, "platform.users.read");
     const query = listQuerySchema.parse(req.query);
 
-    const where: Record<string, unknown> = {};
+    const where: Record<string, unknown> = { deletedAt: null };
     if (query.status) where.status = query.status;
     if (query.verified === "true") where.emailVerifiedAt = { not: null };
     if (query.verified === "false") where.emailVerifiedAt = null;
@@ -110,14 +125,30 @@ export function registerPlatformUserRoutes(
             createdAt: true,
           },
         }),
-        prisma.user.count(),
-        prisma.user.count({ where: { status: "ACTIVE" } }),
-        prisma.user.count({ where: { status: "DISABLED" } }),
-        prisma.user.count({ where: { emailVerifiedAt: { not: null } } }),
+        prisma.user.count({ where: { deletedAt: null } }),
+        prisma.user.count({ where: { status: "ACTIVE", deletedAt: null } }),
+        prisma.user.count({ where: { status: "DISABLED", deletedAt: null } }),
+        prisma.user.count({ where: { emailVerifiedAt: { not: null }, deletedAt: null } }),
         prisma.platformAdmin.count({ where: { status: "ACTIVE" } }),
       ]);
 
     const userIds = users.map((user) => user.id);
+    const [pointAccounts, storeApplications] = userIds.length
+      ? await Promise.all([
+          platformPrisma.pointAccount.findMany({
+            where: { userId: { in: userIds } },
+            select: { tenantId: true, userId: true, balance: true, totalEarned: true, totalUsed: true },
+          }),
+          platformPrisma.storeApplication.findMany({
+            where: { userId: { in: userIds } },
+            orderBy: [{ createdAt: "desc" }],
+            select: {
+              id: true, userId: true, storeName: true, hostname: true,
+              planCode: true, billingCycle: true, status: true, createdAt: true,
+            },
+          }),
+        ])
+      : [[], []];
     const [platformAdmins, memberships] = userIds.length
       ? await Promise.all([
           prisma.platformAdmin.findMany({
@@ -137,7 +168,7 @@ export function registerPlatformUserRoutes(
           }),
         ])
       : [[], []];
-    const tenantIds = [...new Set(memberships.map((item) => item.tenantId))];
+    const tenantIds = [...new Set([...memberships.map((item) => item.tenantId), ...pointAccounts.map((item) => item.tenantId)])];
     const tenants = tenantIds.length
       ? await platformPrisma.tenant.findMany({
           where: { id: { in: tenantIds } },
@@ -161,6 +192,29 @@ export function registerPlatformUserRoutes(
         platformRole: adminByUserId.get(user.id)?.role ?? null,
         platformStatus: adminByUserId.get(user.id)?.status ?? null,
         isSelf: user.id === auth.user.id,
+        pointsTotal: pointAccounts
+          .filter((item) => item.userId === user.id)
+          .reduce((sum, item) => sum + item.balance, 0),
+        pointAccounts: pointAccounts
+          .filter((item) => item.userId === user.id)
+          .map((item) => ({
+            tenantId: item.tenantId,
+            tenantName: tenantById.get(item.tenantId)?.name ?? item.tenantId,
+            balance: item.balance,
+            totalEarned: item.totalEarned,
+            totalUsed: item.totalUsed,
+          })),
+        storeApplications: storeApplications
+          .filter((item) => item.userId === user.id)
+          .map((item) => ({
+            id: item.id,
+            storeName: item.storeName,
+            hostname: item.hostname,
+            planCode: item.planCode,
+            billingCycle: item.billingCycle,
+            status: item.status,
+            createdAt: item.createdAt,
+          })),
         memberships: memberships
           .filter((item) => item.userId === user.id)
           .map((item) => ({
@@ -376,4 +430,212 @@ export function registerPlatformUserRoutes(
 
     return updated;
   });
+  // 管理员重置用户密码：与注册同一密码策略，重置后撤销全部会话与令牌，
+  // 用户须用新密码重新登录；密码不回显、不写审计明文。
+  app.post("/v1/admin/platform/users/:userId/reset-password", async (req) => {
+    const auth = await requireUser(req, prisma);
+    assertCsrf(req, auth);
+    const actor = requirePlatformPermission(auth, "platform.users.manage");
+    const params = z.object({ userId: z.string().min(1).max(128) }).parse(req.params);
+    const body = resetPasswordSchema.parse(req.body);
+    if (params.userId === auth.user.id) {
+      throw badRequest("不能在此重置自己的密码，请在个人设置中修改");
+    }
+    const passwordHash = await hashPassword(body.password);
+    const target = await prisma.$transaction(async (tx) => {
+      const user = await tx.user.findUnique({
+        where: { id: params.userId },
+        include: { platformAdmin: true },
+      });
+      if (!user || user.deletedAt) throw notFound("用户不存在");
+      if (
+        actor.role !== "SUPER_ADMIN" &&
+        (user.platformAdmin?.role === "SUPER_ADMIN" || user.platformAdmin?.role === "ADMIN")
+      ) {
+        throw new AppError(403, "FORBIDDEN", "只有超级管理员可以重置管理员账号密码");
+      }
+      await tx.user.update({ where: { id: user.id }, data: { passwordHash } });
+      await tx.session.updateMany({
+        where: { userId: user.id, revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
+      await tx.authToken.updateMany({
+        where: { userId: user.id, usedAt: null },
+        data: { usedAt: new Date() },
+      });
+      await tx.platformAuditLog.create({
+        data: {
+          actorType: "USER",
+          actorId: auth.user.id,
+          action: "platform.user.password_reset",
+          targetType: "User",
+          targetId: user.id,
+          detail: { email: user.email } as never,
+        },
+      });
+      return user;
+    });
+    return { id: target.id, email: target.email, passwordReset: true };
+  });
+
+  // 账号积分调整：按店铺积分账户调整，必须填写原因并落积分流水；
+  // 扣减不能使余额为负。走对应租户事务，遵守积分表租户隔离。
+  app.post("/v1/admin/platform/users/:userId/points", async (req) => {
+    const auth = await requireUser(req, prisma);
+    assertCsrf(req, auth);
+    const actor = requirePlatformPermission(auth, "platform.users.manage");
+    const params = z.object({ userId: z.string().min(1).max(128) }).parse(req.params);
+    const body = adjustPointsSchema.parse(req.body);
+    const target = await prisma.user.findUnique({
+      where: { id: params.userId },
+      include: { platformAdmin: true },
+    });
+    if (!target || target.deletedAt) throw notFound("用户不存在");
+    if (
+      actor.role !== "SUPER_ADMIN" &&
+      (target.platformAdmin?.role === "SUPER_ADMIN" || target.platformAdmin?.role === "ADMIN")
+    ) {
+      throw new AppError(403, "FORBIDDEN", "只有超级管理员可以调整管理员账号积分");
+    }
+    const result = await withTenantTransaction(prisma, body.tenantId, async (tx) => {
+      const tenant = await tx.tenant.findUnique({ where: { id: body.tenantId } });
+      if (!tenant) throw notFound("店铺不存在");
+      const existing = await tx.pointAccount.findFirst({
+        where: { tenantId: body.tenantId, userId: target.id },
+      });
+      const balanceAfter = (existing?.balance ?? 0) + body.delta;
+      if (balanceAfter < 0) throw conflict("积分余额不足，不能扣减超过现有积分");
+      const account = existing
+        ? await tx.pointAccount.update({
+            where: { id: existing.id },
+            data: {
+              balance: balanceAfter,
+              totalEarned: existing.totalEarned + Math.max(0, body.delta),
+              totalUsed: existing.totalUsed + Math.max(0, -body.delta),
+            },
+          })
+        : await tx.pointAccount.create({
+            data: {
+              tenantId: body.tenantId,
+              userId: target.id,
+              balance: balanceAfter,
+              totalEarned: Math.max(0, body.delta),
+              totalUsed: Math.max(0, -body.delta),
+            },
+          });
+      await tx.pointEntry.create({
+        data: {
+          tenantId: body.tenantId,
+          pointAccountId: account.id,
+          userId: target.id,
+          type: "ADMIN_ADJUST",
+          points: body.delta,
+          balanceAfter,
+          description: body.reason,
+        },
+      });
+      await tx.auditLog.create({
+        data: {
+          tenantId: body.tenantId,
+          actorType: "USER",
+          actorId: auth.user.id,
+          action: "platform.user.points_adjusted",
+          targetType: "User",
+          targetId: target.id,
+          detail: { email: target.email, delta: body.delta, balanceAfter, reason: body.reason } as never,
+        },
+      });
+      return { tenantId: body.tenantId, tenantName: tenant.name, balance: balanceAfter };
+    });
+    return { id: target.id, email: target.email, ...result };
+  });
+
+  // 删除账号：软删除并匿名化（释放邮箱可重新注册，保留订单/财务历史
+  // 关联完整性），撤销会话、解绑第三方身份、撤销总部角色并停用店铺
+  // 成员资格；仍是某店唯一所有者时拒绝，先转让所有者再删。
+  app.delete("/v1/admin/platform/users/:userId", async (req) => {
+    const auth = await requireUser(req, prisma);
+    assertCsrf(req, auth);
+    const actor = requirePlatformPermission(auth, "platform.users.manage");
+    const params = z.object({ userId: z.string().min(1).max(128) }).parse(req.params);
+    if (params.userId === auth.user.id) throw badRequest("不能删除自己的账号");
+    const target = await prisma.user.findUnique({
+      where: { id: params.userId },
+      include: { platformAdmin: true },
+    });
+    if (!target || target.deletedAt) throw notFound("用户不存在");
+    if (
+      actor.role !== "SUPER_ADMIN" &&
+      (target.platformAdmin?.role === "SUPER_ADMIN" || target.platformAdmin?.role === "ADMIN")
+    ) {
+      throw new AppError(403, "FORBIDDEN", "只有超级管理员可以删除管理员账号");
+    }
+    if (target.platformAdmin?.role === "SUPER_ADMIN" && target.platformAdmin.status === "ACTIVE") {
+      const activeSupers = await prisma.platformAdmin.count({
+        where: { role: "SUPER_ADMIN", status: "ACTIVE" },
+      });
+      if (activeSupers <= 1) throw badRequest("至少需要保留一名有效超级管理员");
+    }
+    const memberships = await platformPrisma.tenantMember.findMany({
+      where: { userId: target.id, status: "ACTIVE" },
+      select: { id: true, tenantId: true, role: true },
+    });
+    for (const member of memberships) {
+      if (member.role !== "OWNER") continue;
+      const owners = await platformPrisma.tenantMember.count({
+        where: { tenantId: member.tenantId, role: "OWNER", status: "ACTIVE" },
+      });
+      if (owners <= 1) {
+        throw conflict("该用户仍是某店铺的唯一所有者，请先转让店铺所有者再删除账号");
+      }
+    }
+    await prisma.$transaction(async (tx) => {
+      await tx.session.updateMany({
+        where: { userId: target.id, revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
+      await tx.authToken.updateMany({
+        where: { userId: target.id, usedAt: null },
+        data: { usedAt: new Date() },
+      });
+      await tx.userIdentity.deleteMany({ where: { userId: target.id } });
+      if (target.platformAdmin) {
+        await tx.platformAdmin.delete({ where: { userId: target.id } });
+      }
+      await tx.user.update({
+        where: { id: target.id },
+        data: {
+          email: `deleted-${target.id}@deleted.invalid`,
+          displayName: null,
+          avatarUrl: null,
+          bio: null,
+          phone: null,
+          passwordHash: null,
+          status: "DISABLED",
+          deletedAt: new Date(),
+        },
+      });
+      await tx.platformAuditLog.create({
+        data: {
+          actorType: "USER",
+          actorId: auth.user.id,
+          action: "platform.user.deleted",
+          targetType: "User",
+          targetId: target.id,
+          detail: { email: target.email } as never,
+        },
+      });
+    });
+    // 店铺成员资格逐店停用（租户事务）；失败不回滚账号删除，审计可追。
+    for (const member of memberships) {
+      await withTenantTransaction(prisma, member.tenantId, async (tx) => {
+        await tx.tenantMember.updateMany({
+          where: { id: member.id, tenantId: member.tenantId },
+          data: { status: "DISABLED" },
+        });
+      });
+    }
+    return { id: target.id, email: target.email, deleted: true };
+  });
+
 }

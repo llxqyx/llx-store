@@ -36,6 +36,23 @@ interface RegisteredUser {
   platformRole: string | null;
   platformStatus: string | null;
   isSelf: boolean;
+  pointsTotal: number;
+  pointAccounts: Array<{
+    tenantId: string;
+    tenantName: string;
+    balance: number;
+    totalEarned: number;
+    totalUsed: number;
+  }>;
+  storeApplications: Array<{
+    id: string;
+    storeName: string;
+    hostname: string;
+    planCode: string;
+    billingCycle: string;
+    status: string;
+    createdAt: string;
+  }>;
   memberships: Membership[];
 }
 
@@ -59,6 +76,16 @@ const PLATFORM_ROLE_LABELS: Record<string, string> = {
   SUPER_ADMIN: "超级管理员",
   ADMIN: "总部管理员",
   SUPPORT: "总部客服",
+};
+
+const STORE_APPLICATION_STATUS: Record<string, string> = {
+  PENDING_PAYMENT: "待付款",
+  PENDING_REVIEW: "待审核",
+  APPROVED: "已开通",
+  ACTIVE: "已开通",
+  REJECTED: "已拒绝",
+  EXPIRED: "已过期",
+  CANCELLED: "已取消",
 };
 
 const MEMBER_ROLE_LABELS: Record<string, string> = {
@@ -90,6 +117,11 @@ export function PlatformUsers({
   const [platformRole, setPlatformRole] = useState("");
   const [verified, setVerified] = useState("");
   const [page, setPage] = useState(1);
+  const [panelUserId, setPanelUserId] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [pointsTenantId, setPointsTenantId] = useState("");
+  const [pointsDelta, setPointsDelta] = useState("");
+  const [pointsReason, setPointsReason] = useState("");
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -146,6 +178,53 @@ export function PlatformUsers({
     void updateUser(user, { status: "DISABLED" }, `已冻结 ${user.email}`);
   };
 
+  const resetPassword = (user: RegisteredUser) => {
+    if (!window.confirm(`重置 ${user.email} 的密码？重置后该用户全部设备被踢下线，须用新密码登录。`)) return;
+    void act(
+      user.id,
+      () =>
+        request(`/v1/admin/platform/users/${user.id}/reset-password`, {
+          method: "POST",
+          body: JSON.stringify({ password: newPassword }),
+        }),
+      `已重置 ${user.email} 的密码，请把新密码告知用户`,
+    ).then(() => setNewPassword(""));
+  };
+
+  const adjustPoints = (user: RegisteredUser) => {
+    const delta = Number(pointsDelta);
+    if (!pointsTenantId || !Number.isInteger(delta) || delta === 0 || !pointsReason.trim()) {
+      setError("请选择店铺、填写非零整数积分和调整原因");
+      return;
+    }
+    void act(
+      user.id,
+      () =>
+        request(`/v1/admin/platform/users/${user.id}/points`, {
+          method: "POST",
+          body: JSON.stringify({ tenantId: pointsTenantId, delta, reason: pointsReason.trim() }),
+        }),
+      `已调整 ${user.email} 的积分`,
+    ).then(() => { setPointsDelta(""); setPointsReason(""); });
+  };
+
+  const deleteUser = (user: RegisteredUser) => {
+    if (!window.confirm(`删除账号 ${user.email}？账号将被停用并匿名化，邮箱释放可重新注册，订单与财务历史保留。此操作不可恢复。`)) return;
+    void act(
+      user.id,
+      () => request(`/v1/admin/platform/users/${user.id}`, { method: "DELETE" }),
+      `已删除账号 ${user.email}`,
+    );
+  };
+
+  const openPanel = (user: RegisteredUser) => {
+    setPanelUserId(panelUserId === user.id ? "" : user.id);
+    setNewPassword("");
+    setPointsDelta("");
+    setPointsReason("");
+    setPointsTenantId(user.pointAccounts[0]?.tenantId ?? user.memberships[0]?.tenantId ?? "");
+  };
+
   const changePlatformRole = (user: RegisteredUser, role: string) => {
     const label = role === "NONE" ? "普通用户" : PLATFORM_ROLE_LABELS[role] ?? role;
     if (!window.confirm(`把 ${user.email} 的总部角色改为「${label}」？`)) {
@@ -192,7 +271,7 @@ export function PlatformUsers({
         <div>
           <h2 id="registered-users">已注册用户</h2>
           <p className="muted">
-            全站注册账号统一管理：搜索、总部角色、冻结与恢复；店铺成员角色在每个用户下单独调整。
+            全站注册账号统一管理：搜索、总部角色、封禁（冻结）与解冻、改密码、账号积分、删除账号、店铺申请查看；店铺成员角色在每个用户下单独调整。
             {!canManage ? "当前账号只有查看权限。" : ""}
           </p>
         </div>
@@ -298,6 +377,23 @@ export function PlatformUsers({
                 <small>店铺成员：无</small>
               )}
 
+              <small>
+                账号积分：{user.pointsTotal}
+                {user.pointAccounts.length
+                  ? `（${user.pointAccounts.map((a) => `${a.tenantName} ${a.balance}`).join("、")}）`
+                  : ""}
+              </small>
+              {user.storeApplications.length ? (
+                <small>
+                  店铺申请：
+                  {user.storeApplications
+                    .map((a) => `${a.storeName}（${a.hostname}，${STORE_APPLICATION_STATUS[a.status] ?? a.status}）`)
+                    .join("、")}
+                </small>
+              ) : (
+                <small>店铺申请：无</small>
+              )}
+
               {manageable(user) ? (
                 <div className="inline-actions">
                   <label>
@@ -353,6 +449,88 @@ export function PlatformUsers({
                       冻结账号
                     </button>
                   )}
+                </div>
+              ) : null}
+
+              {manageable(user) ? (
+                <div className="inline-actions">
+                  <button
+                    type="button"
+                    className="button button-secondary"
+                    disabled={busyId === user.id}
+                    onClick={() => openPanel(user)}
+                  >
+                    {panelUserId === user.id ? "收起" : "改密码 / 积分"}
+                  </button>
+                  <button
+                    type="button"
+                    className="button button-secondary"
+                    disabled={busyId === user.id}
+                    onClick={() => deleteUser(user)}
+                  >
+                    删除账号
+                  </button>
+                </div>
+              ) : null}
+
+              {manageable(user) && panelUserId === user.id ? (
+                <div className="inline-actions">
+                  <label>
+                    新密码（至少 12 位，含字母和数字）
+                    <input
+                      type="password"
+                      value={newPassword}
+                      onChange={(event) => setNewPassword(event.target.value)}
+                      autoComplete="new-password"
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    className="button button-primary"
+                    disabled={busyId === user.id || newPassword.length < 12}
+                    onClick={() => resetPassword(user)}
+                  >
+                    重置密码
+                  </button>
+                  <label>
+                    积分店铺
+                    <select
+                      value={pointsTenantId}
+                      onChange={(event) => setPointsTenantId(event.target.value)}
+                    >
+                      <option value="">选择店铺</option>
+                      {[...user.pointAccounts.map((a) => ({ id: a.tenantId, name: a.tenantName })),
+                        ...user.memberships.map((m) => ({ id: m.tenantId, name: m.tenantName }))]
+                        .filter((v, i, arr) => arr.findIndex((x) => x.id === v.id) === i)
+                        .map((t) => (
+                          <option key={t.id} value={t.id}>{t.name}</option>
+                        ))}
+                    </select>
+                  </label>
+                  <label>
+                    增减积分（负数扣减）
+                    <input
+                      type="number"
+                      value={pointsDelta}
+                      onChange={(event) => setPointsDelta(event.target.value)}
+                    />
+                  </label>
+                  <label>
+                    调整原因
+                    <input
+                      value={pointsReason}
+                      onChange={(event) => setPointsReason(event.target.value)}
+                      placeholder="必填，写入积分流水"
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    className="button button-primary"
+                    disabled={busyId === user.id}
+                    onClick={() => adjustPoints(user)}
+                  >
+                    调整积分
+                  </button>
                 </div>
               ) : null}
 

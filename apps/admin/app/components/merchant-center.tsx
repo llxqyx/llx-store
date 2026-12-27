@@ -48,6 +48,11 @@ interface MerchantApplication {
   status: string;
   reviewNote?: string | null;
   commissionRateBps?: number | null;
+  domainPrefix?: string | null;
+  domainSuffix?: string | null;
+  hostname?: string | null;
+  reviewMode?: string | null;
+  matchedForbiddenWords?: Array<{ word: string; field: string }> | null;
   createdAt: string;
   updatedAt?: string | null;
 }
@@ -119,7 +124,7 @@ interface MerchantStats {
   currency: string;
 }
 
-type MerchantTab = "applications" | "merchants" | "settlements";
+type MerchantTab = "applications" | "merchants" | "settlements" | "forbidden-words";
 
 const applicationStatusLabel: Record<string, string> = {
   PENDING: "待审核",
@@ -191,6 +196,14 @@ export function MerchantCenter({ request, locale }: { request: MerchantCenterReq
   const [legacy, setLegacy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+  const [forbiddenVisible, setForbiddenVisible] = useState(false);
+
+  useEffect(() => {
+    // 违禁词仅总部可管理：无平台权限时接口 403，本页不显示该入口。
+    request("/v1/platform/forbidden-words")
+      .then(() => setForbiddenVisible(true))
+      .catch(() => setForbiddenVisible(false));
+  }, [request]);
 
   const loadStats = useCallback(async () => {
     try {
@@ -240,14 +253,15 @@ export function MerchantCenter({ request, locale }: { request: MerchantCenterReq
     { id: "applications", label: "入驻申请审核" },
     { id: "merchants", label: "商家列表" },
     { id: "settlements", label: "结算与提现审核" },
+    ...(forbiddenVisible ? [{ id: "forbidden-words" as const, label: "违禁词（总部）" }] : []),
   ];
 
   return (
     <section className="card merchant-center" aria-label="商家管理">
       <div className="panel-head">
         <div>
-          <h2>商家管理（平台内）</h2>
-          <p className="muted">商家在本店内入驻经营，无独立域名、套餐与后台；分站开通请到分站管理处理。</p>
+          <h2>商家管理</h2>
+          <p className="muted">商家申请未命中违禁词时自动通过，自动生成商家域名（默认 .llxqy.online）与独立后台（无套餐）；命中违禁词转人工审核。分站（.llxqy.icu + 套餐）请到分站管理处理。</p>
         </div>
         <button type="button" className="button button-secondary" onClick={() => void loadStats()}>刷新统计</button>
       </div>
@@ -311,6 +325,9 @@ export function MerchantCenter({ request, locale }: { request: MerchantCenterReq
           onMessage={setMessage}
           onChanged={loadStats}
         />
+      ) : null}
+      {tab === "forbidden-words" && forbiddenVisible ? (
+        <ForbiddenWordsTab request={request} onError={setError} onMessage={setMessage} />
       ) : null}
       {tab === "settlements" ? (
         <SettlementsTab
@@ -490,6 +507,8 @@ function ApplicationsTab({ request, locale, legacy, onError, onMessage, onChange
                   {item.businessScope ? ` · 经营范围：${item.businessScope}` : ""}
                 </small>
                 <small>
+                  {item.hostname ? `商家域名：${item.hostname} · ` : ""}
+                  {item.reviewMode === "AUTO" ? "自动审核通过 · " : item.status === "PENDING" && item.matchedForbiddenWords?.length ? `命中违禁词转人工：${item.matchedForbiddenWords.map((hit) => hit.word).join("、")} · ` : ""}
                   提交于 {formatDateTime(item.createdAt, locale)}
                   {item.reviewNote ? ` · 审核备注：${item.reviewNote}` : ""}
                   {item.qualificationUrl ? (
@@ -978,6 +997,161 @@ function SettlementsTab({ request, locale, onError, onMessage, onChanged }: TabP
           <Pagination page={settlementPage} total={settlementTotal} unit="条结算记录" onPage={setSettlementPage} />
         </>
       )}
+    </div>
+  );
+}
+
+interface ForbiddenWord {
+  id: string;
+  word: string;
+  category?: string | null;
+  enabled: boolean;
+  note?: string | null;
+  createdAt?: string | null;
+}
+
+/** 违禁词总部 CRUD：命中启用词的商家申请不自动通过、转人工审核。 */
+function ForbiddenWordsTab({ request, onError, onMessage }: {
+  request: MerchantCenterRequest;
+  onError: (text: string | null) => void;
+  onMessage: (text: string | null) => void;
+}) {
+  const [items, setItems] = useState<ForbiddenWord[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+  const [editing, setEditing] = useState<ForbiddenWord | null>(null);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const params = query.trim() ? `?q=${encodeURIComponent(query.trim())}` : "";
+      const result = await request<{ items: ForbiddenWord[] }>(`/v1/platform/forbidden-words${params}`);
+      setItems(result.items ?? []);
+    } catch (loadError) {
+      onError(loadError instanceof Error ? loadError.message : "违禁词加载失败");
+    } finally {
+      setLoading(false);
+    }
+  }, [request, query, onError]);
+
+  useEffect(() => { void load(); }, [load]);
+
+  async function run(key: string, action: () => Promise<unknown>, success: string) {
+    setBusy(key);
+    onError(null);
+    onMessage(null);
+    try {
+      await action();
+      onMessage(success);
+      setEditing(null);
+      await load();
+    } catch (actionError) {
+      onError(actionError instanceof Error ? actionError.message : "违禁词操作失败");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const payload = {
+      word: String(form.get("word") ?? "").trim(),
+      category: String(form.get("category") ?? "").trim() || null,
+      note: String(form.get("note") ?? "").trim() || null,
+      enabled: form.get("enabled") === "on",
+    };
+    if (!payload.word) return;
+    if (editing) {
+      await run(`edit:${editing.id}`, () => request(`/v1/platform/forbidden-words/${editing.id}`, {
+        method: "PATCH", body: JSON.stringify(payload),
+      }), `违禁词「${payload.word}」已保存`);
+    } else {
+      await run("create", () => request("/v1/platform/forbidden-words", {
+        method: "POST", body: JSON.stringify(payload),
+      }), `违禁词「${payload.word}」已添加，命中申请将转人工审核`);
+      event.currentTarget.reset();
+    }
+  }
+
+  return (
+    <div>
+      <p className="muted">
+        商家名称、联系人、经营范围或域名前缀命中任一启用违禁词时，申请不自动通过、转人工审核；
+        未命中则提交即自动通过并生成商家域名与独立后台。停用或删除只影响之后的申请。
+      </p>
+      <form className="merchant-form-panel" onSubmit={submit} key={editing?.id ?? "new"}>
+        <h3>{editing ? `编辑违禁词：${editing.word}` : "添加违禁词"}</h3>
+        <div className="merchant-form-grid">
+          <label>违禁词<input name="word" required maxLength={64} defaultValue={editing?.word ?? ""} /></label>
+          <label>分类（可选）<input name="category" maxLength={60} defaultValue={editing?.category ?? ""} placeholder="例如：违禁经营" /></label>
+          <label className="merchant-form-wide">备注（可选）<input name="note" maxLength={500} defaultValue={editing?.note ?? ""} /></label>
+          <label>
+            <input name="enabled" type="checkbox" defaultChecked={editing?.enabled ?? true} /> 启用（命中转人工）
+          </label>
+        </div>
+        <div className="inline-actions">
+          <button type="submit" className="button button-primary" disabled={busy !== null}>
+            {busy ? "正在保存…" : editing ? "保存修改" : "添加违禁词"}
+          </button>
+          {editing ? (
+            <button type="button" className="button button-secondary" onClick={() => setEditing(null)}>取消编辑</button>
+          ) : null}
+        </div>
+      </form>
+      <div className="inline-actions">
+        <input
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+          placeholder="搜索违禁词"
+          aria-label="搜索违禁词"
+        />
+        <button type="button" className="button button-secondary" onClick={() => void load()}>搜索</button>
+      </div>
+      {loading ? <p className="muted">正在加载违禁词…</p> : null}
+      {!loading && items.length === 0 ? <p className="empty-note">暂无违禁词，商家申请将全部自动通过。</p> : null}
+      {!loading && items.length > 0 ? (
+        <ul className="list merchant-list">
+          {items.map((item) => (
+            <li key={item.id}>
+              <div className="merchant-record-main">
+                <strong>{item.word}</strong>
+                <small>
+                  {item.category ? `分类：${item.category} · ` : ""}
+                  {item.note ? `${item.note} · ` : ""}
+                  {item.enabled ? "启用中，命中转人工" : "已停用"}
+                </small>
+                <div className="inline-actions">
+                  <button type="button" disabled={busy !== null} onClick={() => setEditing(item)}>编辑</button>
+                  <button
+                    type="button"
+                    disabled={busy !== null}
+                    onClick={() => void run(`toggle:${item.id}`, () => request(`/v1/platform/forbidden-words/${item.id}`, {
+                      method: "PATCH", body: JSON.stringify({ enabled: !item.enabled }),
+                    }), item.enabled ? `违禁词「${item.word}」已停用` : `违禁词「${item.word}」已启用`)}
+                  >
+                    {item.enabled ? "停用" : "启用"}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy !== null}
+                    onClick={() => {
+                      if (!window.confirm(`确认删除违禁词「${item.word}」吗？之后的申请命中该词将不再转人工。`)) return;
+                      void run(`delete:${item.id}`, () => request(`/v1/platform/forbidden-words/${item.id}`, {
+                        method: "DELETE",
+                      }), `违禁词「${item.word}」已删除`);
+                    }}
+                  >
+                    删除
+                  </button>
+                </div>
+              </div>
+              <span className="status">{item.enabled ? "启用" : "停用"}</span>
+            </li>
+          ))}
+        </ul>
+      ) : null}
     </div>
   );
 }

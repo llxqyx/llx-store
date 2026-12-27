@@ -53,7 +53,8 @@ export function registerInteractiveRoutes(
       async (tx) => {
         const [groups, lotteries, products] = await Promise.all([
           tx.groupBuy.findMany({
-            where: { tenantId: tenant.id, status: "OPEN", expiresAt: { gt: now } },
+            // 店铺前台只展示自营商品拼团，商家商品不进主站前台。
+            where: { tenantId: tenant.id, status: "OPEN", expiresAt: { gt: now }, product: { merchantId: null } },
             include: { product: { select: { name: true, slug: true, priceMinor: true } } },
             orderBy: { createdAt: "desc" },
             take: 20,
@@ -64,7 +65,7 @@ export function registerInteractiveRoutes(
             orderBy: { createdAt: "desc" },
           }),
           tx.product.findMany({
-            where: { tenantId: tenant.id, status: "ACTIVE" },
+            where: { tenantId: tenant.id, status: "ACTIVE", merchantId: null },
             select: {
               id: true,
               name: true,

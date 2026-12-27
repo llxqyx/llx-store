@@ -39,6 +39,11 @@ export const QR_MODELS = ["QrListenerDevice", "QrCallbackNonce", "QrCallbackEven
 export const MERCHANT_MODELS = [
   "Merchant", "MerchantSettlement", "MerchantWithdrawal", "MerchantOrderNote",
 ];
+// 域名监控租户表：与 A 类同构的租户隔离策略，迁移 20261227030000 启用。
+// 接入现有 TenantDomain 域名中心；总部/上级/后台任务均逐租户经租户事务访问。
+export const DOMAIN_MONITOR_MODELS = [
+  "DomainMonitorConfig", "DomainMonitorCheck", "DomainMonitorAlert",
+];
 export const B_MODELS = [
   "JobDeadLetter", "JobAlert", "StoreSubscription",
   "PlatformSubscriptionOrder", "SubscriptionReminder",
@@ -76,7 +81,7 @@ function walk(dir, out = []) {
 
 export function checkRlsAccess(base = root) {
   const errors = [];
-  const guarded = [...A_MODELS, ...QR_MODELS, ...MERCHANT_MODELS, ...B_MODELS, ...BU_MODELS].map(camel);
+  const guarded = [...A_MODELS, ...QR_MODELS, ...MERCHANT_MODELS, ...DOMAIN_MONITOR_MODELS, ...B_MODELS, ...BU_MODELS].map(camel);
   const sourceFiles = [
     ...walk(join(base, "apps/api/src")),
     ...walk(join(base, "apps/worker/src")),
@@ -154,7 +159,7 @@ export function checkRlsAccess(base = root) {
       historicalRls.add(match[1]);
     }
   }
-  const classified = new Set([...A_MODELS, ...QR_MODELS, ...MERCHANT_MODELS, ...B_MODELS, ...C_MODELS, ...historicalRls]);
+  const classified = new Set([...A_MODELS, ...QR_MODELS, ...MERCHANT_MODELS, ...DOMAIN_MONITOR_MODELS, ...B_MODELS, ...C_MODELS, ...historicalRls]);
   for (const model of tenantModels) {
     if (!classified.has(model)) {
       errors.push(`模型 ${model} 含 tenantId 但未做 RLS 分类（A/B/C/历史已启用均不在）`);
@@ -229,6 +234,23 @@ export function checkRlsAccess(base = root) {
     }
   }
 
+  // 域名监控前向迁移完整性：三表逐表策略 + FORCE RLS + 授权收窄。
+  const domainMonitorMigration = readFileSync(
+    join(migrationsDir, "20261227030000_domain_monitor/migration.sql"),
+    "utf8",
+  );
+  for (const model of DOMAIN_MONITOR_MODELS) {
+    if (!domainMonitorMigration.includes(`'${model}'`)) {
+      errors.push(`域名监控迁移缺少租户表 ${model} 的 RLS 策略`);
+    }
+    if (!domainMonitorMigration.includes(`GRANT SELECT, INSERT, UPDATE ON TABLE "${model}" TO llx_app`)) {
+      errors.push(`域名监控迁移缺少 ${model} 的 llx_app 收窄授权（SELECT/INSERT/UPDATE）`);
+    }
+  }
+  if (!domainMonitorMigration.includes("FORCE ROW LEVEL SECURITY")) {
+    errors.push("域名监控迁移缺少 FORCE ROW LEVEL SECURITY");
+  }
+
   // B-U 前向迁移完整性 + schema 邀请码列已删除。
   const buMigration = readFileSync(
     join(migrationsDir, "20261226050000_store_application_rls/migration.sql"),
@@ -288,7 +310,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     process.exit(1);
   }
   console.log(
-    `RLS 静态扫描通过：A 类 ${A_MODELS.length} + 扫码支付 A 类 ${QR_MODELS.length} + 商家中心 A 类 ${MERCHANT_MODELS.length} + B 类 ${B_MODELS.length} + B-U 类 ${BU_MODELS.length} 模型无裸访问，` +
+    `RLS 静态扫描通过：A 类 ${A_MODELS.length} + 扫码支付 A 类 ${QR_MODELS.length} + 商家中心 A 类 ${MERCHANT_MODELS.length} + 域名监控 A 类 ${DOMAIN_MONITOR_MODELS.length} + B 类 ${B_MODELS.length} + B-U 类 ${BU_MODELS.length} 模型无裸访问，` +
     `含 tenantId 模型 ${tenantModelCount} 个全部分类，平台 client 使用点均已登记。`,
   );
 }

@@ -250,6 +250,7 @@ BEGIN
              WHEN 'TenantDomain' THEN 'SELECT, INSERT, UPDATE'
              WHEN 'DomainPolicy' THEN 'SELECT, INSERT, UPDATE'
              WHEN 'SystemDomainSuffix' THEN 'SELECT, INSERT, UPDATE, DELETE'
+             WHEN 'ForbiddenWord' THEN 'SELECT, INSERT, UPDATE, DELETE'
              WHEN 'StorePlan' THEN 'SELECT, INSERT'
              WHEN 'StoreApplication' THEN 'SELECT, INSERT, UPDATE'
              WHEN 'StoreSubscription' THEN 'SELECT'
@@ -272,6 +273,9 @@ BEGIN
              WHEN 'MerchantSettlement' THEN 'SELECT, INSERT, UPDATE'
              WHEN 'MerchantWithdrawal' THEN 'SELECT, INSERT, UPDATE'
              WHEN 'MerchantOrderNote' THEN 'SELECT, INSERT, UPDATE'
+             WHEN 'DomainMonitorConfig' THEN 'SELECT, INSERT, UPDATE'
+             WHEN 'DomainMonitorCheck' THEN 'SELECT, INSERT, UPDATE'
+             WHEN 'DomainMonitorAlert' THEN 'SELECT, INSERT, UPDATE'
              WHEN 'ContentPage' THEN 'SELECT, INSERT, UPDATE, DELETE' -- 内容管理可删除（后台处理）
              WHEN 'Advertisement' THEN 'SELECT, INSERT, UPDATE, DELETE' -- 广告管理可删除（后台处理）
              WHEN 'Warehouse' THEN 'SELECT, INSERT, UPDATE'

@@ -23,9 +23,9 @@ try {
     auth: { user: USER, pass: PASSWORD },
   });
   const result = await transporter.sendMail({
-    from: "示例商城 <no-reply@llx-store.local>",
+    from: "林惜集团 <no-reply@llx-store.local>",
     to: "customer@llx-store.local",
-    subject: "【示例商城】订单支付成功：LLX-LOCAL-TEST",
+    subject: "【林惜集团】订单支付成功：LLX-LOCAL-TEST",
     text: "本地模拟 SMTP 测试邮件，不会真实送达。",
   });
   assert.ok(result.messageId, "应返回 messageId");

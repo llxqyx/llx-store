@@ -8,9 +8,10 @@ import { createFakePrisma } from "./helpers/fake-prisma.js";
 import { testSecretFields } from "./helpers/test-config.js";
 
 /**
- * 商家与分站严格分离回归（内存假 Prisma，不连真实库、不触生产）：
- * - 商家 = 平台店铺内入驻经营，申请/审核不创建租户、域名、套餐订阅；
- * - 分站 = 独立租户 + 域名 + 套餐 + 后台，只走商业中心分站开通申请；
+ * 商家与分站分开开通回归（内存假 Prisma，不连真实库、不触生产）：
+ * - 商家 = 平台店铺内入驻经营，未命中违禁词自动通过，生成商家域名
+ *   （.llxqy.online）与独立后台子租户，无套餐订阅/分站申请；
+ * - 分站 = 独立租户 + 域名（.llxqy.icu）+ 套餐 + 后台，只走商业中心；
  * - 商家数据按所在店铺 + 本人隔离，不跨店、不看他人。
  */
 
@@ -40,7 +41,7 @@ const baseConfig: ApiConfig = {
   s3ForcePathStyle: false,
   localStorageDir: "./storage-test",
   publicApiUrl: "http://localhost:4000",
-  domainSystemSuffix: "example.com",
+  domainSystemSuffix: "llxqy.icu",
 };
 
 const openApps: Array<Awaited<ReturnType<typeof buildApp>>> = [];
@@ -99,7 +100,7 @@ const merchantBody = {
 };
 
 describe("商家与分站分离", () => {
-  it("商家入驻申请只生成平台内商家记录，不创建分站租户/域名/套餐/分站申请", async () => {
+  it("商家入驻未命中违禁词自动通过，生成商家域名与独立后台，不产生套餐/分站申请", async () => {
     const { app, fake } = await harness();
     const before = {
       tenant: fake.tables.tenant?.length ?? 0,
@@ -113,10 +114,13 @@ describe("商家与分站分离", () => {
     });
     expect(res.statusCode).toBe(201);
     expect(res.json().scope).toBe("MERCHANT_IN_PLATFORM");
-    expect(res.json().status).toBe("PENDING");
+    expect(res.json().status).toBe("APPROVED");
+    expect(res.json().reviewMode).toBe("AUTO");
+    expect(res.json().hostname).toMatch(/\.llxqy\.online$/);
     expect(fake.tables.merchantApplication).toHaveLength(1);
-    expect(fake.tables.tenant).toHaveLength(before.tenant);
-    expect(fake.tables.tenantDomain ?? []).toHaveLength(before.tenantDomain);
+    // 独立后台子租户 + 商家域名各新增一个
+    expect(fake.tables.tenant).toHaveLength(before.tenant + 1);
+    expect(fake.tables.tenantDomain ?? []).toHaveLength(before.tenantDomain + 1);
     expect(fake.tables.storeSubscription ?? []).toHaveLength(before.storeSubscription);
     expect(fake.tables.storeApplication ?? []).toHaveLength(before.storeApplication);
   });
@@ -167,7 +171,7 @@ describe("商家与分站分离", () => {
     expect(anon.statusCode).toBe(401);
   });
 
-  it("商家审核通过只确认平台内资格，不开通分站；他店管理员不能审核本店商家", async () => {
+  it("商家自动通过生成独立后台但不开通分站套餐；他店管理员不能审核本店商家", async () => {
     const { app, fake } = await harness();
     const created = await app.inject({
       method: "POST", url: "/v1/merchant-applications",
@@ -191,12 +195,13 @@ describe("商家与分站分离", () => {
     expect(approved.statusCode).toBe(200);
     expect(approved.json().status).toBe("APPROVED");
     expect(approved.json().scope).toBe("MERCHANT_IN_PLATFORM");
-    // 审核通过不产生任何分站实体
-    expect(fake.tables.tenant).toHaveLength(2);
-    expect(fake.tables.tenantDomain ?? []).toHaveLength(0);
+    // 商家独立后台子租户/域名/店主成员已生成，但无分站套餐与分站申请
+    expect(fake.tables.tenant).toHaveLength(3);
+    expect(fake.tables.tenantDomain ?? []).toHaveLength(1);
+    expect(fake.tables.tenantDomain[0].hostname).toMatch(/\.llxqy\.online$/);
     expect(fake.tables.storeSubscription ?? []).toHaveLength(0);
     expect(fake.tables.storeApplication ?? []).toHaveLength(0);
-    expect(fake.tables.tenantMember).toHaveLength(2);
+    expect(fake.tables.tenantMember).toHaveLength(3);
   });
 
   it("后台菜单：分站组收拢开通/套餐/域名，商家组只含入驻审核，供应商/推广员不混入商家组", () => {
@@ -231,11 +236,14 @@ describe("商家与分站分离", () => {
     expect(account).toContain('label: "商家工作台"');
     expect(account).toContain('description: "入驻、商品、订单与结算提现"');
     expect(account).toContain('label: "我的分站"');
+    // 商家工作台已独立为 /merchant-admin 个人后台，不再嵌在客户中心。
+    expect(account).toContain("/merchant-admin");
     const merchant = readFileSync(
-      join(process.cwd(), "..", "storefront", "app", "account", "merchant-section.tsx"),
+      join(process.cwd(), "..", "storefront", "app", "merchant-admin", "merchant-shell.tsx"),
       "utf8",
     );
-    expect(merchant).toContain("不分配独立域名");
+    expect(merchant).toContain("llxqy.online");
+    expect(merchant).toContain("命中违禁词时转人工审核");
     expect(merchant).toContain("/v1/merchant-applications");
     expect(merchant).not.toContain("store-applications");
   });

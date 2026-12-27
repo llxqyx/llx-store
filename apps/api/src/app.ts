@@ -36,6 +36,8 @@ import { registerNextCenterRoutes } from "./routes/next-center.js";
 import { registerOperationsCenterRoutes } from "./routes/operations-center.js";
 import { registerEnterpriseCenterRoutes } from "./routes/enterprise-center.js";
 import { registerDomainCenterRoutes } from "./routes/domain-center.js";
+import { registerForbiddenWordRoutes } from "./routes/forbidden-words.js";
+import { registerDomainMonitorRoutes } from "./routes/domain-monitor.js";
 import { registerCommercialCenterRoutes } from "./routes/commercial-center.js";
 import { registerProfileRoutes } from "./routes/profile.js";
 import { requireUser } from "./auth.js";
@@ -505,7 +507,9 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
   registerNextCenterRoutes(app, prisma, config);
   registerOperationsCenterRoutes(app, prisma, config);
   registerEnterpriseCenterRoutes(app, prisma, config);
+  registerDomainMonitorRoutes(app, prisma, config);
   registerDomainCenterRoutes(app, prisma, config);
+  registerForbiddenWordRoutes(app, prisma);
   registerCommercialCenterRoutes(app, prisma, config, platformPrisma);
 
   if (

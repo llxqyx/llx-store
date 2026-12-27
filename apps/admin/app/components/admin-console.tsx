@@ -307,6 +307,43 @@ function adminTenantSlug(): string {
   return localStorage.getItem("llx-admin-tenant") ?? tenantSlug;
 }
 
+/** 直传文件：同源相对化 + 网络失败自动重试一次，错误信息明确可读。 */
+async function putUploadFile(uploadUrl: string, file: File): Promise<void> {
+  let target = uploadUrl;
+  try {
+    const parsed = new URL(uploadUrl, window.location.origin);
+    if (parsed.pathname.startsWith("/v1/storage/mock-upload/")) {
+      target = `${parsed.pathname}${parsed.search}`;
+    }
+  } catch { /* 保持原地址 */ }
+  let lastError: unknown = null;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 120000);
+    try {
+      const upload = await fetch(target, {
+        method: "PUT",
+        headers: { "content-type": file.type || "application/octet-stream" },
+        body: file,
+        credentials: "include",
+        signal: controller.signal,
+      });
+      if (!upload.ok) throw new Error(`文件上传失败（${upload.status}），请重试`);
+      return;
+    } catch (error) {
+      lastError = error;
+      if (error instanceof Error && error.message.startsWith("文件上传失败（")) throw error;
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+  throw new Error(
+    lastError instanceof DOMException && lastError.name === "AbortError"
+      ? "文件上传超时，请检查网络后重试"
+      : "文件上传网络失败，请检查网络后重试（商品尚未保存，可直接再次点击保存）",
+  );
+}
+
 async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 20000);
@@ -1220,12 +1257,7 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
           sizeBytes: file.size,
         }),
       });
-      const upload = await fetch(created.uploadUrl, {
-        method: "PUT",
-        headers: { "content-type": file.type || "application/octet-stream" },
-        body: file,
-      });
-      if (!upload.ok) throw new Error(`文件上传失败（${upload.status}）`);
+      await putUploadFile(created.uploadUrl, file);
       await api(`/v1/admin/storage/assets/${created.asset.id}/complete`, {
         method: "POST",
         body: "{}",
@@ -1313,8 +1345,7 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
       method: "POST",
       body: JSON.stringify({ kind: "IMAGE", filename: file.name, contentType: file.type, sizeBytes: file.size, visibility: "PUBLIC" }),
     });
-    const upload = await fetch(created.uploadUrl, { method: "PUT", headers: { "content-type": file.type }, body: file });
-    if (!upload.ok) throw new Error(`图片上传失败（${upload.status}）`);
+    await putUploadFile(created.uploadUrl, file);
     const completed = await api<{ asset: StorageAsset }>(`/v1/admin/storage/assets/${created.asset.id}/complete`, { method: "POST", body: "{}" });
     if (!completed.asset.publicUrl) throw new Error("图片上传完成但未返回访问地址");
     return completed.asset.publicUrl;
@@ -1358,6 +1389,13 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
     const formElement = event.currentTarget;
     const form = new FormData(formElement);
     try {
+      // 先上传图片再创建商品：上传失败时不留下无图半成品商品，
+      // 用户可直接再次点击保存，不会产生重复商品。
+      const imageFiles = form.getAll("imageFile").filter((item): item is File => item instanceof File && item.size > 0);
+      const uploadedImageUrls: string[] = [];
+      for (const imageFile of imageFiles) {
+        uploadedImageUrls.push(await uploadProductImage(imageFile));
+      }
       const createdProduct = await api<{ id: string }>("/v1/admin/products", {
         method: "POST",
         body: JSON.stringify({
@@ -1375,9 +1413,7 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
           sortOrder: Number(form.get("sortOrder") || 0),
         }),
       });
-      const imageFiles = form.getAll("imageFile").filter((item): item is File => item instanceof File && item.size > 0);
-      for (const [index, imageFile] of imageFiles.entries()) {
-        const imageUrl = await uploadProductImage(imageFile);
+      for (const [index, imageUrl] of uploadedImageUrls.entries()) {
         await api(`/v1/admin/products/${createdProduct.id}/images`, {
           method: "POST",
           body: JSON.stringify({ url: imageUrl, altText: String(form.get("name") || ""), isPrimary: index === 0, sortOrder: index }),
@@ -1932,7 +1968,7 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
     try {
       await api("/v1/admin/plugins/telegram/test-notification", {
         method: "POST",
-        body: JSON.stringify({ recipient, message: "示例商城 Telegram 测试通知" }),
+        body: JSON.stringify({ recipient, message: "林惜集团 Telegram 测试通知" }),
       });
       setMessage("Telegram 测试通知已记录并发送。");
       await load();
@@ -1949,12 +1985,7 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
       method: "POST",
       body: JSON.stringify({ filename: file.name, contentType: file.type, sizeBytes: file.size }),
     });
-    const upload = await fetch(created.uploadUrl, {
-      method: "PUT",
-      headers: { "content-type": file.type },
-      body: file,
-    });
-    if (!upload.ok) throw new Error(`品牌图片上传失败（${upload.status}），请换一张图片重试`);
+    await putUploadFile(created.uploadUrl, file);
     return api<{ assetId: string; publicUrl: string }>("/v1/admin/brand/images/complete", {
       method: "POST",
       body: JSON.stringify({ assetId: created.asset.id }),
@@ -3389,8 +3420,8 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
                     </> : null}
                     {provider.type === "EPAY" ? <>
                       <label>易支付接口地址<input name="epayApiUrl" defaultValue={String(cfg.apiUrl ?? "")} placeholder="服务商提供的接口地址" /></label>
-                      <label>异步通知地址<input name="epayNotifyUrl" defaultValue={String(cfg.notifyUrl ?? "https://shop.example.com/v1/payments/epay/notify")} /></label>
-                      <label>同步返回地址<input name="epayReturnUrl" defaultValue={String(cfg.returnUrl ?? "https://shop.example.com/account")} /></label>
+                      <label>异步通知地址<input name="epayNotifyUrl" defaultValue={String(cfg.notifyUrl ?? "https://xqw.llxqy.me/v1/payments/epay/notify")} /></label>
+                      <label>同步返回地址<input name="epayReturnUrl" defaultValue={String(cfg.returnUrl ?? "https://xqw.llxqy.me/account")} /></label>
                       <label>签名方式<select name="epaySignType" defaultValue={String(cfg.signType ?? "MD5")}><option value="MD5">MD5</option><option value="RSA">RSA</option></select></label>
                     </> : null}
                     {["EPAY", "ALIPAY", "WECHAT_PAY"].includes(provider.type) ? <>
@@ -3423,8 +3454,8 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
                 <label>收款账户名称（码支付）<input name="accountName" placeholder="例如：集解" /></label>
                 <label>扫码付款说明（码支付）<input name="qrInstructions" placeholder="付款备注填写订单号" /></label>
                 <label>易支付接口地址<input name="epayApiUrl" placeholder="https://pay.example.com/submit.php" /></label>
-                <label>易支付异步通知地址<input name="epayNotifyUrl" placeholder="https://shop.example.com/v1/payments/epay/notify" /></label>
-                <label>易支付同步返回地址<input name="epayReturnUrl" placeholder="https://shop.example.com/account" /></label>
+                <label>易支付异步通知地址<input name="epayNotifyUrl" placeholder="https://xqw.llxqy.me/v1/payments/epay/notify" /></label>
+                <label>易支付同步返回地址<input name="epayReturnUrl" placeholder="https://xqw.llxqy.me/account" /></label>
                 <label>易支付签名方式<select name="epaySignType" defaultValue="MD5"><option value="MD5">MD5</option><option value="RSA">RSA</option></select></label>
                 <label>密钥（只写入，不回显）<input name="secret" type="password" /></label>
                 <label><input name="simulatedMode" type="checkbox" /> 模拟模式（支付宝/微信/易支付，仅非生产）</label>
@@ -3577,8 +3608,8 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
               const cfg = plugin.config ?? {};
               const fields: Array<[string, string, string]> =
                 plugin.type === "TELEGRAM" ? [["mode", "模式（正式或测试）", "live"], ["adminChatId", "管理员 Chat ID", ""], ["botUsername", "Bot 用户名", ""]] :
-                plugin.type === "GOOGLE_OIDC" || plugin.type === "LLX_ID" ? [["issuer", "Issuer 地址", ""], ["clientId", "Client ID", ""], ["redirectUri", "回调地址", "https://shop.example.com/v1/auth/oauth/callback"]] :
-                plugin.type === "QQ_LOGIN" ? [["appId", "QQ App ID", ""], ["redirectUri", "回调地址", "https://shop.example.com/v1/auth/qq/callback"]] :
+                plugin.type === "GOOGLE_OIDC" || plugin.type === "LLX_ID" ? [["issuer", "Issuer 地址", ""], ["clientId", "Client ID", ""], ["redirectUri", "回调地址", "https://xqw.llxqy.me/v1/auth/oauth/callback"]] :
+                plugin.type === "QQ_LOGIN" ? [["appId", "QQ App ID", ""], ["redirectUri", "回调地址", "https://xqw.llxqy.me/v1/auth/qq/callback"]] :
                 plugin.code === "smtp" ? [["host", "SMTP 服务器", "smtp.example.com"], ["port", "端口", "465"], ["username", "发件邮箱账号", ""], ["fromName", "发件人名称", "集解"], ["fromEmail", "发件邮箱", ""], ["secure", "SSL（true/false）", "true"]] :
                 plugin.type === "ST_API" ? [["apiBaseUrl", "API 地址", ""], ["botUsername", "Bot 用户名", ""]] :
                 [["apiBaseUrl", "API 地址", ""], ["username", "账号", ""]];
@@ -4159,7 +4190,7 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
                       <div className="inline-actions">
                         {tenant.status === "PENDING" ? <button onClick={() => void updateTenantStatus(tenant, "ACTIVE", "审核通过并开通")}>审核通过</button> : null}
                         {tenant.status === "PENDING" ? <button onClick={() => void updateTenantStatus(tenant, "SUSPENDED", "拒绝申请")}>拒绝申请</button> : null}
-                        {tenant.status === "ACTIVE" && tenant.slug !== "main" ? <button onClick={() => void updateTenantStatus(tenant, "SUSPENDED", "停用店铺")}>停用</button> : null}
+                        {tenant.status === "ACTIVE" && tenant.slug !== "llxjt" ? <button onClick={() => void updateTenantStatus(tenant, "SUSPENDED", "停用店铺")}>停用</button> : null}
                         {tenant.status === "SUSPENDED" ? <button onClick={() => void updateTenantStatus(tenant, "ACTIVE", "重新开通")}>重新开通</button> : null}
                         {tenant.status === "SUSPENDED" ? <button onClick={() => void updateTenantStatus(tenant, "PENDING", "改回待审核")}>改回待审核</button> : null}
                       </div>

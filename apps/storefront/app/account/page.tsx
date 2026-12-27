@@ -7,7 +7,6 @@ import { api, formatPrice } from "../lib/api";
 import { StatusBadge } from "../components/ui";
 import { registerPasskey } from "../lib/passkey";
 import MyStoresSection from "./my-stores-section";
-import MerchantSection from "./merchant-section";
 
 interface Me {
   user: { email: string; displayName: string | null; avatarUrl: string | null; emailVerified: boolean; mfaEnabled: boolean };
@@ -384,7 +383,22 @@ export default function AccountPage() {
           ))}
         </nav>
         <div className="account-content">
-        {activeTab === "merchant" ? <MerchantSection /> : null}
+        {activeTab === "merchant" ? (
+          <section className="panel merchant-workbench" aria-label="商家后台入口">
+            <h2>商家后台</h2>
+            <p className="muted">
+              商家经营已移到独立后台：概览、商品管理（图片直接上传）、订单处理、
+              结算中心、提现管理与商家设置都在那里。未入驻商家可在后台页面提交入驻申请，
+              审核通过后即可经营。商家在本平台店铺内经营，与「我的分站」的独立域名后台互不替代。
+            </p>
+            <div className="actions">
+              <Link className="button button-primary" href="/merchant-admin">进入商家后台</Link>
+              <Link className="button button-secondary" href="/merchant-admin/products">商品管理</Link>
+              <Link className="button button-secondary" href="/merchant-admin/orders">订单处理</Link>
+              <Link className="button button-secondary" href="/merchant-admin/withdrawals">提现管理</Link>
+            </div>
+          </section>
+        ) : null}
         {activeTab === "my-stores" ? <MyStoresSection /> : null}
 
 

@@ -18,7 +18,7 @@ const config: ApiConfig = {
   port: 4000,
   databaseUrl: "postgresql://llx:password@localhost:5432/llx_store",
   ...testSecretFields(),
-  corsOrigins: ["https://shop.example.com"],
+  corsOrigins: ["https://xqw.llxqy.me"],
   allowDevTenantHeader: true,
   exposeDevAuthTokens: false,
   sessionTtlDays: 30,
@@ -28,17 +28,17 @@ const config: ApiConfig = {
   emailMock: true,
   smtpPort: 587,
   smtpSecure: false,
-  publicStorefrontUrl: "https://shop.example.com",
+  publicStorefrontUrl: "https://xqw.llxqy.me",
   requireAdminMfa: false,
-  webauthnRpId: "shop.example.com",
+  webauthnRpId: "xqw.llxqy.me",
   webauthnRpName: "LLX Store",
-  webauthnOrigin: "https://shop.example.com",
+  webauthnOrigin: "https://xqw.llxqy.me",
   storageMock: true,
   s3Region: "auto",
   s3ForcePathStyle: false,
   localStorageDir: "./storage-test",
-  publicApiUrl: "https://shop.example.com",
-  domainSystemSuffix: "example.com",
+  publicApiUrl: "https://xqw.llxqy.me",
+  domainSystemSuffix: "llxqy.icu",
   wildcardSslReady: false,
 };
 
@@ -102,7 +102,7 @@ describe("分站自助开通与套餐后台", () => {
     expect(applied.statusCode).toBe(201);
     const application = applied.json().application;
     const order = applied.json().order;
-    expect(application.hostname).toBe("qinghe.example.com");
+    expect(application.hostname).toBe("qinghe.llxqy.icu");
     // 密码与哈希永不回显
     expect(JSON.stringify(applied.json())).not.toContain("qinghe-admin-2026");
     expect(application.adminPasswordHash).toBeUndefined();
@@ -120,7 +120,7 @@ describe("分站自助开通与套餐后台", () => {
     const tenant = fake.tables.tenant.find((t) => t.id === tenantId)!;
     expect(tenant.name).toBe("青禾优选");
     const domain = fake.tables.tenantDomain.find((d) => d.tenantId === tenantId)!;
-    expect(domain.hostname).toBe("qinghe.example.com");
+    expect(domain.hostname).toBe("qinghe.llxqy.icu");
     expect(domain.seoTitle).toBe("青禾优选官网");
     expect(domain.seoDescription).toBe("青禾优选，日用百货");
     expect(domain.seoKeywords).toBe("百货,日用");

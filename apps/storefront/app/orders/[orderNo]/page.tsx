@@ -62,6 +62,16 @@ interface PaymentMethod {
   realIntegration?: string;
 }
 
+
+/** 本地直传地址同源相对化，避免跨源导致 Failed to fetch。 */
+function relativeUploadUrl(uploadUrl: string): string {
+  try {
+    const parsed = new URL(uploadUrl, window.location.origin);
+    if (parsed.pathname.startsWith("/v1/storage/mock-upload/")) return `${parsed.pathname}${parsed.search}`;
+  } catch { /* 保持原地址 */ }
+  return uploadUrl;
+}
+
 export default function OrderPage({
   params,
   searchParams,
@@ -160,7 +170,7 @@ export default function OrderPage({
             }),
           },
         );
-        const uploadResponse = await fetch(created.uploadUrl, {
+        const uploadResponse = await fetch(relativeUploadUrl(created.uploadUrl), {
           method: "PUT",
           headers: { "content-type": qrProofFile.type },
           body: qrProofFile,

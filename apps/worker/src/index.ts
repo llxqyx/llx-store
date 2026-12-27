@@ -33,6 +33,9 @@ const configSchema = z.object({
   // 退款对账调度周期：扫描 nextRetryAt 到期的非终态退款查网关收敛；
   // 退避/租约/上限在 API 侧，Worker 只负责按周期触发内部接口。
   REFUND_RECONCILE_INTERVAL_MS: z.coerce.number().int().min(10000).max(3600000).default(60000),
+  // 域名监控调度周期：触发 API 领取到期监控配置逐个真实探测
+  // （DNS/SSL/网站/SEO），租约与告警去重在 API 侧。
+  DOMAIN_MONITOR_INTERVAL_MS: z.coerce.number().int().min(10000).max(3600000).default(60000),
   WORKER_ID: z.string().trim().min(1).max(120).default("llx-worker-1"),
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
   // 凭据收敛：生产只持 llx_monitor 受限监控凭据（见 worker-db-gate.ts），
@@ -196,7 +199,11 @@ async function runMaintenance(): Promise<unknown> {
   return apiPost("/internal/maintenance/run", {});
 }
 
-async function runRefundReconcile(): Promise<unknown> {
+async function runDomainMonitor(): Promise<unknown> {
+  return apiPost("/internal/domain-monitor/run-due", { limit: 50 });
+}
+
+function runRefundReconcile(): Promise<unknown> {
   return apiPost("/internal/refunds/reconcile", { limitPerTenant: 50 });
 }
 
@@ -267,6 +274,7 @@ function startWorkers(): void {
       if (job.name === "maintenance.run") return runMaintenance();
       if (job.name === "outbox.publish") return publishOutbox();
       if (job.name === "refund.reconcile") return runRefundReconcile();
+      if (job.name === "domain-monitor.run-due") return runDomainMonitor();
       throw new Error(`Unknown system job: ${job.name}`);
     },
     workerOptions,
@@ -439,6 +447,12 @@ async function scheduleMaintenance(): Promise<void> {
   );
   console.log(JSON.stringify({ level: "info", event: "outbox.scheduled", intervalMs: config.OUTBOX_INTERVAL_MS }));
   console.log(JSON.stringify({ level: "info", event: "refund_reconcile.scheduled", intervalMs: config.REFUND_RECONCILE_INTERVAL_MS }));
+  await queue.upsertJobScheduler(
+    "domain-monitor-repeat",
+    { every: config.DOMAIN_MONITOR_INTERVAL_MS },
+    { name: "domain-monitor.run-due", data: {}, opts: systemJobOptions() },
+  );
+  console.log(JSON.stringify({ level: "info", event: "domain_monitor.scheduled", intervalMs: config.DOMAIN_MONITOR_INTERVAL_MS }));
 }
 
 /** 死信镜像积压巡检：waiting 达阈值限流日志 + 冷却告警。 */

@@ -39,7 +39,7 @@ const baseConfig: ApiConfig = {
   s3ForcePathStyle: false,
   localStorageDir: "./storage-test",
   publicApiUrl: "http://localhost:4000",
-  domainSystemSuffix: "example.com",
+  domainSystemSuffix: "llxqy.icu",
 };
 
 const TOKENS = {
@@ -78,14 +78,18 @@ async function harness() {
     { id: "tenant-pending", slug: "shanshui", name: "山水集团", mode: "RESELLER", status: "PENDING", defaultCurrency: "CNY", timezone: "Asia/Shanghai", parentTenantId: null, hierarchyPath: "/tenant-pending/", depth: 0, description: null, avatarUrl: null, inviteCode: null },
     { id: "tenant-active", slug: "active-shop", name: "已开通店", mode: "INDEPENDENT", status: "ACTIVE", defaultCurrency: "CNY", timezone: "Asia/Shanghai", parentTenantId: null, hierarchyPath: "/tenant-active/", depth: 0, description: null, avatarUrl: null, inviteCode: null },
     { id: "tenant-suspended", slug: "suspended-shop", name: "已停用店", mode: "INDEPENDENT", status: "SUSPENDED", defaultCurrency: "CNY", timezone: "Asia/Shanghai", parentTenantId: null, hierarchyPath: "/tenant-suspended/", depth: 0, description: null, avatarUrl: null, inviteCode: null },
+    { id: "tenant-main", slug: "main-shop", name: "主站店", mode: "INDEPENDENT", status: "ACTIVE", defaultCurrency: "CNY", timezone: "Asia/Shanghai", parentTenantId: null, hierarchyPath: "/tenant-main/", depth: 0, description: null, avatarUrl: null, inviteCode: null },
   ]);
   fake.seed("tenantMember", [
     { id: "m-pending", tenantId: "tenant-pending", userId: "user-pending-owner", email: "pending-owner@example.com", role: "OWNER", status: "ACTIVE", acceptedAt: new Date() },
     { id: "m-active", tenantId: "tenant-active", userId: "user-active-owner", email: "active-owner@example.com", role: "OWNER", status: "ACTIVE", acceptedAt: new Date() },
     { id: "m-suspended", tenantId: "tenant-suspended", userId: "user-active-owner", email: "active-owner@example.com", role: "OWNER", status: "ACTIVE", acceptedAt: new Date() },
+    { id: "m-main", tenantId: "tenant-main", userId: "user-active-owner", email: "active-owner@example.com", role: "OWNER", status: "ACTIVE", acceptedAt: new Date() },
   ]);
   fake.seed("storeSubscription", []);
-  fake.seed("tenantDomain", []);
+  fake.seed("tenantDomain", [
+    { id: "domain-main", tenantId: "tenant-main", hostname: "shop.example.com", verified: true, verificationStatus: "VERIFIED", domainStatus: "ACTIVE", domainType: "CUSTOM", isPrimary: true, expiresAt: null, frozenAt: null, unboundAt: null, redirectToDomainId: null },
+  ]);
   const app = await buildApp({
     config: baseConfig,
     prisma: fake.prisma,
@@ -230,5 +234,33 @@ describe("切换店铺接口（防越权）", () => {
     expect(pendingItem.access).toMatchObject({ switchable: false, headquartersManageable: true });
     const activeItem = items.find((item: { slug: string }) => item.slug === "active-shop");
     expect(activeItem.access).toMatchObject({ switchable: false, reasonCode: "HQ_READ_ONLY" });
+  });
+
+  it("生产域名下成员切换到另一 ACTIVE 店铺：接口作用于目标店铺", async () => {
+    const { app } = await harness();
+    // Host 是主站店域名，切换标识指向成员所属的另一家 ACTIVE 店铺。
+    const res = await app.inject({
+      method: "GET", url: "/v1/admin/me",
+      headers: { ...headers(TOKENS.activeOwner, "active-shop"), host: "shop.example.com" },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().tenant).toMatchObject({ slug: "active-shop", name: "已开通店", status: "ACTIVE" });
+    expect(res.json().tenantMember).toMatchObject({ role: "OWNER" });
+  });
+
+  it("非成员/总部凭切换标识不能进入他店：仍解析域名店铺或拒绝", async () => {
+    const { app } = await harness();
+    const stranger = await app.inject({
+      method: "GET", url: "/v1/admin/me",
+      headers: { ...headers(TOKENS.stranger, "active-shop"), host: "shop.example.com" },
+    });
+    expect(stranger.statusCode).toBe(403);
+    expect(stranger.body).not.toContain("已开通店");
+    const hq = await app.inject({
+      method: "GET", url: "/v1/admin/me",
+      headers: { ...headers(TOKENS.platform, "active-shop"), host: "shop.example.com" },
+    });
+    expect(hq.statusCode).toBe(200);
+    expect(hq.json().tenant).toMatchObject({ slug: "main-shop" });
   });
 });

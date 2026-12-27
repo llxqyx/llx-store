@@ -118,9 +118,12 @@ const envSchema = z.object({
   LISTENER_TOKEN: z.string().trim().min(32).optional(),
   // 分店域名接入：CNAME 应指向的平台域名；未配置时 check-dns 明确返回未配置，不做虚构判定。
   DOMAIN_CNAME_TARGET: z.string().trim().toLowerCase().regex(/^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/).optional(),
-  // 系统二级域名后缀，默认 example.com（分店申请 abc 即分配 abc.example.com）；
+  // 系统二级域名后缀，默认 llxqy.icu（分店申请 abc 即分配 abc.llxqy.icu）；
   // 域名策略表中的 systemDomainSuffix 优先于此环境变量。仅为配置，不改动任何 DNS。
-  DOMAIN_SYSTEM_SUFFIX: z.string().trim().toLowerCase().regex(/^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+([a-z]{2,}|localhost)$/).default("example.com"),
+  DOMAIN_SYSTEM_SUFFIX: z.string().trim().toLowerCase().regex(/^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+([a-z]{2,}|localhost)$/).default("llxqy.icu"),
+  // 商家域名后缀，默认 llxqy.online（商家申请 abc 即分配 abc.llxqy.online 并生成独立后台）；
+  // 与分站后缀 llxqy.icu 分池管理，总部后台商家后缀列表优先于此环境变量。仅为配置，不改 DNS。
+  DOMAIN_MERCHANT_SUFFIX: z.string().trim().toLowerCase().regex(/^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+([a-z]{2,}|localhost)$/).default("llxqy.online"),
   // 泛域名通配符证书已在反向代理安装并验证后才设 true；新分站开通时
   // 据此把系统子域名 SSL 状态记为 VALID，否则记 PENDING 待配置。
   // 本项只是状态口径，不签发证书；签发/续期见 docs/泛域名与自动SSL教程.md。
@@ -196,6 +199,8 @@ export interface ApiConfig {
   listenerToken?: string;
   domainCnameTarget?: string;
   domainSystemSuffix: string;
+  /** 商家域名后缀（默认 llxqy.online）；可选以兼容存量测试/注入配置，缺省按 llxqy.online。 */
+  domainMerchantSuffix?: string;
   wildcardSslReady?: boolean;
 }
 
@@ -310,6 +315,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
     listenerToken: parsed.LISTENER_TOKEN,
     domainCnameTarget: parsed.DOMAIN_CNAME_TARGET,
     domainSystemSuffix: parsed.DOMAIN_SYSTEM_SUFFIX,
+    domainMerchantSuffix: parsed.DOMAIN_MERCHANT_SUFFIX,
     wildcardSslReady: parsed.WILDCARD_SSL_READY,
   };
 }

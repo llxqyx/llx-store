@@ -409,6 +409,7 @@ model Tenant {
   settlementEntries      SettlementEntry[]
   withdrawalRequests     WithdrawalRequest[]
   merchants              Merchant[]
+  merchantShop           Merchant?                   @relation("MerchantShopTenant")
   merchantSettlements    MerchantSettlement[]
   merchantWithdrawals    MerchantWithdrawal[]
   merchantOrderNotes     MerchantOrderNote[]
@@ -442,6 +443,9 @@ model Tenant {
   createdFromApplication StoreApplication?           @relation("StoreApplicationCreatedTenant")
   platformOrders         PlatformSubscriptionOrder[]
   subscriptionReminders  SubscriptionReminder[]
+  domainMonitorConfigs   DomainMonitorConfig[]
+  domainMonitorChecks    DomainMonitorCheck[]
+  domainMonitorAlerts    DomainMonitorAlert[]
 
   @@index([parentTenantId, status])
   @@index([hierarchyPath])
@@ -502,6 +506,9 @@ model TenantDomain {
   redirectToDomain           TenantDomain?            @relation("DomainRedirect", fields: [redirectToDomainId], references: [id], onDelete: SetNull)
   redirectFromDomains        TenantDomain[]           @relation("DomainRedirect")
   events                     DomainEvent[]
+  monitorConfig              DomainMonitorConfig?
+  monitorChecks              DomainMonitorCheck[]
+  monitorAlerts              DomainMonitorAlert[]
 
   @@unique([tenantId, id])
   @@index([tenantId, verified])
@@ -533,13 +540,17 @@ model DomainPolicy {
   updatedAt                 DateTime @updatedAt
 }
 
-/// 申请分站可选系统域名后缀：总部后台增删、启停、设默认、排序，
-/// 客户申请时从启用列表中选择，提交由服务端按本表校验。
-/// 默认 seed example.com。无 RLS（同 DomainPolicy 平台配置先例），
-/// 写入由平台权限校验负责；删除/停用不影响已分配的历史域名。
+/// 可选系统域名后缀（分池）：purpose=BRANCH 为分站后缀池（默认
+/// llxqy.icu），purpose=MERCHANT 为商家后缀池（默认 llxqy.online）；
+/// 总部后台增删、启停、设默认、排序，申请时从对应池启用列表中选择，
+/// 提交由服务端按本表校验，两池互不可选、默认位互不占用。
+/// 无 RLS（同 DomainPolicy 平台配置先例），写入由平台权限校验负责；
+/// 删除/停用不影响已分配的历史域名。
 model SystemDomainSuffix {
   id              String   @id @default(cuid())
   suffix          String   @unique
+  /// BRANCH / MERCHANT
+  purpose         String   @default("BRANCH")
   enabled         Boolean  @default(true)
   isDefault       Boolean  @default(false)
   sortOrder       Int      @default(0)
@@ -548,7 +559,24 @@ model SystemDomainSuffix {
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
 
-  @@index([enabled, sortOrder])
+  @@index([purpose, enabled, sortOrder])
+}
+
+/// 违禁词（总部后台 CRUD）：商家申请资料命中任一启用词时不自动通过、
+/// 转人工审核；未命中提交即自动通过。word 为规范化后唯一词条。
+/// 平台配置表，无 RLS（同 SystemDomainSuffix 先例），写入由平台权限校验负责。
+model ForbiddenWord {
+  id              String   @id @default(cuid())
+  word            String   @unique
+  category        String?
+  enabled         Boolean  @default(true)
+  note            String?
+  createdByUserId String?
+  updatedByUserId String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@index([enabled, createdAt])
 }
 
 /// 域名生命周期事件（审计补充）：tenantId 为事件发生时的租户快照，
@@ -569,6 +597,109 @@ model DomainEvent {
   @@index([tenantId, createdAt])
   @@index([domainId, createdAt])
   @@index([eventType, createdAt])
+}
+
+/// 域名监控配置：与 TenantDomain 一对一，接入现有域名中心而非独立系统。
+/// 租户表，RLS 按 tenantId 隔离；上级分店只读脱敏汇总由 API 层判定，
+/// 不得借此修改下级配置（见 domain-monitor 路由三级权限）。
+model DomainMonitorConfig {
+  id                          String    @id @default(cuid())
+  tenantId                    String
+  domainId                    String    @unique
+  enabled                     Boolean   @default(true)
+  intervalMinutes             Int       @default(30)
+  checkDns                    Boolean   @default(true)
+  checkSsl                    Boolean   @default(true)
+  checkHttp                   Boolean   @default(true)
+  checkSeo                    Boolean   @default(true)
+  httpPath                    String    @default("/")
+  expectedStatus              Int       @default(200)
+  keyword                     String?
+  sslWarningDays              Int       @default(30)
+  domainExpiryWarningDays     Int       @default(30)
+  responseTimeWarningMs       Int       @default(3000)
+  consecutiveFailureThreshold Int       @default(2)
+  alertCooldownMinutes        Int       @default(60)
+  nextCheckAt                 DateTime?
+  lastCheckAt                 DateTime?
+  lastStatus                  String    @default("UNKNOWN")
+  consecutiveFailures         Int       @default(0)
+  leaseUntil                  DateTime?
+  leaseToken                  String?
+  createdByUserId             String?
+  updatedByUserId             String?
+  createdAt                   DateTime  @default(now())
+  updatedAt                   DateTime  @updatedAt
+  tenant                      Tenant    @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  domain                      TenantDomain @relation(fields: [tenantId, domainId], references: [tenantId, id], onDelete: Restrict)
+  checks                      DomainMonitorCheck[]
+  alerts                      DomainMonitorAlert[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, domainId])
+  @@index([enabled, nextCheckAt])
+  @@index([tenantId, enabled])
+}
+
+/// 域名监控检测历史（追加式）：每次手动/定时检测一行，detail 存各子项
+/// 真实结果；子项失败绝不汇总为 HEALTHY。
+model DomainMonitorCheck {
+  id             String   @id @default(cuid())
+  tenantId       String
+  domainId       String
+  configId       String?
+  trigger        String   @default("MANUAL")
+  overallStatus  String
+  dnsStatus      String?
+  sslStatus      String?
+  httpStatusCode Int?
+  responseTimeMs Int?
+  seoScore       Int?
+  detail         Json?
+  checkedAt      DateTime @default(now())
+  createdAt      DateTime @default(now())
+  tenant         Tenant   @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  domain         TenantDomain @relation(fields: [tenantId, domainId], references: [tenantId, id], onDelete: Restrict)
+  config         DomainMonitorConfig? @relation(fields: [tenantId, configId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, domainId, checkedAt])
+  @@index([domainId, checkedAt])
+  @@index([overallStatus, checkedAt])
+}
+
+/// 域名监控告警：同域名同类型未解决告警以 dedupeKey 去重合并计数；
+/// 解决后 dedupeKey 置空保留历史。确认/解决均留痕。
+model DomainMonitorAlert {
+  id               String    @id @default(cuid())
+  tenantId         String
+  domainId         String
+  configId         String?
+  checkId          String?
+  type             String
+  severity         String    @default("WARNING")
+  status           String    @default("OPEN")
+  title            String
+  message          String
+  dedupeKey        String?   @unique
+  occurrences      Int       @default(1)
+  firstSeenAt      DateTime  @default(now())
+  lastSeenAt       DateTime  @default(now())
+  notifiedAt       DateTime?
+  acknowledgedByUserId String?
+  acknowledgedAt   DateTime?
+  resolvedByUserId String?
+  resolvedAt       DateTime?
+  resolutionNote   String?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+  tenant           Tenant    @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  domain           TenantDomain @relation(fields: [tenantId, domainId], references: [tenantId, id], onDelete: Restrict)
+  config           DomainMonitorConfig? @relation(fields: [tenantId, configId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, status, severity, lastSeenAt])
+  @@index([domainId, status, lastSeenAt])
 }
 
 model TenantMember {
@@ -2556,8 +2687,19 @@ model MerchantApplication {
   contactPhone     String?
   businessScope    String?
   qualificationUrl String?
-  /// PENDING / APPROVED / REJECTED / FROZEN。APPROVED 时同事务建 Merchant，
-  /// FROZEN 时同步冻结 Merchant；商家入驻不创建租户/域名/套餐（商家≠分站）。
+  /// 商家域名：申请时选定/自动生成的前缀 + 商家后缀（默认 llxqy.online），
+  /// hostname 全局唯一即预留；拒绝后改写为带申请 id 的失效主机名释放。
+  domainPrefix     String?
+  domainSuffix     String?
+  hostname         String?   @unique
+  /// AUTO=未命中违禁词提交即自动通过；MANUAL=命中违禁词转人工审核。
+  reviewMode       String    @default("MANUAL")
+  /// 命中的违禁词清单 [{word, field}]，人工审核时供管理员核对。
+  matchedForbiddenWords Json?
+  /// PENDING / APPROVED / REJECTED / FROZEN。APPROVED 时同事务建 Merchant
+  /// 并自动配置商家域名（llxqy.online）与独立后台（子租户+店主成员+品牌，
+  /// 无套餐订阅，与分站 llxqy.icu+套餐区分）；FROZEN 时同步冻结 Merchant
+  /// 及其独立店铺。
   status           String    @default("PENDING")
   reviewNote       String?
   reviewedByUserId String?
@@ -2570,9 +2712,10 @@ model MerchantApplication {
   @@index([tenantId, status, createdAt])
 }
 
-/// 平台内入驻商家实体：隶属于某个店铺租户，在该店铺内售卖自有商品，
-/// 按 commissionRateBps 向平台缴佣。商家不是分站：没有独立租户、域名、
-/// 套餐订阅与店铺后台，经营范围仅限本店商家工作台（商品/订单/结算）。
+/// 平台内入驻商家实体：隶属于某个平台店铺租户，在该店铺内售卖自有商品，
+/// 按 commissionRateBps 向平台缴佣；审核通过自动配置商家域名
+/// （默认 前缀.llxqy.online）与独立后台（子租户+店主成员+品牌）。
+/// 商家不是分站：无套餐订阅、不能开通下级分站，分站走 llxqy.icu+套餐。
 model Merchant {
   id                String               @id @default(cuid())
   tenantId          String
@@ -2583,6 +2726,16 @@ model Merchant {
   contactEmail      String
   contactPhone      String?
   businessScope     String?
+  /// 商家工作台设置：店标只经直传资产写入（不接受链接），公告与默认
+  /// 承运商由商家自维护；默认收款账号加密存储，接口只回显末四位，
+  /// 提现未填收款信息时复用该默认账号（复制密文，不解密回显）。
+  logoUrl                 String?
+  announcement            String?
+  defaultCarrier          String?
+  payoutMethod            String?
+  payoutAccountName       String?
+  encryptedPayoutAccount  String?
+  payoutAccountLast4      String?
   /// ACTIVE / FROZEN。冻结后商品下架、工作台只读、不可提现；恢复后
   /// 商品保持下架，由商家自行重新上架。
   status            String               @default("ACTIVE")
@@ -2593,9 +2746,16 @@ model Merchant {
   frozenAt          DateTime?
   approvedByUserId  String?
   approvedAt        DateTime?
+  /// 独立后台：审核通过自动生成的商家子租户（parentTenantId=所在平台店铺，
+  /// 无套餐订阅）与商家域名（默认 前缀.llxqy.online）。存量商家为空，
+  /// 管理员再次审核通过时补生成。
+  shopTenantId      String?              @unique
+  hostname          String?              @unique
+  domainSuffix      String?
   createdAt         DateTime             @default(now())
   updatedAt         DateTime             @updatedAt
   tenant            Tenant               @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  shopTenant        Tenant?              @relation("MerchantShopTenant", fields: [shopTenantId], references: [id], onDelete: Restrict)
   application       MerchantApplication? @relation(fields: [applicationId], references: [id], onDelete: Restrict)
   user              User                 @relation(fields: [userId], references: [id], onDelete: Restrict)
   products          Product[]

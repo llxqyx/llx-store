@@ -306,7 +306,7 @@ assert_eq "E 恢复后重复迁移幂等" "$TOTAL_MIGRATIONS" "$(migration_count
 assert_rls_roles llx_restored48 E phase3-tenant-a
 
 echo "== 负测：生产主机名恢复拒绝"
-if CONFIRM_RESTORE=yes DATABASE_URL="postgresql://llx:x@shop.example.com:5432/llx" \
+if CONFIRM_RESTORE=yes DATABASE_URL="postgresql://llx:x@xqw.llxqy.me:5432/llx" \
     bash scripts/db-restore.sh "$BACKUP48_FILE" >/dev/null 2>&1; then
   echo "FAIL 生产主机名恢复未被拒绝" >&2; exit 1
 fi

@@ -2,6 +2,7 @@
 
 import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import { formatDateTime, statusLabel } from "../lib/format";
+import { DomainMonitorPanel } from "./domain-monitor";
 import { readStoredPreferences, t, type SupportedLocale } from "../lib/i18n";
 
 type UnknownRecord = Record<string, unknown>;
@@ -409,10 +410,11 @@ export function DomainCenter({
   const [requestType, setRequestType] = useState("CUSTOM");
   const [transferSlug, setTransferSlug] = useState("");
   const [policyDraft, setPolicyDraft] = useState<Draft>({});
-  const [suffixes, setSuffixes] = useState<Array<{ id: string | null; suffix: string; enabled: boolean; isDefault: boolean; sortOrder: number; domainCount?: number }>>([]);
+  const [suffixes, setSuffixes] = useState<Array<{ id: string | null; suffix: string; purpose?: string; enabled: boolean; isDefault: boolean; sortOrder: number; domainCount?: number }>>([]);
   const [suffixesVisible, setSuffixesVisible] = useState(false);
   const [newSuffix, setNewSuffix] = useState("");
   const [newSuffixDefault, setNewSuffixDefault] = useState(false);
+  const [newSuffixPurpose, setNewSuffixPurpose] = useState("BRANCH");
   const [suffixConfig, setSuffixConfig] = useState<null | {
     suffix: string;
     config: { hostname: string; records: Array<{ type: string; host: string; value: string | null; purpose: string }>; reverseProxy: string; blocked: string[] };
@@ -530,6 +532,40 @@ export function DomainCenter({
     setError(null);
     try {
       const result = await action();
+      // DNS/SSL 检测必须按真实结果提示：未解析、指向错误、证书无效、
+      // 未绑定等一律明确失败，绝不显示“已完成”的成功假象。
+      if (isRecord(result)) {
+        const status = text(result.status).trim().toUpperCase();
+        const detail = text(result.detail).trim();
+        const failedStatuses = ["NOT_FOUND", "MISMATCH", "NOT_CONFIGURED", "ERROR", "INVALID", "EXPIRED", "UNKNOWN"];
+        if (result.ok === false || result.checked === false || failedStatuses.includes(status)) {
+          setError(detail || `检测未通过（${status || "未返回结果"}），请按提示处理后重试`);
+          await load();
+          return false;
+        }
+        if (status === "EXPIRING" && detail) {
+          setError(detail);
+          await load();
+          return false;
+        }
+        if (["OK", "VALID"].includes(status) && detail) {
+          setMessage(detail);
+          await load();
+          return true;
+        }
+      }
+      if (isRecord(result) && typeof result.failed === "number" && typeof result.succeeded === "number") {
+        const failedCount = result.failed as number;
+        const succeededCount = result.succeeded as number;
+        if (failedCount > 0) {
+          setError(`批量处理完成：成功 ${succeededCount} 个，失败 ${failedCount} 个。失败项请逐个查看状态与提示后重试，不要视为全部成功。`);
+          await load();
+          return false;
+        }
+        setMessage(`批量处理完成：成功 ${succeededCount} 个，失败 0 个。`);
+        await load();
+        return true;
+      }
       const responseMessage = isRecord(result) ? text(result.message).trim() : "";
       setMessage(responseMessage || success);
       await load();
@@ -652,8 +688,8 @@ export function DomainCenter({
     if (!suffix) return;
     await suffixAction(
       "suffix-create",
-      () => post(`${BASE}/system-suffixes`, { suffix, enabled: true, isDefault: newSuffixDefault }) as Promise<{ suffixes: typeof suffixes }>,
-      `域名后缀 ${suffix} 已添加，客户申请时可选择`,
+      () => post(`${BASE}/system-suffixes`, { suffix, purpose: newSuffixPurpose, enabled: true, isDefault: newSuffixDefault }) as Promise<{ suffixes: typeof suffixes }>,
+      `${newSuffixPurpose === "MERCHANT" ? "商家" : "分站"}域名后缀 ${suffix} 已添加，申请时可选择`,
     );
     setNewSuffix("");
     setNewSuffixDefault(false);
@@ -664,9 +700,14 @@ export function DomainCenter({
     setBusy(`suffix-check:${item.id}`);
     setError(null);
     try {
-      const result = await post(`${BASE}/system-suffixes/${encodeURIComponent(item.id)}/resolution-check`, { prefix: "shop" }) as typeof suffixConfig;
+      const result = await post(`${BASE}/system-suffixes/${encodeURIComponent(item.id)}/resolution-check`, { prefix: "shop" }) as typeof suffixConfig & { ok?: boolean };
       setSuffixConfig(result);
-      setMessage(`后缀 ${item.suffix} 解析检测完成（仅检测，未改动任何 DNS）`);
+      if (result.ok && result.detection?.status === "OK") {
+        setMessage(`后缀 ${item.suffix} 泛解析检测通过：${result.detection.detail}（仅检测，未改动任何 DNS）`);
+      } else {
+        setMessage(null);
+        setError(`后缀 ${item.suffix} 泛解析检测未通过（${result.detection?.status ?? "未返回结果"}）：${result.detection?.detail ?? "请按提示配置后重新检测"}`);
+      }
     } catch (checkError) {
       setError(checkError instanceof Error ? checkError.message : "解析检测失败");
     } finally {
@@ -677,7 +718,7 @@ export function DomainCenter({
   async function moveSuffix(index: number, direction: -1 | 1) {
     const current = suffixes[index];
     const other = suffixes[index + direction];
-    if (!current?.id || !other?.id) return;
+    if (!current?.id || !other?.id || (current.purpose ?? "BRANCH") !== (other.purpose ?? "BRANCH")) return;
     await suffixAction(
       `suffix-move:${current.id}`,
       async () => {
@@ -783,6 +824,8 @@ export function DomainCenter({
         )}
       </section>
 
+      <DomainMonitorPanel request={request} isPlatformAdmin={Boolean(data?.isPlatformAdmin)} />
+
       <section className={`card domain-dns ${dnsConfigured ? "" : "domain-dns-warning"}`} aria-labelledby="domain-dns-title">
         <h2 id="domain-dns-title">{tr("domain.dnsGuide")}</h2>
         {dnsConfigured ? (
@@ -807,11 +850,11 @@ export function DomainCenter({
       <div className="grid domain-top-grid">
         <section className="card">
           <h2>{tr("domain.assignSystem")}</h2>
-          <p className="muted">填写自己想要的前缀，例如 abc，系统域名为 abc.example.com；留空则自动分配。</p>
+          <p className="muted">填写自己想要的前缀，例如 abc，系统域名为 abc.llxqy.icu；留空则自动分配。</p>
           <form onSubmit={allocateSystem}>
             <label>
               域名前缀（可选）
-              <input value={systemLabel} onChange={(event) => setSystemLabel(event.target.value)} placeholder="例如：abc（生成 abc.example.com）" autoComplete="off" />
+              <input value={systemLabel} onChange={(event) => setSystemLabel(event.target.value)} placeholder="例如：abc（生成 abc.llxqy.icu）" autoComplete="off" />
             </label>
             <button className="button button-primary" type="submit" disabled={busy !== null}>
               {busy === "allocate-system" ? tr("domain.assigning") : tr("domain.assignSystem")}
@@ -950,7 +993,7 @@ export function DomainCenter({
                       <dl className="domain-meta">
                         <div><dt>所属店铺</dt><dd>{tenantNameOf(item) || "未返回"}{tenantSlugOf(item) ? `（${tenantSlugOf(item)}）` : ""}</dd></div>
                         <div><dt>所有权验证</dt><dd>{verificationText(item)}</dd></div>
-                        <div><dt>DNS</dt><dd>{nestedStatus(item, ["dnsStatus", "dnsState"], "dns")}</dd></div>
+                        <div><dt>DNS</dt><dd>{nestedStatus(item, ["dnsStatus", "lastDnsStatus", "dnsState"], "dns")}</dd></div>
                         <div><dt>SSL</dt><dd>{nestedStatus(item, ["sslStatus", "sslState", "certificateStatus"], "ssl")}</dd></div>
                         <div><dt>SSL 到期</dt><dd>{dateText(sslExpiry)}</dd></div>
                         <div><dt>最近检测</dt><dd>{dateText(checkedAt)}</dd></div>
@@ -1071,8 +1114,8 @@ export function DomainCenter({
         <section className="card" aria-labelledby="domain-suffix-title">
           <div className="domain-section-head">
             <div>
-              <h2 id="domain-suffix-title">申请分站可选域名后缀</h2>
-              <p className="muted">客户申请分站时从启用列表中选择后缀（默认 example.com）；停用或删除只影响新申请，已分配域名不受影响。至少保留一个启用后缀。</p>
+              <h2 id="domain-suffix-title">域名后缀池（分站 / 商家）</h2>
+              <p className="muted">分站后缀默认 llxqy.icu、商家后缀默认 llxqy.online，两池分开管理、互不可选；停用或删除只影响新申请，已分配域名不受影响。每个池至少保留一个启用后缀。</p>
             </div>
             <span className="status">{suffixes.filter((item) => item.enabled).length} 个启用</span>
           </div>
@@ -1088,6 +1131,13 @@ export function DomainCenter({
                 spellCheck={false}
                 required
               />
+            </label>
+            <label>
+              用途
+              <select value={newSuffixPurpose} onChange={(event) => setNewSuffixPurpose(event.target.value)}>
+                <option value="BRANCH">分站后缀（默认 llxqy.icu）</option>
+                <option value="MERCHANT">商家后缀（默认 llxqy.online）</option>
+              </select>
             </label>
             <label className="domain-suffix-check">
               <input type="checkbox" checked={newSuffixDefault} onChange={(event) => setNewSuffixDefault(event.target.checked)} />
@@ -1106,7 +1156,7 @@ export function DomainCenter({
                   <div>
                     <strong>.{item.suffix}</strong>
                     <small>
-                      {item.isDefault ? "默认后缀 · " : ""}排序 {item.sortOrder} · 已分配域名 {item.domainCount ?? 0} 个
+                      {item.purpose === "MERCHANT" ? "商家后缀" : "分站后缀"} · {item.isDefault ? "默认后缀 · " : ""}排序 {item.sortOrder} · 已分配域名 {item.domainCount ?? 0} 个
                     </small>
                   </div>
                   <span className="status">{item.enabled ? "已启用" : "已停用"}</span>

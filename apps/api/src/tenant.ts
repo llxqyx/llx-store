@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { PrismaClient, Tenant, TenantDomain } from "@prisma/client";
 import type { FastifyRequest } from "fastify";
 import type { ApiConfig } from "./config.js";
@@ -8,6 +9,7 @@ import {
   resolveDomainRedirect,
   type DomainRedirect,
 } from "./domain-service.js";
+import { withTenantTransaction } from "./db.js";
 import { AppError, notFound } from "./errors.js";
 
 export type { DomainRedirect };
@@ -18,11 +20,67 @@ function requestHostname(req: FastifyRequest): string | null {
   return normalizeHostname(req.hostname);
 }
 
+/**
+ * 已登录成员切换店铺：x-tenant-slug 仅作目标提示，服务端必须同时校验
+ * 有效会话、店铺 ACTIVE 与该用户在目标店铺的 ACTIVE 成员关系，三者
+ * 缺一即忽略该提示、回落域名解析。未登录或非成员绝不能凭请求头
+ * 切换租户（防越权），总部非成员也不能借此进入下级店铺经营后台。
+ */
+const switchedTenantCache = new WeakMap<object, Promise<Tenant | null>>();
+
+function resolveMemberSwitchedTenant(
+  req: FastifyRequest,
+  prisma: PrismaClient,
+): Promise<Tenant | null> {
+  const cached = switchedTenantCache.get(req);
+  if (cached) return cached;
+  const promise = resolveMemberSwitchedTenantUncached(req, prisma);
+  switchedTenantCache.set(req, promise);
+  return promise;
+}
+
+async function resolveMemberSwitchedTenantUncached(
+  req: FastifyRequest,
+  prisma: PrismaClient,
+): Promise<Tenant | null> {
+  const slugHeader = req.headers["x-tenant-slug"];
+  const slug = typeof slugHeader === "string" ? slugHeader.trim().toLowerCase() : "";
+  if (!/^[a-z0-9][a-z0-9-]{1,62}$/.test(slug)) return null;
+  const authorization = req.headers.authorization;
+  const bearer = typeof authorization === "string" && authorization.startsWith("Bearer ")
+    ? authorization.slice("Bearer ".length).trim()
+    : "";
+  const cookieToken = (req as FastifyRequest & { cookies?: Record<string, string | undefined> })
+    .cookies?.llx_session;
+  const token = bearer || cookieToken;
+  if (!token) return null;
+  const session = await prisma.session.findUnique({
+    where: { tokenHash: createHash("sha256").update(token).digest("hex") },
+    include: { user: { select: { id: true, status: true } } },
+  }).catch(() => null);
+  if (!session || session.revokedAt || session.expiresAt <= new Date() || session.user.status !== "ACTIVE") {
+    return null;
+  }
+  const tenant = await prisma.tenant.findUnique({ where: { slug } }).catch(() => null);
+  if (!tenant || tenant.status !== "ACTIVE") return null;
+  const member = await withTenantTransaction(prisma, tenant.id, (tx) =>
+    tx.tenantMember.findFirst({
+      where: { tenantId: tenant.id, userId: session.user.id, status: "ACTIVE" },
+      select: { id: true },
+    }),
+  ).catch(() => null);
+  return member ? tenant : null;
+}
+
 export async function resolveTenant(
   req: FastifyRequest,
   prisma: PrismaClient,
   config: ApiConfig,
 ): Promise<Tenant> {
+  // 成员切换优先于 Host 域名：同一后台域名下切换到自己有成员关系的
+  // ACTIVE 店铺后，后续接口必须作用于目标店铺，而不是域名所属店铺。
+  const switched = await resolveMemberSwitchedTenant(req, prisma);
+  if (switched) return switched;
   const hostname = requestHostname(req);
   if (hostname) {
     const domain = await prisma.tenantDomain.findUnique({

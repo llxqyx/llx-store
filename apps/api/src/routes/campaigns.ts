@@ -25,7 +25,7 @@ export function registerCampaignRoutes(
         },
         include: {
           product: {
-            select: { id: true, slug: true, name: true, priceMinor: true, currency: true },
+            select: { id: true, slug: true, name: true, priceMinor: true, currency: true, merchantId: true },
           },
         },
         orderBy: { endsAt: "asc" },
@@ -33,6 +33,8 @@ export function registerCampaignRoutes(
     );
     return {
       items: campaigns
+        // 店铺前台活动区只展示自营商品活动，商家商品活动不进主站前台。
+        .filter((campaign) => !campaign.product?.merchantId)
         .filter((campaign) => campaign.stockLimit === null || campaign.soldCount < campaign.stockLimit)
         .map((campaign) => ({
           ...campaign,

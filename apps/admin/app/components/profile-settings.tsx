@@ -77,6 +77,16 @@ const NOTIFICATION_ITEMS = [
   { key: "marketing", labelKey: "profile.notify.marketing", noteKey: "profile.notify.marketing.note" },
 ] as const;
 
+
+/** 本地直传地址同源相对化，避免跨源导致 Failed to fetch。 */
+function relativeUploadUrl(uploadUrl: string): string {
+  try {
+    const parsed = new URL(uploadUrl, window.location.origin);
+    if (parsed.pathname.startsWith("/v1/storage/mock-upload/")) return `${parsed.pathname}${parsed.search}`;
+  } catch { /* 保持原地址 */ }
+  return uploadUrl;
+}
+
 export function ProfileSettings({
   request,
   onProfileChange,
@@ -182,7 +192,7 @@ export function ProfileSettings({
           }),
         },
       );
-      const upload = await fetch(created.uploadUrl, {
+      const upload = await fetch(relativeUploadUrl(created.uploadUrl), {
         method: "PUT",
         headers: { "content-type": file.type || "application/octet-stream" },
         body: file,

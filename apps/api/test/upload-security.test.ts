@@ -368,7 +368,7 @@ describe("上传与下载路由", () => {
       s3ForcePathStyle: false,
       localStorageDir: dir,
       publicApiUrl: "http://localhost:4000",
-      domainSystemSuffix: "example.com",
+      domainSystemSuffix: "llxqy.icu",
     };
     const fake = createFakePrisma();
     fake.seed("tenant", [

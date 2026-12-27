@@ -64,7 +64,7 @@ export default function HomePage() {
   return (
     <main className="page-shell">
       <section className="hero">
-        <img src="/banner-main.jpg" alt="示例商城" style={{ width: "100%", borderRadius: 8, marginBottom: 24 }} /><h1>示例商城官方商城</h1>
+        <img src="/banner-llxjt.jpg" alt="林惜集团" style={{ width: "100%", borderRadius: 8, marginBottom: 24 }} /><h1>林惜集团官方商城</h1>
         <p>多板块全线直供 · 集团直营。选择商品和规格，加入购物车后即可结算。</p>
         <form className="search-bar" onSubmit={search}>
           <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索商品名称、说明或 SKU" aria-label="搜索商品" />

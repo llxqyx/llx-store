@@ -183,6 +183,16 @@ function makeIdempotencyKey() {
   return `storefront-${random}`;
 }
 
+
+/** 本地直传地址同源相对化，避免跨源导致 Failed to fetch。 */
+function relativeUploadUrl(uploadUrl: string): string {
+  try {
+    const parsed = new URL(uploadUrl, window.location.origin);
+    if (parsed.pathname.startsWith("/v1/storage/mock-upload/")) return `${parsed.pathname}${parsed.search}`;
+  } catch { /* 保持原地址 */ }
+  return uploadUrl;
+}
+
 export default function MyStoresSection() {
   const [plans, setPlans] = useState<StorePlan[]>([]);
   const [suffixOptions, setSuffixOptions] = useState<DomainSuffixOption[]>([]);
@@ -303,7 +313,7 @@ export default function MyStoresSection() {
     : 0;
   const normalizedPrefix = prefix.trim().toLowerCase();
   const domainPreview = normalizedPrefix
-    ? `${normalizedPrefix}.${domainSuffix || "example.com"}`
+    ? `${normalizedPrefix}.${domainSuffix || "llxqy.icu"}`
     : "填写前缀后显示系统域名";
 
   const planName = useCallback((code: string | null | undefined) => {
@@ -352,7 +362,7 @@ export default function MyStoresSection() {
           }),
         },
       );
-      const upload = await fetch(created.uploadUrl, {
+      const upload = await fetch(relativeUploadUrl(created.uploadUrl), {
         method: "PUT",
         headers: { "content-type": file.type },
         body: file,
@@ -568,7 +578,7 @@ export default function MyStoresSection() {
                   onChange={(event) => setStoreName(event.target.value)}
                   required
                   maxLength={80}
-                  placeholder="例如：示例优选"
+                  placeholder="例如：林惜优选"
                   autoComplete="organization"
                 />
               </label>
@@ -777,7 +787,7 @@ export default function MyStoresSection() {
                   <div className="my-store-domain-config" aria-label="自动生成的域名配置">
                     <h4>自动生成的域名配置</h4>
                     <div className="summary-item"><span>分站域名</span><strong>{domainPreview}</strong></div>
-                    <div className="summary-item"><span>解析方式</span><strong>泛解析 *.{domainSuffix || "example.com"}</strong></div>
+                    <div className="summary-item"><span>解析方式</span><strong>泛解析 *.{domainSuffix || "llxqy.icu"}</strong></div>
                     <div className="summary-item"><span>接入指向</span><strong>{cnameTarget ?? "待总部配置（BLOCKED）"}</strong></div>
                     <div className="summary-item"><span>开通时机</span><strong>先付款，总部确认后开通并分配域名</strong></div>
                     {allocationNote ? <p className="muted">{allocationNote}</p> : null}

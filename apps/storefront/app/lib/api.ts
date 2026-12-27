@@ -35,6 +35,9 @@ export interface ProductVariant {
 
 export interface Product {
   id: string;
+  /** 商家归属：null 为店铺自营（主站商品），非空为入驻商家商品，只在商家店铺页展示。 */
+  merchantId: string | null;
+  merchant: { id: string; name: string } | null;
   sku: string;
   slug: string;
   name: string;
@@ -50,6 +53,21 @@ export interface Product {
   category: { id: string; slug: string; name: string } | null;
   images: Array<{ id: string; url: string; altText: string | null; isPrimary: boolean }>;
   variants: ProductVariant[];
+}
+
+export interface MerchantShop {
+  id: string;
+  name: string;
+  businessScope: string | null;
+  productCount: number;
+  createdAt: string;
+}
+
+/** 商品详情链接：商家商品必须带商家上下文，主站自营商品不带。 */
+export function productHref(product: Pick<Product, "slug" | "merchantId">): string {
+  return product.merchantId
+    ? `/product/${product.slug}?merchantId=${encodeURIComponent(product.merchantId)}`
+    : `/product/${product.slug}`;
 }
 
 export interface CartItem {

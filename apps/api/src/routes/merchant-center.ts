@@ -25,6 +25,15 @@ import {
   unfreezeMerchant,
 } from "../merchant-service.js";
 import { encryptSecret } from "../secret.js";
+import {
+  buildObjectKey,
+  createUploadUrl,
+  normalizeContentType,
+  sanitizeFilename,
+  useLocalStorage,
+  validateUpload,
+} from "../storage-service.js";
+import { finalizeStorageAsset } from "../storage-finalize.js";
 import { resolveTenant } from "../tenant.js";
 
 /**
@@ -32,7 +41,8 @@ import { resolveTenant } from "../tenant.js";
  *
  * 商家≠分站：商家隶属当前店铺租户，只经营自己归属（Product.merchantId）
  * 的商品、查看含自有商品的订单、维护发货备注、查看结算佣金流水并申请
- * 提现；不创建租户/域名/套餐/店铺后台。所有查询同时按 tenantId 与
+ * 提现；审核通过自动配置商家域名（.llxqy.online）与独立后台子租户，
+ * 无套餐订阅。所有查询同时按 tenantId 与
  * merchantId 收窄，跨店/他人商家数据一律不可见（404 而非泄露存在性）。
  */
 
@@ -63,7 +73,13 @@ const productFields = {
   currency: z.string().trim().toUpperCase().length(3).default("CNY"),
   // stock 为 null 表示不限库存（与店铺后台规则一致，落库为哨兵值）。
   stock: z.number().int().nonnegative().max(2_147_483_647).nullable().default(0),
-  imageUrl: z.string().trim().url().max(2000).optional(),
+  // 商品图片只接受商家本人直传完成的资产 id（最多 9 张，第一张为主图）；
+  // 不提供图片链接字段，传 imageUrl 会被 strict 模式拒绝。
+  imageAssetIds: z
+    .array(z.string().trim().min(1).max(128))
+    .max(9)
+    .refine((ids) => new Set(ids).size === ids.length, "商品图片不能重复")
+    .optional(),
   // 工作台「提交上架」：商家商品直接上架，不经商品审核流。
   submitForReview: z.boolean().optional(),
   sortOrder: z.number().int().min(-100000).max(100000).default(0),
@@ -79,7 +95,7 @@ const updateProductSchema = z
     priceMinor: productFields.priceMinor.optional(),
     currency: productFields.currency.optional(),
     stock: productFields.stock.optional(),
-    imageUrl: productFields.imageUrl,
+    imageAssetIds: productFields.imageAssetIds,
     submitForReview: productFields.submitForReview,
     sortOrder: productFields.sortOrder.optional(),
   })
@@ -153,9 +169,10 @@ export function registerMerchantCenterRoutes(
           orderBy: { createdAt: "desc" },
         }),
       ]);
+      const { matchedForbiddenWords: _hits, ...publicApplication } = application ?? {};
       return {
         merchant: merchant ? serializeMerchant(merchant) : null,
-        application: application ? { ...application, scope: MERCHANT_SCOPE } : null,
+        application: application ? { ...publicApplication, scope: MERCHANT_SCOPE } : null,
         scope: MERCHANT_SCOPE,
       };
     });
@@ -166,17 +183,233 @@ export function registerMerchantCenterRoutes(
     return serializeMerchant(merchant);
   });
 
+  /**
+   * 校验商家直传图片资产：必须同租户、本人创建、已完成魔数/扫描/
+   * 重编码进入 READY、公开图片。挪用他人/管理员资产、未完成资产
+   * 与不存在统一报错，不泄露资产是否存在。返回按入参顺序的公开地址。
+   */
+  async function resolveOwnImageAssets(
+    tx: any,
+    tenantId: string,
+    userId: string,
+    assetIds: string[],
+  ): Promise<Array<{ id: string; publicUrl: string }>> {
+    if (!assetIds.length) return [];
+    const assets = await tx.storageAsset.findMany({
+      where: { tenantId, id: { in: assetIds } },
+    });
+    const byId = new Map<string, any>(assets.map((asset: any) => [asset.id, asset]));
+    return assetIds.map((id) => {
+      const asset = byId.get(id);
+      if (
+        !asset ||
+        asset.createdById !== userId ||
+        asset.kind !== "IMAGE" ||
+        asset.visibility !== "PUBLIC" ||
+        asset.status !== "READY" ||
+        !asset.publicUrl
+      ) {
+        throw badRequest("商品图片无效或尚未上传完成，请重新上传图片后再保存");
+      }
+      return { id: asset.id, publicUrl: asset.publicUrl as string };
+    });
+  }
+
+  async function replaceProductImages(
+    tx: any,
+    tenantId: string,
+    productId: string,
+    productName: string,
+    images: Array<{ publicUrl: string }>,
+  ): Promise<void> {
+    await tx.productImage.deleteMany({ where: { tenantId, productId } });
+    for (const [index, image] of images.entries()) {
+      await tx.productImage.create({
+        data: {
+          tenantId,
+          productId,
+          url: image.publicUrl,
+          altText: productName,
+          isPrimary: index === 0,
+          sortOrder: index,
+        },
+      });
+    }
+  }
+
+  // 商家图片直传：声明校验 -> 直传 -> 完成复核（魔数/扫描/重编码与
+  // 店铺商品图共用 storage-finalize）。商家没有店铺后台权限，不能走
+  // /v1/admin/storage/*；资产归属当前租户且记录创建人，商品/店标
+  // 引用时再校验本人资产，杜绝挪用。
+  app.post(
+    "/v1/merchant/uploads",
+    { config: { rateLimit: { max: 60, timeWindow: "1 minute" } } },
+    async (req, reply) => {
+      const { auth, tenant, merchant } = await requireMerchant(req);
+      assertCsrf(req, auth);
+      assertMerchantActive(merchant);
+      const body = z
+        .object({
+          filename: z.string().trim().min(1).max(255),
+          contentType: z.string().trim().min(1).max(120),
+          sizeBytes: z.number().int().positive(),
+        })
+        .strict()
+        .parse(req.body);
+      const contentType = normalizeContentType(body.contentType);
+      validateUpload({
+        kind: "IMAGE",
+        filename: body.filename,
+        contentType,
+        sizeBytes: body.sizeBytes,
+        visibility: "PUBLIC",
+      });
+      const filename = sanitizeFilename(body.filename);
+      const asset = await withTenantTransaction(prisma, tenant.id, (tx) =>
+        tx.storageAsset.create({
+          data: {
+            tenantId: tenant.id,
+            kind: "IMAGE",
+            visibility: "PUBLIC",
+            status: "PENDING",
+            bucket: useLocalStorage(config) ? "local-storage" : config.s3Bucket,
+            objectKey: buildObjectKey({ tenantId: tenant.id, kind: "IMAGE", filename }),
+            originalName: filename,
+            contentType,
+            sizeBytes: body.sizeBytes,
+            createdById: auth.user.id,
+          },
+        }),
+      );
+      const uploadUrl = await createUploadUrl(config, asset);
+      return reply.code(201).send({
+        asset: { id: asset.id },
+        uploadUrl,
+        method: "PUT",
+        expiresInSeconds: 900,
+      });
+    },
+  );
+
+  app.post(
+    "/v1/merchant/uploads/:assetId/complete",
+    { config: { rateLimit: { max: 60, timeWindow: "1 minute" } } },
+    async (req) => {
+      const { auth, tenant, merchant } = await requireMerchant(req);
+      assertCsrf(req, auth);
+      assertMerchantActive(merchant);
+      const params = z.object({ assetId: text(128) }).parse(req.params);
+      const asset = await withTenantTransaction(prisma, tenant.id, (tx) =>
+        tx.storageAsset.findFirst({
+          where: { id: params.assetId, tenantId: tenant.id },
+        }),
+      );
+      if (!asset || asset.createdById !== auth.user.id || asset.kind !== "IMAGE") {
+        throw notFound("图片文件不存在");
+      }
+      const finalized = await finalizeStorageAsset(prisma, config, asset);
+      if (!finalized.publicUrl) {
+        throw badRequest("图片上传完成但未返回访问地址，请重试");
+      }
+      return {
+        asset: {
+          id: finalized.id,
+          publicUrl: finalized.publicUrl,
+          contentType: finalized.contentType,
+          sizeBytes: finalized.sizeBytes,
+        },
+      };
+    },
+  );
+
+  // 商家设置：商家自维护资料/店标/公告/默认承运商/默认收款账号。
+  // 佣金率、经营状态、联系邮箱不在商家可改范围（strict 拒绝未知字段）；
+  // 店标只接受直传资产 id，默认收款账号加密存储且只回显末四位。
+  app.get("/v1/merchant/settings", async (req) => {
+    const { merchant } = await requireMerchant(req);
+    return serializeMerchant(merchant);
+  });
+
+  app.patch("/v1/merchant/settings", async (req) => {
+    const { auth, tenant, merchant } = await requireMerchant(req);
+    assertCsrf(req, auth);
+    assertMerchantActive(merchant);
+    const body = z
+      .object({
+        name: text(120).optional(),
+        contactName: text(80).optional(),
+        contactPhone: optionalText(40).nullable().optional(),
+        businessScope: optionalText(500).nullable().optional(),
+        announcement: optionalText(500).nullable().optional(),
+        defaultCarrier: optionalText(80).nullable().optional(),
+        // 店标直传资产 id；null 表示移除店标。不接受 logoUrl 链接字段。
+        logoAssetId: z.string().trim().min(1).max(128).nullable().optional(),
+        // 默认收款：整体设置或整体清除（null），不做部分更新，
+        // 避免方式/户名/账号三者不一致。
+        payout: z
+          .object({
+            method: z.enum(["BANK", "ALIPAY", "WECHAT"]),
+            accountName: text(80),
+            account: z.string().trim().min(4).max(64),
+          })
+          .strict()
+          .nullable()
+          .optional(),
+      })
+      .strict()
+      .refine((value) => Object.keys(value).length > 0, "至少提供一个要更新的字段")
+      .parse(req.body);
+    const updated = await withTenantTransaction(prisma, tenant.id, async (tx) => {
+      const data: Record<string, unknown> = {};
+      if (body.name !== undefined) data.name = body.name;
+      if (body.contactName !== undefined) data.contactName = body.contactName;
+      if (body.contactPhone !== undefined) data.contactPhone = body.contactPhone ?? null;
+      if (body.businessScope !== undefined) data.businessScope = body.businessScope ?? null;
+      if (body.announcement !== undefined) data.announcement = body.announcement ?? null;
+      if (body.defaultCarrier !== undefined) data.defaultCarrier = body.defaultCarrier ?? null;
+      if (body.logoAssetId !== undefined) {
+        data.logoUrl = body.logoAssetId
+          ? (await resolveOwnImageAssets(tx, tenant.id, auth.user.id, [body.logoAssetId]))[0]
+              .publicUrl
+          : null;
+      }
+      if (body.payout !== undefined) {
+        if (body.payout === null) {
+          data.payoutMethod = null;
+          data.payoutAccountName = null;
+          data.encryptedPayoutAccount = null;
+          data.payoutAccountLast4 = null;
+        } else {
+          data.payoutMethod = body.payout.method;
+          data.payoutAccountName = body.payout.accountName;
+          data.encryptedPayoutAccount = encryptSecret(
+            body.payout.account,
+            config.dataEncryptionKeyring,
+            "merchant-payout-account",
+          );
+          data.payoutAccountLast4 = body.payout.account.slice(-4);
+        }
+      }
+      return tx.merchant.update({ where: { id: merchant.id }, data });
+    });
+    await writeTenantAudit(prisma, tenant.id, auth.user.id, "merchant.settings_updated", "Merchant", merchant.id, {
+      merchantId: merchant.id,
+      changedFields: Object.keys(body),
+    });
+    return serializeMerchant(updated);
+  });
+
   app.get("/v1/merchant/overview", async (req) => {
     const { tenant, merchant } = await requireMerchant(req);
     return withTenantTransaction(prisma, tenant.id, async (tx) => {
       const [products, items, balances, pendingWithdrawals] = await Promise.all([
         tx.product.findMany({
           where: { tenantId: tenant.id, merchantId: merchant.id },
-          select: { status: true },
+          select: { id: true, name: true, status: true, stock: true, priceMinor: true, currency: true },
         }),
         tx.orderItem.findMany({
           where: merchantOrderItemWhere(tenant.id, merchant.id),
-          select: { orderId: true, lineTotalMinor: true, quantity: true },
+          select: { orderId: true, productId: true, productName: true, lineTotalMinor: true, quantity: true },
           take: 5000,
         }),
         merchantBalances(tx, tenant.id, merchant.id),
@@ -221,7 +454,57 @@ export function registerMerchantCenterRoutes(
       const month = grossFor(startOfMonth);
       const primaryBalance = balances.find((row) => row.currency === "CNY") ?? balances[0];
       const recentOrders = (await merchantOrders(tx, tenant.id, merchant.id)).slice(0, 5);
+      // 近 7 日销售趋势（含今天，本地日期口径与今日/本月一致）。
+      const trend = Array.from({ length: 7 }, (_, index) => {
+        const day = new Date(startOfToday);
+        day.setDate(day.getDate() - (6 - index));
+        const next = new Date(day);
+        next.setDate(next.getDate() + 1);
+        const ids = new Set(
+          paidOrders
+            .filter((order: any) => {
+              const at = new Date(order.createdAt);
+              return at >= day && at < next;
+            })
+            .map((order: any) => order.id),
+        );
+        return {
+          date: `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, "0")}-${String(day.getDate()).padStart(2, "0")}`,
+          orders: ids.size,
+          salesMinor: items
+            .filter((item: any) => ids.has(item.orderId))
+            .reduce((sum: number, item: any) => sum + item.lineTotalMinor, 0),
+        };
+      });
+      // 热销商品（已付款明细聚合，前 5）与低库存提醒（在售且库存 <=5，
+      // 不限库存哨兵值不计）。
+      const topByProduct = new Map<string, { productId: string; name: string; quantity: number; salesMinor: number }>();
+      for (const item of paidItems) {
+        const row = topByProduct.get(item.productId) ?? {
+          productId: item.productId,
+          name: item.productName,
+          quantity: 0,
+          salesMinor: 0,
+        };
+        row.quantity += item.quantity;
+        row.salesMinor += item.lineTotalMinor;
+        topByProduct.set(item.productId, row);
+      }
+      const topProducts = [...topByProduct.values()]
+        .sort((a, b) => b.salesMinor - a.salesMinor)
+        .slice(0, 5);
+      const lowStockProducts = products
+        .filter((product: any) => product.status === "ACTIVE" && product.stock <= 5)
+        .map((product: any) => ({ id: product.id, name: product.name, stock: product.stock }));
+      const orderStatusCounts: Record<string, number> = {};
+      for (const order of orders) {
+        orderStatusCounts[order.status] = (orderStatusCounts[order.status] ?? 0) + 1;
+      }
       return {
+        trend,
+        topProducts,
+        lowStockProducts,
+        orderStatusCounts,
         summary: {
           todaySalesMinor: today.salesMinor,
           todayOrders: today.orders,
@@ -285,6 +568,10 @@ export function registerMerchantCenterRoutes(
       const [items, total] = await Promise.all([
         tx.product.findMany({
           where,
+          include: {
+            images: { orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }] },
+            category: { select: { id: true, name: true } },
+          },
           orderBy: [{ sortOrder: "asc" }, { createdAt: "desc" }],
           skip: (query.page - 1) * query.pageSize,
           take: query.pageSize,
@@ -317,6 +604,9 @@ export function registerMerchantCenterRoutes(
           });
           if (!category) throw badRequest("商品分类不存在或不属于当前店铺");
         }
+        const images = await resolveOwnImageAssets(
+          tx, tenant.id, auth.user.id, body.imageAssetIds ?? [],
+        );
         const created = await tx.product.create({
           data: {
             tenantId: tenant.id,
@@ -336,12 +626,11 @@ export function registerMerchantCenterRoutes(
             sortOrder: body.sortOrder,
           },
         });
-        if (body.imageUrl) {
-          await tx.productImage.create({
-            data: { tenantId: tenant.id, productId: created.id, url: body.imageUrl, isPrimary: true, sortOrder: 0 },
-          });
-        }
-        return created;
+        await replaceProductImages(tx, tenant.id, created.id, created.name, images);
+        return { ...created, images: images.map((image, index) => ({
+          id: image.id, url: image.publicUrl, altText: created.name,
+          isPrimary: index === 0, sortOrder: index,
+        })) };
       });
       await writeTenantAudit(prisma, tenant.id, auth.user.id, "merchant_product.created", "Product", product.id, {
         merchantId: merchant.id,
@@ -357,6 +646,10 @@ export function registerMerchantCenterRoutes(
   async function ownProduct(tx: any, tenantId: string, merchantId: string, productId: string) {
     const product = await tx.product.findFirst({
       where: { id: productId, tenantId, merchantId },
+      include: {
+        images: { orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }] },
+        category: { select: { id: true, name: true } },
+      },
     });
     if (!product) throw notFound("商品不存在或不属于你的商家");
     return product;
@@ -398,7 +691,10 @@ export function registerMerchantCenterRoutes(
         if (nextStock !== undefined && nextStock < existing.reservedStock) {
           throw badRequest("库存不能低于已预留库存");
         }
-        const { imageUrl, submitForReview, stock: _stock, ...rest } = body;
+        const { imageAssetIds, submitForReview, stock: _stock, ...rest } = body;
+        const images = imageAssetIds === undefined
+          ? undefined
+          : await resolveOwnImageAssets(tx, tenant.id, auth.user.id, imageAssetIds);
         const updated = await tx.product.update({
           where: { id: existing.id },
           data: {
@@ -407,11 +703,8 @@ export function registerMerchantCenterRoutes(
             ...(submitForReview ? { status: "ACTIVE" as const } : {}),
           },
         });
-        if (imageUrl) {
-          await tx.productImage.deleteMany({ where: { tenantId: tenant.id, productId: existing.id } });
-          await tx.productImage.create({
-            data: { tenantId: tenant.id, productId: existing.id, url: imageUrl, isPrimary: true, sortOrder: 0 },
-          });
+        if (images !== undefined) {
+          await replaceProductImages(tx, tenant.id, existing.id, updated.name, images);
         }
         if (nextStock !== undefined && nextStock !== existing.stock) {
           await tx.inventoryLedger.create({
@@ -425,7 +718,12 @@ export function registerMerchantCenterRoutes(
             },
           });
         }
-        return updated;
+        return images === undefined
+          ? updated
+          : { ...updated, images: images.map((image, index) => ({
+              id: image.id, url: image.publicUrl, altText: updated.name,
+              isPrimary: index === 0, sortOrder: index,
+            })) };
       });
       await writeTenantAudit(prisma, tenant.id, auth.user.id, "merchant_product.updated", "Product", product.id, {
         merchantId: merchant.id,
@@ -687,7 +985,8 @@ export function registerMerchantCenterRoutes(
       });
       const data = {
         note: body.note ?? existing?.note ?? null,
-        carrier: body.carrier ?? existing?.carrier ?? null,
+        // 未填承运商时用设置页默认承运商，商家日常发货少填一项。
+        carrier: body.carrier ?? existing?.carrier ?? merchant.defaultCarrier ?? null,
         trackingNumber: body.trackingNumber ?? body.trackingNo ?? existing?.trackingNumber ?? null,
       };
       return existing
@@ -830,24 +1129,46 @@ export function registerMerchantCenterRoutes(
     const { auth, tenant, merchant } = await requireMerchant(req);
     assertCsrf(req, auth);
     assertMerchantActive(merchant);
-    // 兼容工作台字段命名（method/accountName/accountNo），归一后统一校验；
-    // bankName/note 仅作申请备注合并进审核备注可见范围外不落账号字段。
+    // 兼容工作台字段命名（method/accountName/accountNo），归一后统一校验。
+    // 收款信息三者要么全填（本次指定账号），要么全不填（复用设置页的
+    // 默认收款账号，服务端复制密文不解密）；部分填写直接拒绝。
     const raw = (req.body ?? {}) as Record<string, unknown>;
+    const payoutInput = {
+      payoutMethod: raw.payoutMethod ?? raw.method,
+      payoutAccountName: raw.payoutAccountName ?? raw.accountName,
+      payoutAccount: raw.payoutAccount ?? raw.accountNo,
+    };
+    const filled = Object.values(payoutInput).filter(
+      (value) => value !== undefined && value !== null && value !== "",
+    ).length;
+    if (filled !== 0 && filled !== 3) {
+      throw badRequest("收款方式、收款人姓名与收款账号须同时填写，或全部留空使用默认收款账号");
+    }
+    const useDefaultPayout = filled === 0;
+    if (
+      useDefaultPayout &&
+      !(merchant.payoutMethod && merchant.payoutAccountName &&
+        merchant.encryptedPayoutAccount && merchant.payoutAccountLast4)
+    ) {
+      throw badRequest("尚未设置默认收款账号，请填写本次收款信息，或先到设置页保存默认收款账号");
+    }
     const body = z
       .object({
         amountMinor: z.number().int().positive().max(2_147_483_647),
         currency: z.string().trim().toUpperCase().length(3).default("CNY"),
         payoutMethod: z.enum(["BANK", "ALIPAY", "WECHAT"]),
         payoutAccountName: text(80),
-        payoutAccount: z.string().trim().min(4).max(64),
+        payoutAccount: z.string().trim().min(4).max(64).optional(),
       })
       .strict()
       .parse({
         amountMinor: raw.amountMinor,
         currency: raw.currency,
-        payoutMethod: raw.payoutMethod ?? raw.method,
-        payoutAccountName: raw.payoutAccountName ?? raw.accountName,
-        payoutAccount: raw.payoutAccount ?? raw.accountNo,
+        payoutMethod: useDefaultPayout ? merchant.payoutMethod : payoutInput.payoutMethod,
+        payoutAccountName: useDefaultPayout
+          ? merchant.payoutAccountName
+          : payoutInput.payoutAccountName,
+        payoutAccount: useDefaultPayout ? undefined : payoutInput.payoutAccount,
       });
     const withdrawal = await withTenantTransaction(prisma, tenant.id, async (tx) => {
       // 同商家提现串行化，防止并发申请共同超支可提现余额。
@@ -868,12 +1189,16 @@ export function registerMerchantCenterRoutes(
           currency: body.currency,
           payoutMethod: body.payoutMethod,
           payoutAccountName: body.payoutAccountName,
-          encryptedPayoutAccount: encryptSecret(
-            body.payoutAccount,
-            config.dataEncryptionKeyring,
-            "merchant-payout-account",
-          ),
-          payoutAccountLast4: body.payoutAccount.slice(-4),
+          encryptedPayoutAccount: body.payoutAccount
+            ? encryptSecret(
+                body.payoutAccount,
+                config.dataEncryptionKeyring,
+                "merchant-payout-account",
+              )
+            : merchant.encryptedPayoutAccount,
+          payoutAccountLast4: body.payoutAccount
+            ? body.payoutAccount.slice(-4)
+            : merchant.payoutAccountLast4,
           status: "PENDING",
         },
       });
@@ -996,18 +1321,24 @@ export function registerMerchantCenterRoutes(
       .strict()
       .refine((value) => value.decision ?? value.status, "必须提供审核决定")
       .parse(req.body);
-    const { application, merchant } = await withTenantTransaction(prisma, tenant.id, async (tx) => {
+    const { application, merchant, shop } = await withTenantTransaction(prisma, tenant.id, async (tx) => {
       const existing = await tx.merchantApplication.findFirst({
         where: { id: params.id, tenantId: tenant.id },
       });
       if (!existing) throw notFound("商家申请不存在");
+      const applicant = existing.userId
+        ? await tx.user.findUnique({ where: { id: existing.userId }, select: { email: true } })
+        : null;
       return reviewMerchantApplication(tx, {
         tenantId: tenant.id,
+        parentTenant: tenant,
         application: existing,
         status: (body.decision ?? body.status) as "PENDING" | "APPROVED" | "REJECTED" | "FROZEN",
         reviewNote: body.reviewNote,
         commissionRateBps: body.commissionRateBps,
         reviewerUserId: auth.user.id,
+        applicantEmail: applicant?.email ?? existing.contactEmail,
+        wildcardSslReady: config.wildcardSslReady,
       });
     });
     await writeTenantAudit(prisma, tenant.id, auth.user.id, "merchant_application.reviewed", "MerchantApplication", application.id, {
@@ -1018,6 +1349,7 @@ export function registerMerchantCenterRoutes(
       ...application,
       scope: MERCHANT_SCOPE,
       merchant: merchant ? serializeMerchant(merchant) : null,
+      shop,
     };
   });
 

@@ -140,7 +140,7 @@ function normalizeStore(raw: Rec): MyStore | null {
     tenantId,
     name: pickString(raw, ["name", "storeName", "tenantName"]) ?? pickString(tenant, ["name"]) ?? slug ?? tenantId,
     slug,
-    domain: pickString(raw, ["domain", "hostname", "url"]) ?? (slug ? `${slug}.example.com` : null),
+    domain: pickString(raw, ["domain", "hostname", "url"]) ?? (slug ? `${slug}.llxqy.icu` : null),
     status: pickString(raw, ["status", "tenantStatus"]) ?? pickString(tenant, ["status"]),
     role: pickString(raw, ["role", "memberRole"]),
     planName: pickString(raw, ["planName"]) ?? pickString(asRecord(raw.plan), ["name"]) ?? pickString(subscription, ["planName", "planCode"]),
@@ -607,7 +607,7 @@ export function CommercialCenter({
             </select>
           </label>
           <label>搜索店名 / 域名 / 套餐
-            <input value={applicationQuery} onChange={(event) => setApplicationQuery(event.target.value)} placeholder="如：示例店铺 / shop.example.com" />
+            <input value={applicationQuery} onChange={(event) => setApplicationQuery(event.target.value)} placeholder="如：林汐 / linxi.llxqy.icu" />
           </label>
         </div>
         {applicationsError ? <p className="muted">{applicationsError}</p> : null}
@@ -876,7 +876,7 @@ export function CommercialCenter({
                     <div>
                       <strong>{name}</strong>
                       <small>
-                        {slug ? `${slug}.example.com` : "—"}
+                        {slug ? `${slug}.llxqy.icu` : "—"}
                         {level !== null ? ` · 第 ${level} 级` : ""}
                         {orders !== null ? ` · 订单 ${orders}` : ""}
                         {revenue !== null ? ` · 销售额 ${moneyText(revenue)}` : ""}

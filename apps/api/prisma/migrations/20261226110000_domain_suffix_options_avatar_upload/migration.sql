@@ -1,7 +1,7 @@
 -- 前向迁移：申请分站可选域名后缀列表 + 头像直传资产引用。
 -- 1. SystemDomainSuffix：总部后台可增删、启停、设默认、排序；
 --    客户申请时从启用列表选择，提交由服务端按本表校验。
---    seed 取存量 DomainPolicy.systemDomainSuffix（为空则 example.com）为默认启用项，
+--    seed 取存量 DomainPolicy.systemDomainSuffix（为空则 llxqy.icu）为默认启用项，
 --    保证升级后可选后缀与升级前实际分配后缀一致，不静默改变域名。
 -- 2. StoreApplication.domainSuffix：客户所选后缀快照，存量按 hostname 回填；
 --    avatarAssetId：本人直传头像资产引用，avatarUrl 改为服务端派生快照，
@@ -36,21 +36,21 @@ CREATE UNIQUE INDEX IF NOT EXISTS "SystemDomainSuffix_single_default_idx"
 
 INSERT INTO "SystemDomainSuffix" ("id", "suffix", "enabled", "isDefault", "sortOrder")
 SELECT
-  'seed-' || md5(COALESCE(NULLIF(lower(trim("systemDomainSuffix")), ''), 'example.com')),
-  COALESCE(NULLIF(lower(trim("systemDomainSuffix")), ''), 'example.com'),
+  'seed-' || md5(COALESCE(NULLIF(lower(trim("systemDomainSuffix")), ''), 'llxqy.icu')),
+  COALESCE(NULLIF(lower(trim("systemDomainSuffix")), ''), 'llxqy.icu'),
   true, true, 0
 FROM "DomainPolicy" WHERE "id" = 1
 ON CONFLICT ("suffix") DO NOTHING;
 -- DomainPolicy 单例行缺失的库兜底 seed 默认后缀。
 INSERT INTO "SystemDomainSuffix" ("id", "suffix", "enabled", "isDefault", "sortOrder")
-SELECT 'seed-example-icu', 'example.com', true, true, 0
+SELECT 'seed-llxqy-icu', 'llxqy.icu', true, true, 0
 WHERE NOT EXISTS (SELECT 1 FROM "SystemDomainSuffix")
 ON CONFLICT ("suffix") DO NOTHING;
 
 ALTER TABLE "StoreApplication" ADD COLUMN IF NOT EXISTS "domainSuffix" TEXT;
 ALTER TABLE "StoreApplication" ADD COLUMN IF NOT EXISTS "avatarAssetId" TEXT;
 -- 存量回填：hostname 去掉首段前缀即所选后缀；已释放行形如
--- abc.example.com.released.<id>，先剥离 released 尾巴再取后缀。
+-- abc.llxqy.icu.released.<id>，先剥离 released 尾巴再取后缀。
 UPDATE "StoreApplication"
 SET "domainSuffix" = substring(
       regexp_replace("hostname", '\.released\.[^.]+$', '')

@@ -180,7 +180,7 @@ export async function sendNotification(
       to: notification.recipient,
       subject: notification.subject ?? "LLX Store 通知",
       text: notification.body,
-      fromName: String(smtpConfig.fromName ?? brand?.senderName ?? brand?.brandName ?? "示例商城"),
+      fromName: String(smtpConfig.fromName ?? brand?.senderName ?? brand?.brandName ?? "林惜集团"),
     });
     return { sent: true, category: preference.category };
   }

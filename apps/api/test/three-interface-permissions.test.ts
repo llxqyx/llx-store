@@ -40,7 +40,7 @@ const baseConfig: ApiConfig = {
   s3ForcePathStyle: false,
   localStorageDir: "./storage-test",
   publicApiUrl: "http://localhost:4000",
-  domainSystemSuffix: "example.com",
+  domainSystemSuffix: "llxqy.icu",
 };
 
 const openApps: Array<Awaited<ReturnType<typeof buildApp>>> = [];
@@ -113,7 +113,7 @@ async function harness(options: { requireAdminMfa?: boolean } = {}) {
   ]);
   fake.seed("tenantDomain", [
     {
-      id: "domain-a", tenantId: "tenant-a", hostname: "shop-a.example.com", domainType: "SYSTEM_SUBDOMAIN",
+      id: "domain-a", tenantId: "tenant-a", hostname: "shop-a.llxqy.icu", domainType: "SYSTEM_SUBDOMAIN",
       verified: true, verificationToken: null, verificationTokenHash: null, verificationStatus: "VERIFIED",
       domainStatus: "ACTIVE", isPrimary: true, sslStatus: "VALID",
     },

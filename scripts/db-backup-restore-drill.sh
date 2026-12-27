@@ -97,7 +97,7 @@ expect_rejected "篡改后校验不一致" \
 rm -f "$tampered" "$tampered.sha256"
 expect_rejected "生产主机名恢复" \
   env CONFIRM_RESTORE=yes \
-  DATABASE_URL='postgresql://drill:drill@shop.example.com:5432/llx_drill' \
+  DATABASE_URL='postgresql://drill:drill@xqw.llxqy.me:5432/llx_drill' \
   bash "$SCRIPT_DIR/db-restore.sh" "$backup_file"
 sentinel="$(psql_target -v ON_ERROR_STOP=1 -At \
   -c 'SELECT marker FROM llx_backup_drill_marker WHERE id = 1')"

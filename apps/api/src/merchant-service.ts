@@ -1,9 +1,15 @@
+import { randomBytes } from "node:crypto";
+import { DEFAULT_MERCHANT_DOMAIN_SUFFIX } from "./domain-service.js";
 import { badRequest, conflict } from "./errors.js";
 
 /**
  * 商家中心领域逻辑（商家≠分站）：
- * - 商家是平台店铺内入驻经营者，隶属单个租户，没有独立租户/域名/套餐/后台；
- * - 入驻申请审核通过时在同事务创建 Merchant，冻结/恢复同步 Merchant 与其商品；
+ * - 商家是平台店铺内入驻经营者，隶属单个平台店铺、按佣金结算；
+ * - 申请未命中违禁词时提交即自动通过，命中转人工审核；审核通过同事务
+ *   创建 Merchant 并自动配置商家域名（默认 前缀.llxqy.online）与独立
+ *   后台（子租户 + 店主成员 + 品牌 + 主域名，无套餐订阅、不可开下级
+ *   分站；分站走 llxqy.icu + 套餐，见商业中心）；
+ * - 冻结/恢复同步 Merchant、其平台内商品与独立店铺/域名；
  * - 结算按订单生成并快照佣金率，审核通过后计入可提现余额；
  * - 提现只做申请与审核记录，真实打款在线下完成，不冒充自动出款。
  */
@@ -102,7 +108,196 @@ export async function merchantBalances(
 }
 
 export function serializeMerchant(merchant: any): any {
-  return { ...merchant, scope: MERCHANT_SCOPE };
+  // 默认收款账号密文永不外发（商家本人与管理员接口同口径），
+  // 只回显脱敏末四位；提现复用默认账号时在服务端复制密文。
+  const { encryptedPayoutAccount: _encrypted, ...rest } = merchant;
+  return {
+    ...rest,
+    payoutAccountMasked: merchant.payoutAccountLast4
+      ? `****${merchant.payoutAccountLast4}`
+      : null,
+    scope: MERCHANT_SCOPE,
+    backendUrl: merchant.hostname ? `https://${merchant.hostname}/admin` : null,
+  };
+}
+
+/** 商家域名前缀自动生成：名称含可用 ASCII 时取其 slug，否则随机前缀。 */
+export function deriveMerchantDomainPrefix(name: string): string {
+  const slug = name
+    .normalize("NFKD")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .replace(/-{2,}/g, "-")
+    .slice(0, 32)
+    .replace(/-+$/g, "");
+  if (/^[a-z][a-z0-9-]{2,31}$/.test(slug)) return slug;
+  return `shop-${randomBytes(4).toString("hex")}`;
+}
+
+export interface MerchantShopInfo {
+  shopTenantId: string;
+  slug: string;
+  hostname: string;
+  domainSuffix: string;
+  backendUrl: string;
+}
+
+/**
+ * 自动配置商家独立后台（须在所在平台店铺租户事务内调用）：
+ * 子租户（parent=平台店铺、无套餐/邀请码）+ 店主成员 + 品牌 + 主域名
+ * （商家后缀池，默认 llxqy.online）。成员/品牌为租户表，写入前把事务
+ * GUC 切到新租户、写完切回平台店铺，保证 RLS 下同事务原子开通；
+ * 域名只写数据库记录，不改 DNS、不签发证书（泛解析/通配符证书由总部
+ * 另行落地，未落地时 sslStatus=PENDING 不虚构已生效）。
+ */
+export async function provisionMerchantShop(
+  tx: Tx,
+  input: {
+    parentTenant: { id: string; hierarchyPath?: string | null; depth?: number | null };
+    application: any;
+    merchant: any;
+    applicantEmail: string;
+    wildcardSslReady?: boolean;
+  },
+): Promise<{ merchant: any; application: any; shop: MerchantShopInfo }> {
+  const { parentTenant, applicantEmail } = input;
+  let { application, merchant } = input;
+  if (merchant.shopTenantId && merchant.hostname) {
+    const existing = await tx.tenant.findUnique({ where: { id: merchant.shopTenantId } });
+    if (existing) {
+      return {
+        merchant,
+        application,
+        shop: {
+          shopTenantId: existing.id,
+          slug: existing.slug,
+          hostname: merchant.hostname,
+          domainSuffix: merchant.domainSuffix ?? DEFAULT_MERCHANT_DOMAIN_SUFFIX,
+          backendUrl: `https://${merchant.hostname}/admin`,
+        },
+      };
+    }
+  }
+  const suffix: string = application.domainSuffix ?? merchant.domainSuffix ?? DEFAULT_MERCHANT_DOMAIN_SUFFIX;
+  const basePrefix: string = application.domainPrefix ?? deriveMerchantDomainPrefix(application.name);
+  let prefix = basePrefix;
+  let hostname = `${prefix}.${suffix}`;
+  for (let attempt = 1; attempt <= 20; attempt += 1) {
+    const [domainTaken, merchantTaken, applicationTaken] = await Promise.all([
+      tx.tenantDomain.findUnique({ where: { hostname }, select: { id: true } }),
+      tx.merchant.findFirst({ where: { hostname, id: { not: merchant.id } }, select: { id: true } }),
+      tx.merchantApplication.findFirst({
+        where: { hostname, id: { not: application.id } },
+        select: { id: true },
+      }),
+    ]);
+    if (!domainTaken && !merchantTaken && !applicationTaken) break;
+    if (attempt === 20) throw conflict(`商家域名「${hostname}」已被占用，请换一个域名前缀`);
+    prefix = `${basePrefix.slice(0, 28)}-${attempt + 1}`;
+    hostname = `${prefix}.${suffix}`;
+  }
+  let slug = prefix;
+  for (let attempt = 1; await tx.tenant.findUnique({ where: { slug }, select: { id: true } }); attempt += 1) {
+    slug = attempt === 1 ? `${prefix}-online`.slice(0, 40) : `${prefix}-online-${attempt}`.slice(0, 40);
+    if (attempt > 20) throw conflict("商家店铺标识已被占用，请换一个域名前缀");
+  }
+  const now = new Date();
+  const frozen = merchant.status === "FROZEN";
+  const shop = await tx.tenant.create({
+    data: {
+      slug,
+      name: application.name,
+      mode: "INDEPENDENT",
+      parentTenantId: parentTenant.id,
+      description: application.businessScope ?? null,
+      hierarchyPath: "/",
+      depth: (parentTenant.depth ?? 0) + 1,
+      status: frozen ? "SUSPENDED" : "ACTIVE",
+    },
+  });
+  const parentPath = parentTenant.hierarchyPath && parentTenant.hierarchyPath !== "/"
+    ? parentTenant.hierarchyPath
+    : `/${parentTenant.id}/`;
+  await tx.tenant.update({
+    where: { id: shop.id },
+    data: { hierarchyPath: `${parentPath}${shop.id}/` },
+  });
+  await tx.$executeRaw`SELECT set_config('app.current_tenant_id', ${shop.id}, true)`;
+  await tx.tenantMember.create({
+    data: {
+      tenantId: shop.id,
+      userId: merchant.userId,
+      email: applicantEmail,
+      role: "OWNER",
+      status: "ACTIVE",
+      acceptedAt: now,
+    },
+  });
+  await tx.tenantBrand.create({
+    data: { tenantId: shop.id, brandName: application.name, template: "simple" },
+  });
+  await tx.tenantDomain.create({
+    data: {
+      tenantId: shop.id,
+      hostname,
+      domainType: "SYSTEM_SUBDOMAIN",
+      verified: true,
+      verifiedAt: now,
+      verificationStatus: "VERIFIED",
+      domainStatus: frozen ? "FROZEN" : "ACTIVE",
+      frozenAt: frozen ? now : null,
+      frozenReason: frozen ? "MERCHANT_FROZEN" : null,
+      isPrimary: true,
+      activatedAt: now,
+      seoTitle: application.name,
+      seoDescription: application.businessScope ?? null,
+      sslStatus: input.wildcardSslReady ? "VALID" : "PENDING",
+      sslIssuer: input.wildcardSslReady ? "Let's Encrypt（通配符）" : null,
+      sslLastCheckedAt: now,
+      lastSslDetail: {
+        mode: "wildcard",
+        hostname,
+        purpose: "MERCHANT",
+        note: input.wildcardSslReady
+          ? "通配符证书已配置，商家域名自动启用 HTTPS"
+          : `等待 *.${suffix} 泛解析与通配符证书配置，见 docs/泛域名与自动SSL教程.md`,
+      },
+    },
+  });
+  await tx.auditLog.create({
+    data: {
+      tenantId: shop.id,
+      actorType: "USER",
+      actorId: merchant.userId,
+      action: "merchant.shop_created",
+      targetType: "MerchantApplication",
+      targetId: application.id,
+      detail: { hostname, merchantId: merchant.id, parentTenantId: parentTenant.id },
+    },
+  });
+  await tx.$executeRaw`SELECT set_config('app.current_tenant_id', ${parentTenant.id}, true)`;
+  merchant = await tx.merchant.update({
+    where: { id: merchant.id },
+    data: { shopTenantId: shop.id, hostname, domainSuffix: suffix },
+  });
+  if (application.domainPrefix !== prefix || application.hostname !== hostname || application.domainSuffix !== suffix) {
+    application = await tx.merchantApplication.update({
+      where: { id: application.id },
+      data: { domainPrefix: prefix, domainSuffix: suffix, hostname },
+    });
+  }
+  return {
+    merchant,
+    application,
+    shop: {
+      shopTenantId: shop.id,
+      slug,
+      hostname,
+      domainSuffix: suffix,
+      backendUrl: `https://${hostname}/admin`,
+    },
+  };
 }
 
 export function serializeWithdrawal(withdrawal: any): any {
@@ -118,7 +313,7 @@ export function serializeWithdrawal(withdrawal: any): any {
   };
 }
 
-/** 冻结商家：状态置 FROZEN 且在售商品下架为 DRAFT（恢复不自动上架）。 */
+/** 冻结商家：状态置 FROZEN、在售商品下架，并暂停独立店铺与商家域名。 */
 export async function freezeMerchant(
   tx: Tx,
   tenantId: string,
@@ -133,6 +328,16 @@ export async function freezeMerchant(
     where: { tenantId, merchantId: merchant.id, status: "ACTIVE" },
     data: { status: "DRAFT" },
   });
+  if (merchant.shopTenantId) {
+    await tx.tenant.updateMany({
+      where: { id: merchant.shopTenantId, status: "ACTIVE" },
+      data: { status: "SUSPENDED" },
+    });
+    await tx.tenantDomain.updateMany({
+      where: { tenantId: merchant.shopTenantId, domainStatus: "ACTIVE" },
+      data: { domainStatus: "FROZEN", frozenAt: new Date(), frozenReason: "MERCHANT_FROZEN" },
+    });
+  }
   if (merchant.applicationId) {
     await tx.merchantApplication.updateMany({
       where: { id: merchant.applicationId, tenantId },
@@ -147,6 +352,20 @@ export async function unfreezeMerchant(tx: Tx, tenantId: string, merchant: any):
     where: { id: merchant.id },
     data: { status: "ACTIVE", frozenReason: null, frozenAt: null },
   });
+  if (merchant.shopTenantId) {
+    // 只恢复因商家冻结暂停的店铺/域名（frozenReason 标记），总部另行
+    // 冻结的域名不被商家恢复擅自解冻。
+    const marked = await tx.tenantDomain.updateMany({
+      where: { tenantId: merchant.shopTenantId, domainStatus: "FROZEN", frozenReason: "MERCHANT_FROZEN" },
+      data: { domainStatus: "ACTIVE", frozenAt: null, frozenReason: null },
+    });
+    if (marked.count > 0) {
+      await tx.tenant.updateMany({
+        where: { id: merchant.shopTenantId, status: "SUSPENDED" },
+        data: { status: "ACTIVE" },
+      });
+    }
+  }
   if (merchant.applicationId) {
     await tx.merchantApplication.updateMany({
       where: { id: merchant.applicationId, tenantId },
@@ -157,28 +376,36 @@ export async function unfreezeMerchant(tx: Tx, tenantId: string, merchant: any):
 }
 
 /**
- * 审核商家入驻申请（管理员，须在租户事务内调用）：
- * - APPROVED：同事务创建 Merchant（已存在则恢复/更新佣金率），不创建
- *   租户、域名、套餐订阅或店铺后台账号；
- * - FROZEN：同步冻结 Merchant 及其在售商品；
+ * 审核商家入驻申请（须在所在平台店铺租户事务内调用）：
+ * - APPROVED：同事务创建 Merchant（已存在则恢复/更新佣金率）并自动
+ *   配置商家域名与独立后台（provisionMerchantShop，无套餐订阅）；
+ *   reviewerUserId=null 表示未命中违禁词的自动通过（reviewMode=AUTO），
+ *   人工审核传管理员 id（命中违禁词转人工时 reviewMode 保持 MANUAL）；
+ * - FROZEN：同步冻结 Merchant、其商品与独立店铺/域名；
+ * - REJECTED：释放预留的商家域名（改写失效主机名），可重新申请同前缀；
  * - REJECTED / PENDING：已建商家的申请不可直接拒绝/退回，须先冻结商家。
  */
 export async function reviewMerchantApplication(
   tx: Tx,
   input: {
     tenantId: string;
+    parentTenant?: { id: string; hierarchyPath?: string | null; depth?: number | null };
     application: any;
     status: "PENDING" | "APPROVED" | "REJECTED" | "FROZEN";
     reviewNote?: string;
     commissionRateBps?: number;
-    reviewerUserId: string;
+    reviewerUserId: string | null;
+    applicantEmail?: string;
+    wildcardSslReady?: boolean;
   },
-): Promise<{ application: any; merchant: any | null }> {
-  const { tenantId, application, status, reviewNote, commissionRateBps, reviewerUserId } = input;
+): Promise<{ application: any; merchant: any | null; shop: MerchantShopInfo | null }> {
+  const { tenantId, status, reviewNote, commissionRateBps, reviewerUserId } = input;
+  let application = input.application;
   if (commissionRateBps !== undefined) calculateCommission(0, commissionRateBps);
   let merchant = application.userId
     ? await tx.merchant.findFirst({ where: { tenantId, userId: application.userId } })
     : null;
+  let shop: MerchantShopInfo | null = null;
 
   if (status === "APPROVED") {
     if (!application.userId) {
@@ -202,6 +429,7 @@ export async function reviewMerchantApplication(
         },
       });
     } else {
+      const wasFrozen = merchant.status === "FROZEN";
       merchant = await tx.merchant.update({
         where: { id: merchant.id },
         data: {
@@ -214,7 +442,21 @@ export async function reviewMerchantApplication(
           approvedAt: merchant.approvedAt ?? new Date(),
         },
       });
+      if (wasFrozen && merchant.shopTenantId) {
+        await unfreezeMerchant(tx, tenantId, { ...merchant, status: "FROZEN" });
+        merchant = await tx.merchant.findFirst({ where: { id: merchant.id, tenantId } }) ?? merchant;
+      }
     }
+    const provisioned = await provisionMerchantShop(tx, {
+      parentTenant: input.parentTenant ?? { id: tenantId },
+      application,
+      merchant,
+      applicantEmail: input.applicantEmail ?? application.contactEmail,
+      wildcardSslReady: input.wildcardSslReady,
+    });
+    merchant = provisioned.merchant;
+    application = provisioned.application;
+    shop = provisioned.shop;
   } else if (status === "FROZEN") {
     if (merchant && merchant.status !== "FROZEN") {
       merchant = await freezeMerchant(tx, tenantId, merchant, reviewNote);
@@ -227,6 +469,9 @@ export async function reviewMerchantApplication(
     );
   }
 
+  const releaseHostname = status === "REJECTED"
+    && application.hostname
+    && !String(application.hostname).includes(".released.");
   const updatedApplication = await tx.merchantApplication.update({
     where: { id: application.id },
     data: {
@@ -234,9 +479,12 @@ export async function reviewMerchantApplication(
       reviewNote: reviewNote ?? application.reviewNote ?? null,
       reviewedByUserId: reviewerUserId,
       reviewedAt: new Date(),
+      ...(releaseHostname
+        ? { hostname: `${application.hostname}.released.${application.id}` }
+        : {}),
     },
   });
-  return { application: updatedApplication, merchant };
+  return { application: updatedApplication, merchant, shop };
 }
 
 /**

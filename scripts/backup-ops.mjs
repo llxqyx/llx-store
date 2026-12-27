@@ -30,7 +30,7 @@ import { fileURLToPath } from "node:url";
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const SUMS_NAME = "SHA256SUMS.txt";
-const DENY_HOSTS = ["example.com", "*.example.com", "*.example.com", "llx-server"];
+const DENY_HOSTS = ["llxqy.me", "*.llxqy.me", "*.llxqy.icu", "llx-server"];
 
 function sha256File(file) {
   return createHash("sha256").update(readFileSync(file)).digest("hex");

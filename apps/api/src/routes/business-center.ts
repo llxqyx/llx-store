@@ -9,7 +9,20 @@ import { AppError, conflict, notFound } from "../errors.js";
 import { encryptSecret } from "../secret.js";
 import { resolveTenantImageUrl } from "../tenant-image-asset.js";
 import { resolveTenant } from "../tenant.js";
-import { reviewMerchantApplication, serializeMerchant } from "../merchant-service.js";
+import {
+  deriveMerchantDomainPrefix,
+  reviewMerchantApplication,
+  serializeMerchant,
+} from "../merchant-service.js";
+import { assertStorePrefix } from "../commercial-service.js";
+import {
+  buildDomainPoolConfig,
+  DEFAULT_MERCHANT_DOMAIN_SUFFIX,
+  effectivePolicy,
+  selectSystemDomainSuffix,
+} from "../domain-service.js";
+import { loadSuffixOptions } from "../domain-suffixes.js";
+import { decideMerchantAutoReview } from "../forbidden-word-service.js";
 import { OutboundBlockedError } from "../outbound-http.js";
 import { validateTenantWebhookUrl } from "../webhook-delivery.js";
 
@@ -26,11 +39,13 @@ export function registerBusinessCenterRoutes(app: FastifyInstance, prisma: Prism
     return { pages, advertisements };
   });
 
-  // 商家与分站严格分离：
-  // - 商家 = 在当前平台店铺内入驻经营（本路由），由所在店铺管理员审核；
-  //   入驻不创建租户、不分配域名、不开通套餐订阅、不生成独立后台。
-  // - 分站 = 独立租户 + 独立域名 + 套餐订阅 + 独立后台，走商业中心
-  //   /v1/store-applications 申请与总部确认，商家审核不得代开通分站。
+  // 商家与分站分开开通：
+  // - 商家 = 在当前平台店铺内入驻经营（本路由），未命中总部违禁词时
+  //   提交即自动通过，自动配置商家域名（默认 前缀.llxqy.online）与
+  //   独立后台（子租户+店主成员+品牌，无套餐订阅）；命中违禁词不
+  //   自动通过、转人工审核（PENDING + 命中词落库）。
+  // - 分站 = 独立租户 + 分站域名（默认 llxqy.icu）+ 套餐订阅 + 独立
+  //   后台，走商业中心申请与付款确认，商家审核不得代开通分站。
   app.post("/v1/merchant-applications", async (req, reply) => {
     const auth = await requireUser(req, prisma);
     assertCsrf(req, auth);
@@ -38,15 +53,111 @@ export function registerBusinessCenterRoutes(app: FastifyInstance, prisma: Prism
     const body = z.object({
       name: text(120), contactName: text(80), contactEmail: z.string().trim().email(),
       contactPhone: optionalText(40), businessScope: optionalText(500), qualificationUrl: z.string().url().optional(),
-    }).parse(req.body);
-    const item = await withTenantTransaction(prisma, tenant.id, async (tx) => {
-      const active = await tx.merchantApplication.findFirst({
-        where: { tenantId: tenant.id, userId: auth.user.id, status: { in: ["PENDING", "APPROVED"] } },
+      // 商家域名前缀（可选）：填 abc 分配 abc.llxqy.online；不填按商家
+      // 名称自动生成。domainSuffix 只能选总部启用的商家后缀池。
+      domainPrefix: z.string().trim().min(3).max(32).optional(),
+      domainSuffix: z.string().trim().min(1).max(253).optional(),
+    }).strict().parse(req.body);
+    const [policyRow, suffixOptions, forbiddenWords] = await Promise.all([
+      prisma.domainPolicy.findUnique({ where: { id: 1 } }).catch(() => null),
+      loadSuffixOptions(prisma, config.domainMerchantSuffix ?? DEFAULT_MERCHANT_DOMAIN_SUFFIX, "MERCHANT"),
+      prisma.forbiddenWord.findMany({ where: { enabled: true }, take: 5000 }).catch((error: any) => {
+        if (error?.code === "P2021") return [];
+        throw error;
+      }),
+    ]);
+    const policy = effectivePolicy(policyRow, config.domainSystemSuffix);
+    const suffix = selectSystemDomainSuffix(
+      body.domainSuffix, suffixOptions,
+      config.domainMerchantSuffix ?? DEFAULT_MERCHANT_DOMAIN_SUFFIX, "MERCHANT",
+    );
+    const explicitPrefix = body.domainPrefix
+      ? assertStorePrefix(body.domainPrefix, policy.reservedWords)
+      : null;
+    const decision = decideMerchantAutoReview(
+      { ...body, domainPrefix: explicitPrefix ?? deriveMerchantDomainPrefix(body.name) },
+      forbiddenWords,
+    );
+    const { domainPrefix: _ignoredPrefix, domainSuffix: _ignoredSuffix, ...applicationBody } = body;
+    let result;
+    try {
+      result = await withTenantTransaction(prisma, tenant.id, async (tx) => {
+        const active = await tx.merchantApplication.findFirst({
+          where: { tenantId: tenant.id, userId: auth.user.id, status: { in: ["PENDING", "APPROVED", "FROZEN"] } },
+        });
+        if (active) throw conflict("你已在本店提交商家入驻申请或已入驻，请勿重复申请；如需开通分站请到「我的分站」申请");
+        // 域名预留：显式前缀被占用直接冲突（不静默改名）；自动前缀
+        // 冲突时派生可用前缀。hostname 唯一索引为并发兜底。
+        let prefix = explicitPrefix ?? deriveMerchantDomainPrefix(body.name);
+        let hostname = `${prefix}.${suffix}`;
+        for (let attempt = 1; attempt <= 20; attempt += 1) {
+          const [domainTaken, merchantTaken, applicationTaken] = await Promise.all([
+            tx.tenantDomain.findUnique({ where: { hostname }, select: { id: true } }),
+            tx.merchant.findFirst({ where: { hostname }, select: { id: true } }),
+            tx.merchantApplication.findFirst({ where: { hostname }, select: { id: true } }),
+          ]);
+          if (!domainTaken && !merchantTaken && !applicationTaken) break;
+          if (explicitPrefix) throw conflict(`商家域名「${hostname}」已被占用，请换一个域名前缀`);
+          if (attempt === 20) throw conflict("商家域名自动分配失败，请填写域名前缀后重试");
+          prefix = `${deriveMerchantDomainPrefix(body.name).slice(0, 28)}-${attempt + 1}`;
+          hostname = `${prefix}.${suffix}`;
+        }
+        const application = await tx.merchantApplication.create({
+          data: {
+            tenantId: tenant.id,
+            userId: auth.user.id,
+            ...applicationBody,
+            domainPrefix: prefix,
+            domainSuffix: suffix,
+            hostname,
+            reviewMode: decision.reviewMode,
+            matchedForbiddenWords: decision.hits.length ? decision.hits.map((hit) => ({ ...hit })) : undefined,
+            status: "PENDING",
+          },
+        });
+        if (!decision.autoApprove) {
+          return { application, merchant: null, shop: null };
+        }
+        // 未命中违禁词：同事务自动通过并生成域名与独立后台。
+        return reviewMerchantApplication(tx, {
+          tenantId: tenant.id,
+          parentTenant: tenant,
+          application,
+          status: "APPROVED",
+          reviewNote: "系统自动审核通过（未命中违禁词）",
+          reviewerUserId: null,
+          applicantEmail: auth.user.email,
+          wildcardSslReady: config.wildcardSslReady,
+        });
       });
-      if (active) throw conflict("你已在本店提交商家入驻申请或已入驻，请勿重复申请；如需独立域名与后台，请申请开通分站");
-      return tx.merchantApplication.create({ data: { tenantId: tenant.id, userId: auth.user.id, ...body, status: "PENDING" } });
+    } catch (error) {
+      if ((error as { code?: string }).code === "P2002") {
+        throw conflict("商家域名已被占用或申请已提交，请刷新后重试");
+      }
+      throw error;
+    }
+    const { application, merchant, shop } = result;
+    const { matchedForbiddenWords: _hits, ...publicApplication } = application;
+    return reply.code(201).send({
+      ...publicApplication,
+      scope: "MERCHANT_IN_PLATFORM",
+      autoApproved: decision.autoApprove,
+      // 命中词原文只供管理员核对，不回显给申请人（防拆字绕过试探）。
+      matchedForbiddenWordCount: decision.hits.length,
+      merchant: merchant ? serializeMerchant(merchant) : null,
+      shop,
+      domainConfig: application.domainPrefix && application.domainSuffix
+        ? buildDomainPoolConfig({
+            prefix: application.domainPrefix,
+            suffix: application.domainSuffix,
+            cnameTarget: config.domainCnameTarget ?? null,
+            purpose: "MERCHANT",
+          })
+        : null,
+      message: decision.autoApprove
+        ? `商家申请已自动通过，商家域名 ${application.hostname} 与独立后台已生成`
+        : "申请资料命中违禁词，已转人工审核，请等待管理员处理",
     });
-    return reply.code(201).send({ ...item, scope: "MERCHANT_IN_PLATFORM" });
   });
 
   // 本人在当前店铺的商家入驻申请（只看自己，不跨店、不含分站申请）。
@@ -56,7 +167,12 @@ export function registerBusinessCenterRoutes(app: FastifyInstance, prisma: Prism
     const items = await withTenantTransaction(prisma, tenant.id, (tx) => tx.merchantApplication.findMany({
       where: { tenantId: tenant.id, userId: auth.user.id }, orderBy: { createdAt: "desc" }, take: 20,
     }));
-    return { items: items.map((item: any) => ({ ...item, scope: "MERCHANT_IN_PLATFORM" })) };
+    return {
+      items: items.map((item: any) => {
+        const { matchedForbiddenWords: _hits, ...rest } = item;
+        return { ...rest, scope: "MERCHANT_IN_PLATFORM", backendUrl: item.hostname && item.status === "APPROVED" ? `https://${item.hostname}/admin` : null };
+      }),
+    };
   });
 
   app.get("/v1/messages/mine", async (req) => {
@@ -321,16 +437,22 @@ export function registerBusinessCenterRoutes(app: FastifyInstance, prisma: Prism
       reviewNote: optionalText(500),
       commissionRateBps: z.number().int().min(0).max(10000).optional(),
     }).parse(req.body);
-    const { application: item, merchant } = await withTenantTransaction(prisma, tenant.id, async (tx) => {
+    const { application: item, merchant, shop } = await withTenantTransaction(prisma, tenant.id, async (tx) => {
       const existing = await tx.merchantApplication.findFirst({ where: { id: params.id, tenantId: tenant.id } });
       if (!existing) throw notFound("商家申请不存在");
+      const applicant = existing.userId
+        ? await tx.user.findUnique({ where: { id: existing.userId }, select: { email: true } })
+        : null;
       return reviewMerchantApplication(tx, {
         tenantId: tenant.id,
+        parentTenant: tenant,
         application: existing,
         status: body.status,
         reviewNote: body.reviewNote,
         commissionRateBps: body.commissionRateBps,
         reviewerUserId: auth.user.id,
+        applicantEmail: applicant?.email ?? existing.contactEmail,
+        wildcardSslReady: config.wildcardSslReady,
       });
     });
     await writeTenantAudit(prisma, tenant.id, auth.user.id, "merchant_application.reviewed", "MerchantApplication", item.id, {
@@ -338,9 +460,9 @@ export function registerBusinessCenterRoutes(app: FastifyInstance, prisma: Prism
       merchantId: merchant?.id ?? null,
       commissionRateBps: merchant?.commissionRateBps ?? null,
     });
-    // 审核通过在同事务创建平台内 Merchant（商家工作台资格），
-    // 不创建分站租户/域名/套餐/店铺后台账号（商家≠分站）。
-    return { ...item, scope: "MERCHANT_IN_PLATFORM", merchant: merchant ? serializeMerchant(merchant) : null };
+    // 审核通过在同事务创建 Merchant 并自动配置商家域名与独立后台
+    // （无套餐订阅，不代开通分站）。
+    return { ...item, scope: "MERCHANT_IN_PLATFORM", merchant: merchant ? serializeMerchant(merchant) : null, shop };
   });
 
   app.patch("/v1/admin/business-center/:kind/:id/toggle", async (req) => {

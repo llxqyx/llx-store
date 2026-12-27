@@ -245,8 +245,14 @@ export function registerCommercialCenterRoutes(
   app.get("/v1/commercial/domain-suffixes", async (req) => {
     await requireUser(req, prisma);
     const { suffixOptions } = await domainSuffixAndReserved();
+    const merchantSuffixOptions = await loadSuffixOptions(
+      prisma, config.domainMerchantSuffix ?? "llxqy.online", "MERCHANT",
+    );
     return {
+      // suffixes=分站后缀池（默认 llxqy.icu）；merchantSuffixes=商家
+      // 后缀池（默认 llxqy.online），两池互不可选。
       suffixes: suffixOptions.filter((item) => item.enabled).map(serializeSuffixOption),
+      merchantSuffixes: merchantSuffixOptions.filter((item) => item.enabled).map(serializeSuffixOption),
       // 自动解析配置预览所需：接入指向与 BLOCKED 说明（不含任何密钥）。
       cnameTarget: config.domainCnameTarget ?? null,
       allocationNote: "先付款后开通：提交申请只预留域名并生成付款订单，付款经总部确认后才开通分站并分配域名。真实泛解析与泛域名证书尚未落地（BLOCKED），开通后 HTTPS 访问以总部完成 DNS 与证书配置为准。",
@@ -1284,10 +1290,27 @@ export function registerCommercialCenterRoutes(
       return { alreadyConfirmed: false, order: paid, tenantId };
     });
 
+    // 分站独立后台自动配置结果：主域名 + 后台地址 + 解析配置生成
+    // （只生成配置，不改 DNS；泛解析/证书落地前 HTTPS 为 BLOCKED）。
+    const primaryDomain = result.tenantId
+      ? await prisma.tenantDomain.findFirst({
+          where: { tenantId: result.tenantId, isPrimary: true },
+          select: { hostname: true, domainStatus: true, sslStatus: true },
+        })
+      : null;
     return {
       alreadyConfirmed: result.alreadyConfirmed,
       order: serializeOrder(result.order),
       tenantId: result.tenantId,
+      shop: primaryDomain
+        ? {
+            tenantId: result.tenantId,
+            hostname: primaryDomain.hostname,
+            backendUrl: `https://${primaryDomain.hostname}/admin`,
+            domainStatus: primaryDomain.domainStatus,
+            sslStatus: primaryDomain.sslStatus,
+          }
+        : null,
     };
   });
 

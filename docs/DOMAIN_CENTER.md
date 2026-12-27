@@ -2,15 +2,15 @@
 
 独立副本实现，未部署。管理界面不在本次范围。
 
-## 系统二级域名（默认后缀 example.com）
+## 系统二级域名（默认后缀 llxqy.icu）
 
 - 平台系统域名后缀**配置化**，优先级：域名策略表 `DomainPolicy.systemDomainSuffix`
-  > 环境变量 `DOMAIN_SYSTEM_SUFFIX` > 默认值 **`example.com`**。
-- 分店申请时用户自己填写二级域名**前缀** `label`，例如填 `abc` 分配 `abc.example.com`；
+  > 环境变量 `DOMAIN_SYSTEM_SUFFIX` > 默认值 **`llxqy.icu`**。
+- 分店申请时用户自己填写二级域名**前缀** `label`，例如填 `abc` 分配 `abc.llxqy.icu`；
   不填则用店铺 slug。前缀校验：2–63 位小写字母/数字/连字符、保留词（含策略自定义
-  `reservedWords`）、全平台唯一（占用时返回 409 并给出 `abc-2.example.com` 类建议）。
+  `reservedWords`）、全平台唯一（占用时返回 409 并给出 `abc-2.llxqy.icu` 类建议）。
 - 系统域名分配后直接 `ACTIVE + VERIFIED`，无需 TXT 验证；可设为主域名。
-- **本实现只写数据库记录，不改动任何生产 DNS。** `*.example.com` 的泛解析/证书
+- **本实现只写数据库记录，不改动任何生产 DNS。** `*.llxqy.icu` 的泛解析/证书
   需总部另行在 DNS 与反向代理侧配置后，分配的域名才能真正访问。
 
 ## 域名类型与状态
@@ -56,8 +56,8 @@
 ## 配置
 
 ```dotenv
-# 系统二级域名后缀，默认 example.com
-# DOMAIN_SYSTEM_SUFFIX=example.com
+# 系统二级域名后缀，默认 llxqy.icu
+# DOMAIN_SYSTEM_SUFFIX=llxqy.icu
 # 自定义/外部域名 CNAME 应指向的平台接入域名；未配置时 check-dns 返回未配置
 # DOMAIN_CNAME_TARGET=ingress.example.com
 ```

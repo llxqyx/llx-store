@@ -20,9 +20,15 @@ export default function ProductPage({ params }: { params: Promise<{ slug: string
   const [averageRating, setAverageRating] = useState(0);
   const [favorited, setFavorited] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // 商家商品只在商家店铺上下文打开：链接带 merchantId 时透传给接口校验，
+  // 无上下文访问商家商品接口返回不存在，主站只展示自营商品。
+  const [merchantId, setMerchantId] = useState<string | null>(null);
 
   useEffect(() => {
-    void api<Product>(`/v1/products/${encodeURIComponent(slug)}?locale=${localStorage.getItem("llx-locale") ?? "zh-CN"}&currency=${localStorage.getItem("llx-currency") ?? "CNY"}`)
+    const contextMerchantId = new URLSearchParams(window.location.search).get("merchantId");
+    setMerchantId(contextMerchantId);
+    const merchantQuery = contextMerchantId ? `&merchantId=${encodeURIComponent(contextMerchantId)}` : "";
+    void api<Product>(`/v1/products/${encodeURIComponent(slug)}?locale=${localStorage.getItem("llx-locale") ?? "zh-CN"}&currency=${localStorage.getItem("llx-currency") ?? "CNY"}${merchantQuery}`)
       .then((result) => {
         setProduct(result);
         setVariantId(result.variants[0]?.id ?? "");
@@ -107,7 +113,11 @@ export default function ProductPage({ params }: { params: Promise<{ slug: string
 
   return (
     <main className="page-shell">
-      <Link className="back-link" href="/">← 返回商品列表</Link>
+      {merchantId && product.merchant ? (
+        <Link className="back-link" href={`/merchant/${product.merchant.id}`}>← 返回{product.merchant.name}</Link>
+      ) : (
+        <Link className="back-link" href="/">← 返回商品列表</Link>
+      )}
       <section className="detail-grid">
         <div className="detail-image">
           {image ? (
@@ -122,6 +132,9 @@ export default function ProductPage({ params }: { params: Promise<{ slug: string
             <span>{kindLabels[product.kind] ?? product.kind}</span>
             <span>{fulfillmentLabels[product.fulfillmentMode] ?? product.fulfillmentMode}</span>
             {product.category ? <span>{product.category.name}</span> : null}
+            {product.merchant ? (
+              <span><Link href={`/merchant/${product.merchant.id}`}>商家店铺：{product.merchant.name}</Link></span>
+            ) : null}
           </div>
           <h1>{product.name}</h1>
           <p className="muted">SKU：{variant?.sku ?? product.sku} · 评分 {averageRating ? averageRating.toFixed(1) : "暂无"}（{reviews.length} 条评价）</p>

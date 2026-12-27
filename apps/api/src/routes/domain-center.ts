@@ -1,5 +1,4 @@
-import { resolve4, resolveCname, resolveTxt } from "node:dns/promises";
-import { connect as tlsConnect, type PeerCertificate } from "node:tls";
+import { resolve4, resolve6, resolveCname, resolveTxt } from "node:dns/promises";
 import type { Prisma, PrismaClient, Tenant, TenantDomain } from "@prisma/client";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
@@ -26,7 +25,7 @@ import {
   buildDomainSeo,
   checkDomainQuota,
   effectivePolicy,
-  evaluateCname,
+  evaluateDnsRecords,
   evaluateSslCertificate,
   generateVerificationToken,
   hashVerificationToken,
@@ -35,6 +34,7 @@ import {
   isUnderSuffix,
   isVerificationTokenExpired,
   normalizeHostname,
+  normalizeSuffixPurpose,
   planFreeze,
   planPrimarySwitch,
   planUnbind,
@@ -50,9 +50,10 @@ import {
   withDnsTimeout,
   type DomainPolicyLike,
 } from "../domain-service.js";
-import { loadSuffixOptions, serializeSuffixOption } from "../domain-suffixes.js";
+import { loadAllSuffixOptions, loadSuffixOptions, serializeSuffixOption } from "../domain-suffixes.js";
 import { AppError, badRequest, conflict, notFound } from "../errors.js";
 import { tryResolveTenant } from "../tenant.js";
+import { probeTlsPinned } from "../domain-monitor-service.js";
 
 /**
  * 分店域名管理中心。
@@ -78,7 +79,8 @@ const optionalTenantId = z.string().min(1).max(128).optional();
 function serializeDomain(domain: DomainWithTenant) {
   // 永不回显明文令牌或令牌哈希。
   const { verificationToken: _token, verificationTokenHash: _hash, ...rest } = domain;
-  return rest;
+  // dnsStatus 别名与前端字段对齐，避免已检测结果显示“未返回”。
+  return { ...rest, dnsStatus: domain.lastDnsStatus };
 }
 
 export function registerDomainCenterRoutes(
@@ -335,25 +337,59 @@ export function registerDomainCenterRoutes(
 
   async function doCheckDns(who: Actor, domain: DomainWithTenant) {
     const target = config.domainCnameTarget ?? null;
-    let records: string[] | null = null;
-    let dnsError: string | null = null;
-    if (target) {
+    // 未绑定/已解绑域名明确失败，不做“检测成功”假象。
+    if (domain.domainStatus === "UNBOUND") {
+      const detail = {
+        configured: Boolean(target),
+        expectedTarget: target,
+        records: [] as string[],
+        aRecords: [] as string[],
+        aaaaRecords: [] as string[],
+        detail: "域名未绑定（已解绑），请先重新绑定并完成所有权验证后再检测 DNS",
+      };
+      const updated = await mutateDomain(who, domain, "DNS_CHECKED", {
+        lastDnsStatus: "NOT_FOUND",
+        lastDnsCheckedAt: new Date(),
+        lastDnsDetail: detail as Prisma.InputJsonValue,
+      }, { dnsStatus: "NOT_FOUND" });
+      return { ...detail, ok: false, status: "NOT_FOUND" as const, domain: serializeDomain(updated) };
+    }
+    // 真实解析 CNAME/A/AAAA：任一查询的 ENOTFOUND/ENODATA 记为空记录，
+    // 其他错误记为查询失败；三者皆空即未解析，明确 NOT_FOUND。
+    const query = async (fn: () => Promise<string[]>): Promise<{ records: string[]; error: string | null }> => {
       try {
-        records = await withDnsTimeout(resolveCname(domain.hostname));
+        return { records: await withDnsTimeout(fn()), error: null };
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code ?? "ERROR";
-        if (code === "ENOTFOUND" || code === "ENODATA") records = [];
-        else dnsError = code;
+        if (code === "ENOTFOUND" || code === "ENODATA") return { records: [], error: null };
+        return { records: [], error: code };
       }
-    }
-    const evaluated = dnsError
+    };
+    const [cname, a, aaaa] = await Promise.all([
+      query(() => resolveCname(domain.hostname)),
+      query(() => resolve4(domain.hostname)),
+      query(() => resolve6(domain.hostname)),
+    ]);
+    const dnsError = cname.error ?? a.error ?? aaaa.error;
+    const hasRecords = cname.records.length + a.records.length + aaaa.records.length > 0;
+    const evaluated = dnsError && !hasRecords
       ? { status: "ERROR" as const, matched: null, detail: `DNS 查询失败（${dnsError}），请稍后重试` }
-      : evaluateCname(records, target);
+      : evaluateDnsRecords({
+          cnameRecords: cname.records,
+          aRecords: a.records,
+          aaaaRecords: aaaa.records,
+          expectedTarget: target,
+        });
+    const unverified = domain.verificationStatus !== "VERIFIED" && !domain.verified;
     const detail = {
       configured: Boolean(target),
       expectedTarget: target,
-      records: records ?? [],
-      detail: evaluated.detail,
+      records: cname.records,
+      aRecords: a.records,
+      aaaaRecords: aaaa.records,
+      detail: unverified
+        ? `${evaluated.detail}；注意：该域名尚未完成所有权验证，未绑定生效前不会解析到店铺`
+        : evaluated.detail,
       apexNote:
         domain.hostname.split(".").length === 2
           ? "根域名通常不能设置 CNAME，请使用 DNS 服务商的 ALIAS/ANAME 或改用 www 子域名"
@@ -364,48 +400,23 @@ export function registerDomainCenterRoutes(
       lastDnsCheckedAt: new Date(),
       lastDnsDetail: detail as Prisma.InputJsonValue,
     }, { dnsStatus: evaluated.status });
-    return { ...detail, status: evaluated.status, domain: serializeDomain(updated) };
+    return { ...detail, ok: evaluated.status === "OK", status: evaluated.status, domain: serializeDomain(updated) };
   }
 
   async function doCheckSsl(who: Actor, domain: DomainWithTenant) {
     const { policy } = await loadPolicy();
     if (isLocalHostname(domain.hostname)) {
       return {
+        ok: false,
         checked: false,
         status: domain.sslStatus,
         detail: "本地域名不做 TLS 检测，也不会签发证书",
         domain: serializeDomain(domain),
       };
     }
-    const probe = await new Promise<{
-      certificate: PeerCertificate | null;
-      authorized: boolean;
-      authorizationError: string | null;
-      error: string | null;
-    }>((resolve) => {
-      const socket = tlsConnect(
-        { host: domain.hostname, port: 443, servername: domain.hostname, rejectUnauthorized: false, timeout: 6000 },
-        () => {
-          const certificate = socket.getPeerCertificate(true);
-          const result = {
-            certificate: certificate && Object.keys(certificate).length ? certificate : null,
-            authorized: socket.authorized,
-            authorizationError: socket.authorizationError ? String(socket.authorizationError) : null,
-            error: null,
-          };
-          socket.end();
-          resolve(result);
-        },
-      );
-      socket.on("timeout", () => {
-        socket.destroy();
-        resolve({ certificate: null, authorized: false, authorizationError: null, error: "TIMEOUT" });
-      });
-      socket.on("error", (error: NodeJS.ErrnoException) => {
-        resolve({ certificate: null, authorized: false, authorizationError: null, error: error.code ?? "TLS_ERROR" });
-      });
-    });
-
+    // SSRF 防护：先全量校验解析地址并钉住 IP 再连 443，解析到内网
+    // /保留地址时拒绝连接，绝不直连主机名二次解析。
+    const probe = await probeTlsPinned(domain.hostname);
     const validTo = probe.certificate?.valid_to ? new Date(probe.certificate.valid_to) : null;
     const validFrom = probe.certificate?.valid_from ? new Date(probe.certificate.valid_from) : null;
     const evaluated = probe.error
@@ -416,6 +427,8 @@ export function registerDomainCenterRoutes(
           authorized: probe.authorized,
           authorizationError: probe.authorizationError,
           warningDays: policy.sslExpiryWarningDays,
+          hostname: domain.hostname,
+          subjectAltName: probe.certificate?.subjectaltname ?? null,
         });
     const issuerRaw = probe.certificate?.issuer?.O ?? probe.certificate?.issuer?.CN ?? null;
     const issuer = Array.isArray(issuerRaw) ? issuerRaw.join(", ") : issuerRaw;
@@ -435,6 +448,7 @@ export function registerDomainCenterRoutes(
       lastSslDetail: detail as Prisma.InputJsonValue,
     }, { sslStatus: evaluated.status });
     return {
+      ok: evaluated.status === "VALID",
       checked: true,
       status: evaluated.status,
       sslExpiresAt: validTo,
@@ -611,7 +625,7 @@ export function registerDomainCenterRoutes(
     return {
       policy,
       persisted,
-      suffixes: (await loadSuffixOptions(prisma, policy.systemDomainSuffix)).map(serializeSuffixOption),
+      suffixes: (await loadAllSuffixOptions(prisma, { branch: policy.systemDomainSuffix, merchant: config.domainMerchantSuffix })).map(serializeSuffixOption),
       cnameConfigured: Boolean(config.domainCnameTarget),
       cnameTarget: config.domainCnameTarget ?? null,
     };
@@ -649,12 +663,19 @@ export function registerDomainCenterRoutes(
     // 兼容旧单后缀配置：写入策略的同时同步进可选列表并设为默认启用项，
     // 避免策略后缀与客户可选列表不一致。
     if (body.systemDomainSuffix) {
+      const existingSuffix = await prisma.systemDomainSuffix.findUnique({
+        where: { suffix: body.systemDomainSuffix },
+      });
+      if (existingSuffix && normalizeSuffixPurpose(existingSuffix.purpose) === "MERCHANT") {
+        throw conflict(`域名后缀 ${body.systemDomainSuffix} 已是商家后缀，不能同时设为分站默认后缀`);
+      }
       await prisma.$transaction(async (tx) => {
-        await tx.systemDomainSuffix.updateMany({ where: { isDefault: true }, data: { isDefault: false } });
+        await tx.systemDomainSuffix.updateMany({ where: { isDefault: true, purpose: "BRANCH" }, data: { isDefault: false } });
         await tx.systemDomainSuffix.upsert({
           where: { suffix: body.systemDomainSuffix as string },
           create: {
             suffix: body.systemDomainSuffix as string,
+            purpose: "BRANCH",
             enabled: true,
             isDefault: true,
             createdByUserId: who.auth.user.id,
@@ -671,7 +692,7 @@ export function registerDomainCenterRoutes(
     return {
       policy,
       persisted: true,
-      suffixes: (await loadSuffixOptions(prisma, policy.systemDomainSuffix)).map(serializeSuffixOption),
+      suffixes: (await loadAllSuffixOptions(prisma, { branch: policy.systemDomainSuffix, merchant: config.domainMerchantSuffix })).map(serializeSuffixOption),
     };
   });
 
@@ -679,7 +700,7 @@ export function registerDomainCenterRoutes(
 
   async function suffixRowsWithUsage() {
     const { policy } = await loadPolicy();
-    const options = await loadSuffixOptions(prisma, policy.systemDomainSuffix);
+    const options = await loadAllSuffixOptions(prisma, { branch: policy.systemDomainSuffix, merchant: config.domainMerchantSuffix });
     return Promise.all(
       options.map(async (option) => ({
         ...serializeSuffixOption(option),
@@ -702,6 +723,7 @@ export function registerDomainCenterRoutes(
     const body = z
       .object({
         suffix: z.string().trim().min(1).max(253),
+        purpose: z.enum(["BRANCH", "MERCHANT"]).default("BRANCH"),
         enabled: z.boolean().default(true),
         isDefault: z.boolean().default(false),
         sortOrder: z.number().int().min(0).max(10000).optional(),
@@ -713,13 +735,14 @@ export function registerDomainCenterRoutes(
     const existing = await prisma.systemDomainSuffix.findUnique({ where: { suffix } });
     if (existing) throw conflict(`域名后缀 ${suffix} 已在可选列表中`);
     const created = await prisma.$transaction(async (tx) => {
-      const count = await tx.systemDomainSuffix.count();
+      const count = await tx.systemDomainSuffix.count({ where: { purpose: body.purpose } });
       if (body.isDefault || count === 0) {
-        await tx.systemDomainSuffix.updateMany({ where: { isDefault: true }, data: { isDefault: false } });
+        await tx.systemDomainSuffix.updateMany({ where: { isDefault: true, purpose: body.purpose }, data: { isDefault: false } });
       }
       return tx.systemDomainSuffix.create({
         data: {
           suffix,
+          purpose: body.purpose,
           enabled: count === 0 ? true : body.enabled,
           isDefault: body.isDefault || count === 0,
           sortOrder: body.sortOrder ?? count,
@@ -729,7 +752,7 @@ export function registerDomainCenterRoutes(
       });
     });
     await writePlatformAudit(prisma, who.auth.user.id, "domain.suffix_created", "SystemDomainSuffix", created.id, {
-      suffix, enabled: created.enabled, isDefault: created.isDefault,
+      suffix, purpose: created.purpose, enabled: created.enabled, isDefault: created.isDefault,
     });
     return reply.code(201).send({ suffix: serializeSuffixOption(created), suffixes: await suffixRowsWithUsage() });
   });
@@ -740,6 +763,7 @@ export function registerDomainCenterRoutes(
     const { id } = idParam.parse(req.params);
     const body = z
       .object({
+        purpose: z.enum(["BRANCH", "MERCHANT"]).optional(),
         enabled: z.boolean().optional(),
         isDefault: z.boolean().optional(),
         sortOrder: z.number().int().min(0).max(10000).optional(),
@@ -751,24 +775,39 @@ export function registerDomainCenterRoutes(
     const target = rows.find((row) => row.id === id);
     if (!target) throw notFound("域名后缀不存在");
     const nextEnabled = body.enabled ?? target.enabled;
+    const nextPurpose = body.purpose ?? normalizeSuffixPurpose(target.purpose);
     if (body.isDefault && !nextEnabled) throw badRequest("默认后缀必须处于启用状态，请先启用");
     if (body.enabled === false) assertSuffixChangeKeepsEnabled(rows, { disableId: id });
+    if (body.purpose && body.purpose !== normalizeSuffixPurpose(target.purpose)) {
+      // 移出原池后原池仍须至少保留一个启用后缀。
+      assertSuffixChangeKeepsEnabled(rows, { deleteId: id });
+    }
     const updated = await prisma.$transaction(async (tx) => {
       if (body.isDefault) {
-        await tx.systemDomainSuffix.updateMany({ where: { isDefault: true }, data: { isDefault: false } });
+        await tx.systemDomainSuffix.updateMany({ where: { isDefault: true, purpose: nextPurpose }, data: { isDefault: false } });
       }
       const row = await tx.systemDomainSuffix.update({
         where: { id },
         data: { ...body, updatedByUserId: who.auth.user.id },
       });
-      // 停用/取消默认后无默认项时，自动把排序最前的启用项设为默认。
-      if (!row.isDefault && target.isDefault) {
+      // 原池失去默认项（停用/取消默认/移池）时，自动把该池排序最前的
+      // 启用项设为默认；新池已有默认时本行不抢默认位。
+      const sourcePurpose = normalizeSuffixPurpose(target.purpose);
+      if (target.isDefault && (nextPurpose !== sourcePurpose || !row.isDefault)) {
         const next = await tx.systemDomainSuffix.findFirst({
-          where: { enabled: true },
+          where: { enabled: true, purpose: sourcePurpose },
           orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }],
         });
         if (next) {
           await tx.systemDomainSuffix.update({ where: { id: next.id }, data: { isDefault: true } });
+        }
+      }
+      if (nextPurpose !== sourcePurpose && row.isDefault && !body.isDefault) {
+        const otherDefault = await tx.systemDomainSuffix.findFirst({
+          where: { isDefault: true, purpose: nextPurpose, id: { not: id } },
+        });
+        if (otherDefault) {
+          await tx.systemDomainSuffix.update({ where: { id }, data: { isDefault: false } });
         }
       }
       return tx.systemDomainSuffix.findUniqueOrThrow({ where: { id } });
@@ -791,7 +830,7 @@ export function registerDomainCenterRoutes(
       await tx.systemDomainSuffix.delete({ where: { id } });
       if (target.isDefault) {
         const next = await tx.systemDomainSuffix.findFirst({
-          where: { enabled: true },
+          where: { enabled: true, purpose: normalizeSuffixPurpose(target.purpose) },
           orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }],
         });
         if (next) {
@@ -823,6 +862,7 @@ export function registerDomainCenterRoutes(
         prefix: query.prefix,
         suffix: row.suffix,
         cnameTarget: config.domainCnameTarget ?? null,
+        purpose: normalizeSuffixPurpose(row.purpose),
       }),
     };
   });
@@ -838,6 +878,7 @@ export function registerDomainCenterRoutes(
       prefix: body.prefix,
       suffix: row.suffix,
       cnameTarget: config.domainCnameTarget ?? null,
+      purpose: normalizeSuffixPurpose(row.purpose),
     });
     // 用随机探测标签验证泛解析是否真的覆盖任意子域名（只查询，不写入）。
     const probeHostname = `llx-probe-${Date.now().toString(36)}.${row.suffix}`;
@@ -872,6 +913,7 @@ export function registerDomainCenterRoutes(
     return {
       suffix: serializeSuffixOption(row),
       config: poolConfig,
+      ok: detection.status === "OK",
       detection: {
         ...detection,
         probeHostname,
@@ -887,9 +929,9 @@ export function registerDomainCenterRoutes(
   /* ---------------- 分配 / 申请 ---------------- */
 
   /**
-   * 系统二级域名分配：用户自选前缀 label，拼上平台后缀（默认 example.com，
+   * 系统二级域名分配：用户自选前缀 label，拼上平台后缀（默认 llxqy.icu，
    * 策略表 > DOMAIN_SYSTEM_SUFFIX > 默认值），校验格式/保留词/唯一后直接激活。
-   * 这里只写数据库记录，不改动任何 DNS；*.example.com 的解析由总部另行配置。
+   * 这里只写数据库记录，不改动任何 DNS；*.llxqy.icu 的解析由总部另行配置。
    */
   async function doAllocateSystem(
     who: Actor,
@@ -957,7 +999,7 @@ export function registerDomainCenterRoutes(
     const body = z
       .object({
         tenantId: optionalTenantId,
-        // 用户自选二级域名前缀，如填 abc 分配 abc.example.com；不填则用店铺 slug。
+        // 用户自选二级域名前缀，如填 abc 分配 abc.llxqy.icu；不填则用店铺 slug。
         label: z.string().trim().max(63).optional(),
         suffix: z.string().trim().min(1).max(253).optional(),
         makePrimary: z.boolean().default(false),
@@ -974,7 +1016,7 @@ export function registerDomainCenterRoutes(
       .object({
         tenantId: optionalTenantId,
         hostname: z.string().trim().min(1).max(253).optional(),
-        // 申请系统二级域名时用户填写前缀 label（如 abc -> abc.example.com）。
+        // 申请系统二级域名时用户填写前缀 label（如 abc -> abc.llxqy.icu）。
         label: z.string().trim().max(63).optional(),
         suffix: z.string().trim().min(1).max(253).optional(),
         domainType: z.enum(["SYSTEM_SUBDOMAIN", "CUSTOM", "EXTERNAL"]).default("CUSTOM"),
@@ -985,7 +1027,7 @@ export function registerDomainCenterRoutes(
     const tenant = await resolveTargetTenant(who, body.tenantId, true);
     if (body.domainType === "SYSTEM_SUBDOMAIN") {
       if (!body.label && !body.hostname) {
-        throw badRequest("申请系统二级域名请填写前缀 label，例如 abc 将分配 abc.example.com");
+        throw badRequest("申请系统二级域名请填写前缀 label，例如 abc 将分配 abc.llxqy.icu");
       }
       // 兼容直接填完整 hostname 的调用：取其第一段作为前缀，后缀以平台配置为准。
       const label = body.label ?? (body.hostname as string).trim().toLowerCase().split(".")[0];
@@ -1441,7 +1483,9 @@ export function registerDomainCenterRoutes(
         else if (body.action === "UNBIND") status = (await doUnbind(who, domain, body.force)).domainStatus;
         else if (body.action === "CHECK_DNS") status = (await doCheckDns(who, domain)).status;
         else status = (await doCheckSsl(who, domain)).status;
-        results.push({ id, ok: true, hostname: domain.hostname, status });
+        const checkFailed = (body.action === "CHECK_DNS" && status !== "OK")
+          || (body.action === "CHECK_SSL" && status !== "VALID");
+        results.push({ id, ok: !checkFailed, hostname: domain.hostname, status });
       } catch (error) {
         results.push({
           id,

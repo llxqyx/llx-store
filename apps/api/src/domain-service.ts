@@ -77,8 +77,18 @@ export interface DomainPolicyLike {
   redirectOldDomains: boolean;
 }
 
-/** 平台系统二级域名默认后缀：分店申请前缀 abc 即分配 abc.example.com。 */
-export const DEFAULT_SYSTEM_DOMAIN_SUFFIX = "example.com";
+/** 平台系统二级域名默认后缀：分站申请前缀 abc 即分配 abc.llxqy.icu。 */
+export const DEFAULT_SYSTEM_DOMAIN_SUFFIX = "llxqy.icu";
+/** 商家默认域名后缀：商家申请前缀 abc 即分配 abc.llxqy.online。 */
+export const DEFAULT_MERCHANT_DOMAIN_SUFFIX = "llxqy.online";
+/** 域名后缀用途：分站与商家后缀池严格分开，互不可选、互不占用默认位。 */
+export type DomainSuffixPurpose = "BRANCH" | "MERCHANT";
+export function defaultSuffixForPurpose(purpose: DomainSuffixPurpose): string {
+  return purpose === "MERCHANT" ? DEFAULT_MERCHANT_DOMAIN_SUFFIX : DEFAULT_SYSTEM_DOMAIN_SUFFIX;
+}
+export function normalizeSuffixPurpose(input: unknown): DomainSuffixPurpose {
+  return input === "MERCHANT" ? "MERCHANT" : "BRANCH";
+}
 
 export const DEFAULT_DOMAIN_POLICY: DomainPolicyLike = {
   systemDomainSuffix: DEFAULT_SYSTEM_DOMAIN_SUFFIX,
@@ -100,7 +110,7 @@ export function effectivePolicy(
   envSystemSuffix?: string | null,
 ): DomainPolicyLike {
   const merged: DomainPolicyLike = { ...DEFAULT_DOMAIN_POLICY, ...(stored ?? {}) };
-  // 优先级：域名策略表 > DOMAIN_SYSTEM_SUFFIX 环境变量 > 默认 example.com。
+  // 优先级：域名策略表 > DOMAIN_SYSTEM_SUFFIX 环境变量 > 默认 llxqy.icu。
   // 关闭系统二级域名请用 allowSystemSubdomain=false，而不是清空后缀。
   const suffix = stored?.systemDomainSuffix ?? envSystemSuffix ?? DEFAULT_SYSTEM_DOMAIN_SUFFIX;
   merged.systemDomainSuffix = normalizeHostname(suffix) ?? DEFAULT_SYSTEM_DOMAIN_SUFFIX;
@@ -115,12 +125,14 @@ export function effectivePolicy(
 export interface SystemDomainSuffixLike {
   id?: string;
   suffix: string;
+  /** BRANCH=分站后缀池（默认 llxqy.icu）；MERCHANT=商家后缀池（默认 llxqy.online）。存量行缺省 BRANCH。 */
+  purpose?: DomainSuffixPurpose | string;
   enabled: boolean;
   isDefault: boolean;
   sortOrder?: number;
 }
 
-/** 规范化单个可选后缀；非法返回 null。后缀必须是完整域名（如 example.com）。 */
+/** 规范化单个可选后缀；非法返回 null。后缀必须是完整域名（如 llxqy.icu）。 */
 export function normalizeSystemDomainSuffix(input: unknown): string | null {
   const normalized = normalizeHostname(input);
   if (!normalized || isLocalHostname(normalized)) return null;
@@ -129,30 +141,33 @@ export function normalizeSystemDomainSuffix(input: unknown): string | null {
 
 export function assertSystemDomainSuffix(input: unknown): string {
   const suffix = normalizeSystemDomainSuffix(input);
-  if (!suffix) throw badRequest("域名后缀格式不正确，请填写完整域名，例如 example.com");
+  if (!suffix) throw badRequest("域名后缀格式不正确，请填写完整域名，例如 llxqy.icu");
   return suffix;
 }
 
 /**
  * 整理后缀列表：规范化、去重（同后缀保留首条）、排序，并保证至多一个默认。
- * 列表为空时回退到单后缀配置（策略/环境变量/默认 example.com），
+ * 列表为空时回退到单后缀配置（策略/环境变量/默认 llxqy.icu），
  * 使未执行前向迁移的开发库与存量部署行为不变。
  */
 export function normalizeSuffixOptions(
   rows: SystemDomainSuffixLike[] | null | undefined,
   fallbackSuffix?: string | null,
+  purpose: DomainSuffixPurpose = "BRANCH",
 ): SystemDomainSuffixLike[] {
   const seen = new Set<string>();
   const list: SystemDomainSuffixLike[] = [];
   for (const row of rows ?? []) {
+    if (normalizeSuffixPurpose(row.purpose) !== purpose) continue;
     const suffix = normalizeSystemDomainSuffix(row.suffix);
     if (!suffix || seen.has(suffix)) continue;
     seen.add(suffix);
-    list.push({ ...row, suffix, sortOrder: row.sortOrder ?? 0 });
+    list.push({ ...row, suffix, purpose, sortOrder: row.sortOrder ?? 0 });
   }
   if (list.length === 0) {
     return [{
-      suffix: normalizeSystemDomainSuffix(fallbackSuffix) ?? DEFAULT_SYSTEM_DOMAIN_SUFFIX,
+      suffix: normalizeSystemDomainSuffix(fallbackSuffix) ?? defaultSuffixForPurpose(purpose),
+      purpose,
       enabled: true,
       isDefault: true,
       sortOrder: 0,
@@ -168,8 +183,9 @@ export function normalizeSuffixOptions(
 export function enabledSuffixOptions(
   rows: SystemDomainSuffixLike[] | null | undefined,
   fallbackSuffix?: string | null,
+  purpose: DomainSuffixPurpose = "BRANCH",
 ): SystemDomainSuffixLike[] {
-  return normalizeSuffixOptions(rows, fallbackSuffix).filter((item) => item.enabled);
+  return normalizeSuffixOptions(rows, fallbackSuffix, purpose).filter((item) => item.enabled);
 }
 
 /**
@@ -180,10 +196,13 @@ export function selectSystemDomainSuffix(
   requested: unknown,
   rows: SystemDomainSuffixLike[] | null | undefined,
   fallbackSuffix?: string | null,
+  purpose: DomainSuffixPurpose = "BRANCH",
 ): string {
-  const enabled = enabledSuffixOptions(rows, fallbackSuffix);
+  const enabled = enabledSuffixOptions(rows, fallbackSuffix, purpose);
   if (enabled.length === 0) {
-    throw badRequest("总部尚未启用任何可选域名后缀，暂不能申请分站");
+    throw badRequest(purpose === "MERCHANT"
+      ? "总部尚未启用任何商家域名后缀，暂不能申请商家入驻"
+      : "总部尚未启用任何可选域名后缀，暂不能申请分站");
   }
   if (requested === undefined || requested === null || requested === "") {
     return (enabled.find((item) => item.isDefault) ?? enabled[0]).suffix;
@@ -196,15 +215,21 @@ export function selectSystemDomainSuffix(
   return suffix;
 }
 
-/** 后缀增删启停守卫：至少保留一个启用后缀，否则客户无域名可选。 */
+/** 后缀增删启停守卫：每个用途至少保留一个启用后缀，否则对应申请无域名可选。 */
 export function assertSuffixChangeKeepsEnabled(
   rows: SystemDomainSuffixLike[],
   change: { deleteId?: string; disableId?: string },
+  purpose?: DomainSuffixPurpose,
 ): void {
+  const target = rows.find((row) => row.id === (change.deleteId ?? change.disableId));
+  const scopedPurpose = purpose ?? (target ? normalizeSuffixPurpose(target.purpose) : "BRANCH");
   const remaining = rows.filter((row) =>
-    row.enabled && row.id !== change.deleteId && row.id !== change.disableId);
+    normalizeSuffixPurpose(row.purpose) === scopedPurpose
+    && row.enabled && row.id !== change.deleteId && row.id !== change.disableId);
   if (remaining.length === 0) {
-    throw badRequest("至少保留一个启用的域名后缀，请先添加并启用其他后缀");
+    throw badRequest(scopedPurpose === "MERCHANT"
+      ? "至少保留一个启用的商家域名后缀，请先添加并启用其他商家后缀"
+      : "至少保留一个启用的分站域名后缀，请先添加并启用其他分站后缀");
   }
 }
 
@@ -674,6 +699,72 @@ export function evaluateCname(
   };
 }
 
+/**
+ * DNS 真实检测判定：无任何 CNAME/A/AAAA 记录一律 NOT_FOUND（明确失败），
+ * 配置了平台接入域名时必须 CNAME 指向它才算 OK；未配置接入域名时
+ * 无法判定是否接入平台，一律 NOT_CONFIGURED（列明真实记录），
+ * 绝不把“解析到任意地址”或“未配置”报成成功。
+ */
+export function evaluateDnsRecords(input: {
+  cnameRecords: string[];
+  aRecords: string[];
+  aaaaRecords: string[];
+  expectedTarget?: string | null;
+}): { status: DomainDnsStatus; matched: string | null; detail: string } {
+  const target = input.expectedTarget ? normalizeHostname(input.expectedTarget) : null;
+  const cname = input.cnameRecords.map((r) => normalizeHostname(r)).filter((r): r is string => Boolean(r));
+  const addresses = [...input.aRecords, ...input.aaaaRecords].filter(Boolean);
+  if (target) {
+    if (cname.includes(target)) {
+      return { status: "OK", matched: target, detail: `CNAME 已正确指向 ${target}` };
+    }
+    if (cname.length > 0) {
+      return { status: "MISMATCH", matched: null, detail: `CNAME 当前指向 ${cname.join(", ")}，应指向 ${target}` };
+    }
+    if (addresses.length > 0) {
+      return {
+        status: "MISMATCH",
+        matched: null,
+        detail: `未查询到 CNAME 记录（当前解析到 ${addresses.join(", ")}），应 CNAME 指向 ${target}`,
+      };
+    }
+    return { status: "NOT_FOUND", matched: null, detail: `域名未解析：未查询到 CNAME/A/AAAA 记录，应 CNAME 指向 ${target}` };
+  }
+  if (cname.length === 0 && addresses.length === 0) {
+    return { status: "NOT_FOUND", matched: null, detail: "域名未解析：未查询到 CNAME/A/AAAA 记录，请先在 DNS 服务商添加解析记录" };
+  }
+  const parts = [
+    cname.length ? `CNAME ${cname.join(", ")}` : "",
+    addresses.length ? `地址 ${addresses.join(", ")}` : "",
+  ].filter(Boolean);
+  return {
+    status: "NOT_CONFIGURED",
+    matched: null,
+    detail: `DNS 已解析（${parts.join("；")}），但平台接入域名未配置（DOMAIN_CNAME_TARGET），无法判定是否已接入平台，不能判定为检测通过`,
+  };
+}
+
+/** 证书 SAN 是否覆盖目标域名（含单级通配符）。无 SAN 信息时返回 false。 */
+export function certificateCoversHostname(
+  subjectAltName: string | null | undefined,
+  hostname: string,
+): boolean {
+  const host = normalizeHostname(hostname);
+  if (!host || !subjectAltName) return false;
+  const names = subjectAltName
+    .split(",")
+    .map((part) => part.trim().replace(/^DNS:/i, "").toLowerCase().replace(/\.$/, ""))
+    .filter(Boolean);
+  return names.some((name) => {
+    if (name === host) return true;
+    if (name.startsWith("*.")) {
+      const suffix = name.slice(1);
+      return host.endsWith(suffix) && host.split(".").length === name.split(".").length;
+    }
+    return false;
+  });
+}
+
 export function evaluateSslCertificate(input: {
   validFrom: Date | null;
   validTo: Date | null;
@@ -681,6 +772,8 @@ export function evaluateSslCertificate(input: {
   authorizationError?: string | null;
   now?: Date;
   warningDays?: number;
+  hostname?: string;
+  subjectAltName?: string | null;
 }): { status: DomainSslStatus; daysRemaining: number | null; detail: string } {
   const now = input.now ?? new Date();
   const warningDays = input.warningDays ?? DEFAULT_DOMAIN_POLICY.sslExpiryWarningDays;
@@ -693,6 +786,13 @@ export function evaluateSslCertificate(input: {
   }
   if (input.validFrom && input.validFrom.getTime() > now.getTime()) {
     return { status: "INVALID", daysRemaining, detail: "证书尚未生效" };
+  }
+  if (input.hostname && !certificateCoversHostname(input.subjectAltName, input.hostname)) {
+    return {
+      status: "INVALID",
+      daysRemaining,
+      detail: `证书不覆盖域名 ${input.hostname}（SAN：${input.subjectAltName ?? "无"}），证书无效`,
+    };
   }
   if (!input.authorized) {
     return {
@@ -883,7 +983,10 @@ export interface DomainPoolConfig {
   hostname: string;
   prefix: string;
   suffix: string;
-  allocation: "AFTER_PAYMENT_CONFIRMED";
+  purpose: DomainSuffixPurpose;
+  /** 独立后台地址（域名解析与证书落地后可用）。 */
+  backendUrl: string;
+  allocation: "AFTER_PAYMENT_CONFIRMED" | "AFTER_MERCHANT_APPROVED";
   dnsMode: "WILDCARD";
   cnameTarget: string | null;
   records: Array<{ type: "CNAME"; host: string; value: string | null; purpose: string }>;
@@ -901,7 +1004,9 @@ export function buildDomainPoolConfig(input: {
   prefix: string;
   suffix: string;
   cnameTarget?: string | null;
+  purpose?: DomainSuffixPurpose;
 }): DomainPoolConfig {
+  const purpose = input.purpose ?? "BRANCH";
   const suffix = assertSystemDomainSuffix(input.suffix);
   const checked = validateSystemLabel(input.prefix);
   if (!checked.ok) throw badRequest(checked.reason);
@@ -918,7 +1023,9 @@ export function buildDomainPoolConfig(input: {
     hostname,
     prefix: checked.label,
     suffix,
-    allocation: "AFTER_PAYMENT_CONFIRMED",
+    purpose,
+    backendUrl: `https://${hostname}/admin`,
+    allocation: purpose === "MERCHANT" ? "AFTER_MERCHANT_APPROVED" : "AFTER_PAYMENT_CONFIRMED",
     dnsMode: "WILDCARD",
     cnameTarget,
     records: [
@@ -926,7 +1033,7 @@ export function buildDomainPoolConfig(input: {
         type: "CNAME",
         host: `*.${suffix}`,
         value: cnameTarget,
-        purpose: "泛解析：该后缀下所有分站域名统一接入平台（总部在 DNS 服务商处配置一次）",
+        purpose: `泛解析：该后缀下所有${purpose === "MERCHANT" ? "商家" : "分站"}域名统一接入平台（总部在 DNS 服务商处配置一次）`,
       },
       {
         type: "CNAME",

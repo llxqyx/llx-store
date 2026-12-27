@@ -5,8 +5,8 @@ import { Footer } from "./components/footer";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "示例商城",
-  description: "示例商城官方商城",
+  title: "林惜集团",
+  description: "林惜集团官方商城",
 };
 
 export default function RootLayout({ children }: Readonly<{ children: ReactNode }>) {

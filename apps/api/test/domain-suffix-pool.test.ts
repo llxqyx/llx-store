@@ -46,8 +46,8 @@ const config: ApiConfig = {
   s3ForcePathStyle: false,
   localStorageDir: "./storage-test",
   publicApiUrl: "http://localhost:4000",
-  domainSystemSuffix: "example.com",
-  domainCnameTarget: "ingress.example.com",
+  domainSystemSuffix: "llxqy.icu",
+  domainCnameTarget: "ingress.llxqy.me",
 };
 
 const openApps: Array<Awaited<ReturnType<typeof buildApp>>> = [];
@@ -88,12 +88,12 @@ async function harness() {
     email: "owner@example.com", role: "OWNER", status: "ACTIVE", acceptedAt: new Date(),
   }]);
   fake.seed("systemDomainSuffix", [
-    { id: "sfx-1", suffix: "example.com", enabled: true, isDefault: true, sortOrder: 0, createdAt: new Date(), updatedAt: new Date() },
+    { id: "sfx-1", suffix: "llxqy.icu", enabled: true, isDefault: true, sortOrder: 0, createdAt: new Date(), updatedAt: new Date() },
     { id: "sfx-2", suffix: "shops.example.com", enabled: true, isDefault: false, sortOrder: 1, createdAt: new Date(), updatedAt: new Date() },
     { id: "sfx-3", suffix: "off.example.com", enabled: false, isDefault: false, sortOrder: 2, createdAt: new Date(), updatedAt: new Date() },
   ]);
   fake.seed("domainPolicy", [{
-    id: 1, systemDomainSuffix: "example.com", allowSystemSubdomain: true,
+    id: 1, systemDomainSuffix: "llxqy.icu", allowSystemSubdomain: true,
     allowCustomDomains: true, allowExternalDomains: true, requireReview: true,
     maxDomainsPerTenant: 10, maxCustomDomainsPerTenant: 5, reservedWords: [],
     verificationTokenTtlHours: 72, sslExpiryWarningDays: 30,
@@ -118,9 +118,9 @@ function headers(token: string, slug?: string) {
 }
 
 describe("域名池纯逻辑", () => {
-  it("默认 example.com、去重排序、至多一个默认", () => {
+  it("默认 llxqy.icu、去重排序、至多一个默认", () => {
     expect(normalizeSuffixOptions([], null)).toEqual([
-      { suffix: "example.com", enabled: true, isDefault: true, sortOrder: 0 },
+      { suffix: "llxqy.icu", purpose: "BRANCH", enabled: true, isDefault: true, sortOrder: 0 },
     ]);
     const list = normalizeSuffixOptions([
       { suffix: "B.example.com", enabled: true, isDefault: true, sortOrder: 2 },
@@ -134,11 +134,11 @@ describe("域名池纯逻辑", () => {
 
   it("客户未选走默认，停用/伪造后缀提交拒绝", () => {
     const rows = [
-      { suffix: "example.com", enabled: true, isDefault: true, sortOrder: 0 },
+      { suffix: "llxqy.icu", enabled: true, isDefault: true, sortOrder: 0 },
       { suffix: "shops.example.com", enabled: true, isDefault: false, sortOrder: 1 },
       { suffix: "off.example.com", enabled: false, isDefault: false, sortOrder: 2 },
     ];
-    expect(selectSystemDomainSuffix(undefined, rows)).toBe("example.com");
+    expect(selectSystemDomainSuffix(undefined, rows)).toBe("llxqy.icu");
     expect(selectSystemDomainSuffix("SHOPS.example.com", rows)).toBe("shops.example.com");
     expect(() => selectSystemDomainSuffix("off.example.com", rows)).toThrow("不在可选列表");
     expect(() => selectSystemDomainSuffix("evil.example.com", rows)).toThrow("不在可选列表");
@@ -146,28 +146,28 @@ describe("域名池纯逻辑", () => {
   });
 
   it("至少保留一个启用后缀", () => {
-    const rows = [{ id: "1", suffix: "example.com", enabled: true, isDefault: true }];
+    const rows = [{ id: "1", suffix: "llxqy.icu", enabled: true, isDefault: true }];
     expect(() => assertSuffixChangeKeepsEnabled(rows, { deleteId: "1" })).toThrow("至少保留一个");
     expect(() => assertSuffixChangeKeepsEnabled(rows, { disableId: "1" })).toThrow("至少保留一个");
   });
 
   it("前缀+所选后缀自动生成配置，泛解析/证书明确 BLOCKED", () => {
     const generated = buildDomainPoolConfig({
-      prefix: "abc", suffix: "shops.example.com", cnameTarget: "ingress.example.com",
+      prefix: "abc", suffix: "shops.example.com", cnameTarget: "ingress.llxqy.me",
     });
     expect(generated.hostname).toBe("abc.shops.example.com");
     expect(generated.allocation).toBe("AFTER_PAYMENT_CONFIRMED");
-    expect(generated.records[0]).toMatchObject({ type: "CNAME", host: "*.shops.example.com", value: "ingress.example.com" });
+    expect(generated.records[0]).toMatchObject({ type: "CNAME", host: "*.shops.example.com", value: "ingress.llxqy.me" });
     expect(generated.reverseProxy).toContain("server_name abc.shops.example.com *.shops.example.com");
     expect(generated.blocked.join("\n")).toContain("BLOCKED");
-    const noTarget = buildDomainPoolConfig({ prefix: "abc", suffix: "example.com" });
+    const noTarget = buildDomainPoolConfig({ prefix: "abc", suffix: "llxqy.icu" });
     expect(noTarget.records[0].value).toBeNull();
     expect(noTarget.blocked[0]).toContain("DOMAIN_CNAME_TARGET");
   });
 
   it("泛解析检测判定：OK/不一致/未找到/未配置", () => {
-    const base = { probeHostname: "llx-probe-x.example.com", cnameTarget: "ingress.example.com" };
-    expect(evaluateWildcardDns({ ...base, cnameRecords: ["ingress.example.com."] }).status).toBe("OK");
+    const base = { probeHostname: "llx-probe-x.llxqy.icu", cnameTarget: "ingress.llxqy.me" };
+    expect(evaluateWildcardDns({ ...base, cnameRecords: ["ingress.llxqy.me."] }).status).toBe("OK");
     expect(evaluateWildcardDns({ ...base, cnameRecords: ["other.example.com"] }).status).toBe("MISMATCH");
     expect(evaluateWildcardDns({ ...base, cnameRecords: null, errorCode: "ENOTFOUND" }).status).toBe("NOT_FOUND");
     expect(evaluateWildcardDns({ probeHostname: base.probeHostname, cnameRecords: null }).status).toBe("NOT_CONFIGURED");
@@ -182,7 +182,7 @@ describe("域名池接口（假 Prisma）", () => {
     });
     expect(customerList.statusCode).toBe(200);
     expect(customerList.json().suffixes.map((item: { suffix: string }) => item.suffix))
-      .toEqual(["example.com", "shops.example.com"]);
+      .toEqual(["llxqy.icu", "shops.example.com"]);
     expect(customerList.json().allocationNote).toContain("先付款");
     expect(customerList.json().allocationNote).toContain("BLOCKED");
 
@@ -198,7 +198,9 @@ describe("域名池接口（假 Prisma）", () => {
     });
     expect(created.statusCode).toBe(201);
     expect(created.json().suffix).toMatchObject({ suffix: "new.example.com", enabled: true, isDefault: true });
-    expect(created.json().suffixes.filter((item: { isDefault: boolean }) => item.isDefault)).toHaveLength(1);
+    // 两池各一个默认（分站 new.example.com + 商家 llxqy.online）
+    expect(created.json().suffixes.filter((item: { isDefault: boolean }) => item.isDefault)).toHaveLength(2);
+    expect(created.json().suffixes.filter((item: { isDefault: boolean; purpose: string }) => item.isDefault && item.purpose === "BRANCH")).toHaveLength(1);
 
     const duplicate = await app.inject({
       method: "POST", url: "/v1/domain-center/system-suffixes",
@@ -214,7 +216,7 @@ describe("域名池接口（假 Prisma）", () => {
     expect(disabled.statusCode).toBe(200);
     // 停用默认后自动把排序最前的启用项设为默认。
     expect(disabled.json().suffixes.find((item: { isDefault: boolean }) => item.isDefault).suffix)
-      .toBe("example.com");
+      .toBe("llxqy.icu");
 
     const removed = await app.inject({
       method: "DELETE", url: `/v1/domain-center/system-suffixes/${createdId}`,
@@ -333,7 +335,8 @@ describe("前后台静态守卫", () => {
     expect(admin).not.toContain("Logo 链接");
     expect(admin).not.toContain("customBackgroundImageUrl");
     expect(admin).toContain("/v1/admin/brand/images/uploads");
-    expect(domainAdmin).toContain("申请分站可选域名后缀");
+    expect(domainAdmin).toContain("域名后缀池（分站 / 商家）");
+    expect(domainAdmin).toContain("llxqy.online");
     expect(domainAdmin).toContain("生成配置并检测解析");
   });
 
@@ -343,7 +346,7 @@ describe("前后台静态守卫", () => {
       "utf8",
     );
     expect(migration).toContain('"SystemDomainSuffix"');
-    expect(migration).toContain("example.com");
+    expect(migration).toContain("llxqy.icu");
     expect(migration).toContain('"domainSuffix"');
     expect(migration).toContain('"avatarAssetId"');
   });

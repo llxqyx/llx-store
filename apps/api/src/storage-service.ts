@@ -654,7 +654,9 @@ export async function createUploadUrl(
   asset: { id: string; objectKey: string; contentType: string; sizeBytes: number },
 ): Promise<string> {
   if (useLocalStorage(config)) {
-    return `${config.publicApiUrl}/v1/storage/mock-upload/${asset.id}?token=${encodeURIComponent(signMockUpload(config, asset.id))}`;
+    // 本地直传返回同源相对地址：浏览器始终 PUT 到当前站点域名，
+    // 不依赖 PUBLIC_API_URL 配置，避免跨源/混合内容导致 Failed to fetch。
+    return `/v1/storage/mock-upload/${asset.id}?token=${encodeURIComponent(signMockUpload(config, asset.id))}`;
   }
   const client = s3Client(config);
   return getSignedUrl(

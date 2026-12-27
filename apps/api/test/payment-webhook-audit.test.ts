@@ -44,7 +44,7 @@ const config: ApiConfig = {
   s3ForcePathStyle: false,
   localStorageDir: "./storage-test",
   publicApiUrl: "http://localhost:4000",
-  domainSystemSuffix: "example.com",
+  domainSystemSuffix: "llxqy.icu",
 };
 
 interface Harness {

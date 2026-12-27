@@ -130,7 +130,7 @@ async function makeApp(fake: FakePrisma, storageDir: string) {
     s3ForcePathStyle: false,
     localStorageDir: storageDir,
     publicApiUrl: "http://localhost:4000",
-    domainSystemSuffix: "example.com",
+    domainSystemSuffix: "llxqy.icu",
   };
   return buildApp({
     config,
@@ -349,7 +349,7 @@ async function main(): Promise<void> {
           userId: "buyer-1",
           storeName: "New Shop",
           prefix: "newshop",
-          hostname: "newshop.example.com",
+          hostname: "newshop.llxqy.icu",
           intro: null,
           avatarUrl: null,
           planCode: "basic",
@@ -1105,7 +1105,7 @@ async function main(): Promise<void> {
       const guardDump = path.join(guardDir, "llx-store-test.dump");
       await writeFile(guardDump, "not-a-real-dump");
       const prodRestore = run("db-restore.sh", [guardDump], {
-        DATABASE_URL: "postgresql://user:pass@example.com:5432/llx_store",
+        DATABASE_URL: "postgresql://user:pass@llxqy.me:5432/llx_store",
         CONFIRM_RESTORE: "yes",
       });
       check(
@@ -1116,7 +1116,7 @@ async function main(): Promise<void> {
       await rm(guardDir, { recursive: true, force: true });
 
       const prodBackup = run("db-backup.sh", [], {
-        DATABASE_URL: "postgresql://user:pass@shop.example.com:5432/llx_store",
+        DATABASE_URL: "postgresql://user:pass@xqw.llxqy.me:5432/llx_store",
       });
       check(
         "备份脚本拒绝生产主机",

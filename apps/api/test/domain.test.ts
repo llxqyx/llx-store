@@ -7,7 +7,9 @@ import {
   checkDomainQuota,
   checkDomainServable,
   effectivePolicy,
+  certificateCoversHostname,
   evaluateCname,
+  evaluateDnsRecords,
   evaluateSslCertificate,
   generateVerificationToken,
   hashVerificationToken,
@@ -96,8 +98,8 @@ describe("分店域名管理纯逻辑", () => {
       allocateSystemHostname({ label: "linxi", suffix: null, takenHostnames: [] }),
     ).toThrow(/未配置/);
     expect(isUnderSuffix("a.shops.example.com", "shops.example.com")).toBe(true);
-    // 默认后缀 example.com：用户填前缀 abc 分配 abc.example.com；env/策略可覆盖。
-    expect(effectivePolicy(null).systemDomainSuffix).toBe("example.com");
+    // 默认后缀 llxqy.icu：用户填前缀 abc 分配 abc.llxqy.icu；env/策略可覆盖。
+    expect(effectivePolicy(null).systemDomainSuffix).toBe("llxqy.icu");
     expect(effectivePolicy(null, "shops.example.com").systemDomainSuffix).toBe("shops.example.com");
     expect(
       effectivePolicy({ systemDomainSuffix: "store.example.com" }, "shops.example.com").systemDomainSuffix,
@@ -108,7 +110,7 @@ describe("分店域名管理纯逻辑", () => {
         suffix: effectivePolicy(null).systemDomainSuffix,
         takenHostnames: [],
       }).hostname,
-    ).toBe("abc.example.com");
+    ).toBe("abc.llxqy.icu");
     expect(isUnderSuffix("a.example.com", "shops.example.com")).toBe(false);
   });
 
@@ -258,6 +260,18 @@ describe("分店域名管理纯逻辑", () => {
     expect(evaluateCname([], "ingress.example.com").status).toBe("NOT_FOUND");
   });
 
+  it("12b. DNS 真实检测：未解析 NOT_FOUND；未配置接入目标时解析到任意地址也不算通过", () => {
+    expect(evaluateDnsRecords({ cnameRecords: [], aRecords: [], aaaaRecords: [] }).status).toBe("NOT_FOUND");
+    expect(evaluateDnsRecords({ cnameRecords: [], aRecords: [], aaaaRecords: [], expectedTarget: "ingress.example.com" }).status).toBe("NOT_FOUND");
+    expect(evaluateDnsRecords({ cnameRecords: [], aRecords: ["203.0.113.10"], aaaaRecords: [] }).status).toBe("NOT_CONFIGURED");
+    expect(evaluateDnsRecords({ cnameRecords: ["ingress.example.com."], aRecords: [], aaaaRecords: [], expectedTarget: "ingress.example.com" }).status).toBe("OK");
+    expect(evaluateDnsRecords({ cnameRecords: [], aRecords: ["203.0.113.10"], aaaaRecords: [], expectedTarget: "ingress.example.com" }).status).toBe("MISMATCH");
+    expect(certificateCoversHostname("DNS:shop.example.com, DNS:*.example.org", "shop.example.com")).toBe(true);
+    expect(certificateCoversHostname("DNS:*.example.org", "a.example.org")).toBe(true);
+    expect(certificateCoversHostname("DNS:other.example.com", "shop.example.com")).toBe(false);
+    expect(certificateCoversHostname(null, "shop.example.com")).toBe(false);
+  });
+
   it("13. SSL 判定：有效/临期/过期/证书链无效", () => {
     const base = { validFrom: new Date(now.getTime() - 86_400_000), authorized: true, now, warningDays: 30 };
     expect(evaluateSslCertificate({ ...base, validTo: new Date(now.getTime() + 90 * 86_400_000) }).status).toBe("VALID");
@@ -267,6 +281,9 @@ describe("分店域名管理纯逻辑", () => {
       evaluateSslCertificate({ ...base, authorized: false, authorizationError: "self signed", validTo: new Date(now.getTime() + 90 * 86_400_000) }).status,
     ).toBe("INVALID");
     expect(evaluateSslCertificate({ ...base, validTo: null }).status).toBe("INVALID");
+    // 证书不覆盖目标域名（SAN 不匹配）明确 INVALID，不得报有效。
+    expect(evaluateSslCertificate({ ...base, validTo: new Date(now.getTime() + 90 * 86_400_000), hostname: "shop.example.com", subjectAltName: "DNS:other.example.com" }).status).toBe("INVALID");
+    expect(evaluateSslCertificate({ ...base, validTo: new Date(now.getTime() + 90 * 86_400_000), hostname: "shop.example.com", subjectAltName: "DNS:shop.example.com" }).status).toBe("VALID");
   });
 
   it("14. 策略配额与转移守卫：开关、上限、系统域名不可转移", () => {

@@ -48,7 +48,7 @@ llx_host_matches() { # host pattern（pattern 可为 *.example.com）
 # no-override 时一律拒绝（恢复）。
 llx_guard_production_host() {
   local host="$1" action="$2" mode="$3" pattern
-  local -a deny=(example.com '*.example.com' '*.example.com' llx-server)
+  local -a deny=(llxqy.me '*.llxqy.me' '*.llxqy.icu' llx-server)
   if [[ -n "${BACKUP_DENY_HOSTS:-}" ]]; then
     local -a extra_deny=()
     IFS=',' read -r -a extra_deny <<< "$BACKUP_DENY_HOSTS"

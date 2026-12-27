@@ -15,7 +15,7 @@ describe("SMTP 配置校验", () => {
         secure: true,
         user: "sender@qq.com",
         password: "auth-code",
-        from: "示例商城 <sender@qq.com>",
+        from: "林惜集团 <sender@qq.com>",
         production: true,
       }).ok,
     ).toBe(true);
@@ -95,7 +95,7 @@ describe("SMTP 本地模拟发送", () => {
       smtpSecure: false,
       smtpUser: USER,
       smtpPassword: PASSWORD,
-      emailFrom: "示例商城 <no-reply@llx-store.local>",
+      emailFrom: "林惜集团 <no-reply@llx-store.local>",
       ...overrides,
     } as ApiConfig;
   }
@@ -103,9 +103,9 @@ describe("SMTP 本地模拟发送", () => {
   it("经 AUTH 发送订单通知并被模拟服务器捕获", async () => {
     const result = await sendEmail(config(), {
       to: "customer@llx-store.local",
-      subject: "【示例商城】订单支付成功：LLX-TEST-001",
+      subject: "【林惜集团】订单支付成功：LLX-TEST-001",
       text: "订单号：LLX-TEST-001",
-      fromName: "示例商城",
+      fromName: "林惜集团",
     });
     expect(result.messageId).toBeTruthy();
     expect(mock.messages).toHaveLength(1);

@@ -41,7 +41,7 @@ const baseConfig: ApiConfig = {
   s3ForcePathStyle: false,
   localStorageDir: "./storage-test",
   publicApiUrl: "http://localhost:4000",
-  domainSystemSuffix: "example.com",
+  domainSystemSuffix: "llxqy.icu",
 };
 
 const openApps: Array<Awaited<ReturnType<typeof buildApp>>> = [];
@@ -155,7 +155,7 @@ describe("商家中心", () => {
     expect(() => calculateCommission(-1, 1000)).toThrow();
   });
 
-  it("审核通过建商家并配置佣金率，不产生分站实体；重复审核幂等，已建商家不可拒绝", async () => {
+  it("审核通过建商家并配置佣金率与独立后台，不产生分站套餐；重复审核幂等，已建商家不可拒绝", async () => {
     const { app, fake } = await harness();
     const { application, merchant } = await approveMerchant(app, TOKENS.merchantA, "甲商家", 1500);
     expect(application.status).toBe("APPROVED");
@@ -164,8 +164,10 @@ describe("商家中心", () => {
       commissionRateBps: 1500, scope: "MERCHANT_IN_PLATFORM",
     });
     expect(fake.tables.merchant).toHaveLength(1);
-    expect(fake.tables.tenant).toHaveLength(2);
-    expect(fake.tables.tenantDomain ?? []).toHaveLength(0);
+    // 商家独立后台子租户 + .llxqy.online 域名
+    expect(fake.tables.tenant).toHaveLength(3);
+    expect(fake.tables.tenantDomain ?? []).toHaveLength(1);
+    expect(fake.tables.tenantDomain[0].hostname).toMatch(/\.llxqy\.online$/);
     expect(fake.tables.storeSubscription ?? []).toHaveLength(0);
     expect(fake.tables.storeApplication ?? []).toHaveLength(0);
 
@@ -450,6 +452,185 @@ describe("商家中心", () => {
       method: "POST", url: `/v1/merchant/products/${product.id}/publish`, headers: headers(TOKENS.merchantA),
     });
     expect(republished.json().status).toBe("ACTIVE");
+  });
+
+
+  it("商品图片只走商家直传：声明-直传-完成-挂图，链接字段与他人资产被拒绝", async () => {
+    const { app, fake } = await harness();
+    await approveMerchant(app, TOKENS.merchantA, "甲商家");
+    await approveMerchant(app, TOKENS.merchantB, "乙商家");
+    const png = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII=",
+      "base64",
+    );
+    async function uploadImage(token: string) {
+      const created = await app.inject({
+        method: "POST", url: "/v1/merchant/uploads", headers: headers(token),
+        payload: { filename: "goods.png", contentType: "image/png", sizeBytes: png.length },
+      });
+      expect(created.statusCode, created.body).toBe(201);
+      const { asset, uploadUrl } = created.json();
+      const parsedUpload = new URL(uploadUrl, "http://localhost:4000");
+      const uploadPath = parsedUpload.pathname + parsedUpload.search;
+      const put = await app.inject({
+        method: "PUT", url: uploadPath,
+        headers: { "content-type": "image/png", "content-length": String(png.length) },
+        payload: png,
+      });
+      expect(put.statusCode, put.body).toBe(200);
+      const completed = await app.inject({
+        method: "POST", url: `/v1/merchant/uploads/${asset.id}/complete`,
+        headers: headers(token), payload: {},
+      });
+      expect(completed.statusCode, completed.body).toBe(200);
+      expect(completed.json().asset.publicUrl).toContain("/v1/storage/public/");
+      return completed.json().asset as { id: string; publicUrl: string };
+    }
+
+    // 非商家不能声明上传；SVG 声明被拒。
+    const customerUpload = await app.inject({
+      method: "POST", url: "/v1/merchant/uploads", headers: headers(TOKENS.customer),
+      payload: { filename: "x.png", contentType: "image/png", sizeBytes: png.length },
+    });
+    expect(customerUpload.statusCode).toBe(404);
+    const svg = await app.inject({
+      method: "POST", url: "/v1/merchant/uploads", headers: headers(TOKENS.merchantA),
+      payload: { filename: "x.svg", contentType: "image/svg+xml", sizeBytes: 100 },
+    });
+    expect(svg.statusCode).toBe(400);
+
+    const image = await uploadImage(TOKENS.merchantA);
+    // 他人商家不能完成/挪用该资产。
+    const otherComplete = await app.inject({
+      method: "POST", url: `/v1/merchant/uploads/${image.id}/complete`,
+      headers: headers(TOKENS.merchantB), payload: {},
+    });
+    expect(otherComplete.statusCode).toBe(404);
+    const steal = await app.inject({
+      method: "POST", url: "/v1/merchant/products", headers: headers(TOKENS.merchantB),
+      payload: { name: "挪图商品", priceMinor: 100, imageAssetIds: [image.id] },
+    });
+    expect(steal.statusCode).toBe(400);
+
+    // 图片链接字段不再接受。
+    const linkField = await app.inject({
+      method: "POST", url: "/v1/merchant/products", headers: headers(TOKENS.merchantA),
+      payload: { name: "链接图商品", priceMinor: 100, imageUrl: "https://example.com/x.png" },
+    });
+    expect(linkField.statusCode).toBe(400);
+
+    const product = await createProduct(app, TOKENS.merchantA, {
+      name: "直传图商品", priceMinor: 10000, stock: 3, status: "ACTIVE",
+      imageAssetIds: [image.id],
+    });
+    expect(product.images).toHaveLength(1);
+    expect(product.images[0]).toMatchObject({ url: image.publicUrl, isPrimary: true });
+    expect(fake.tables.productImage).toHaveLength(1);
+
+    const list = await app.inject({
+      method: "GET", url: "/v1/merchant/products", headers: headers(TOKENS.merchantA),
+    });
+    expect(list.json().items[0].images[0].url).toBe(image.publicUrl);
+
+    // 编辑时传空数组清除全部图片。
+    const cleared = await app.inject({
+      method: "PATCH", url: `/v1/merchant/products/${product.id}`,
+      headers: headers(TOKENS.merchantA), payload: { imageAssetIds: [] },
+    });
+    expect(cleared.statusCode).toBe(200);
+    expect(fake.tables.productImage).toHaveLength(0);
+  });
+
+  it("商家设置自维护：资料/公告/默认承运商/默认收款，提现可复用且密文不外发", async () => {
+    const { app, fake } = await harness();
+    const { merchant } = await approveMerchant(app, TOKENS.merchantA, "甲商家", 1000);
+    const product = await createProduct(app, TOKENS.merchantA, {
+      name: "甲商品", priceMinor: 10000, stock: 2, status: "ACTIVE",
+    });
+    seedPaidOrder(fake, [
+      { productId: product.id, merchantId: merchant.id, quantity: 1, unitPriceMinor: 10000, lineTotalMinor: 10000 },
+    ]);
+
+    // 概览富化：7 日趋势、热销、低库存、订单状态分布。
+    const overview = await app.inject({
+      method: "GET", url: "/v1/merchant/overview", headers: headers(TOKENS.merchantA),
+    });
+    expect(overview.json().trend).toHaveLength(7);
+    expect(overview.json().trend[6]).toMatchObject({ orders: 1, salesMinor: 10000 });
+    expect(overview.json().topProducts[0]).toMatchObject({ name: "商品1", quantity: 1, salesMinor: 10000 });
+    expect(overview.json().lowStockProducts).toEqual([
+      { id: product.id, name: "甲商品", stock: 2 },
+    ]);
+    expect(overview.json().orderStatusCounts).toMatchObject({ PAID: 1 });
+
+    const saved = await app.inject({
+      method: "PATCH", url: "/v1/merchant/settings", headers: headers(TOKENS.merchantA),
+      payload: {
+        name: "甲商家新名", contactPhone: "13800000000",
+        announcement: "本店满百包邮", defaultCarrier: "顺丰速运",
+        payout: { method: "BANK", accountName: "张三", account: "6222000011112222" },
+      },
+    });
+    expect(saved.statusCode, saved.body).toBe(200);
+    expect(saved.json()).toMatchObject({
+      name: "甲商家新名", announcement: "本店满百包邮", defaultCarrier: "顺丰速运",
+      payoutMethod: "BANK", payoutAccountMasked: "****2222",
+    });
+    expect(saved.json().encryptedPayoutAccount).toBeUndefined();
+    expect(JSON.stringify(saved.json())).not.toContain("6222000011112222");
+    expect(fake.tables.merchant[0].encryptedPayoutAccount).not.toContain("6222000011112222");
+
+    // 佣金率/店标链接字段不可经设置接口改动。
+    for (const payload of [{ commissionRateBps: 0 }, { logoUrl: "https://example.com/l.png" }]) {
+      const forbidden = await app.inject({
+        method: "PATCH", url: "/v1/merchant/settings",
+        headers: headers(TOKENS.merchantA), payload,
+      });
+      expect(forbidden.statusCode).toBe(400);
+    }
+
+    // 发货未填承运商时落默认承运商。
+    const shipped = await app.inject({
+      method: "POST", url: "/v1/merchant/orders/order-1/ship",
+      headers: headers(TOKENS.merchantA), payload: { trackingNo: "SF999" },
+    });
+    expect(shipped.json()).toMatchObject({ carrier: "顺丰速运", trackingNo: "SF999" });
+
+    // 结算审核后，提现只填金额即复用默认收款账号。
+    const generated = await app.inject({
+      method: "POST", url: `/v1/admin/merchants/${merchant.id}/settlements/generate`,
+      headers: headers(TOKENS.owner), payload: {},
+    });
+    await app.inject({
+      method: "PATCH", url: `/v1/admin/merchant-settlements/${generated.json().created[0].id}`,
+      headers: headers(TOKENS.owner), payload: { status: "APPROVED" },
+    });
+    const partial = await app.inject({
+      method: "POST", url: "/v1/merchant/withdrawals", headers: headers(TOKENS.merchantA),
+      payload: { amountMinor: 100, payoutMethod: "ALIPAY" },
+    });
+    expect(partial.statusCode).toBe(400);
+    const withdrawal = await app.inject({
+      method: "POST", url: "/v1/merchant/withdrawals", headers: headers(TOKENS.merchantA),
+      payload: { amountMinor: 5000 },
+    });
+    expect(withdrawal.statusCode, withdrawal.body).toBe(201);
+    expect(withdrawal.json()).toMatchObject({
+      payoutMethod: "BANK", payoutAccountName: "张三", payoutAccountMasked: "****2222",
+    });
+    expect(JSON.stringify(withdrawal.json())).not.toContain("6222000011112222");
+
+    // 清除默认收款后，只填金额提现被明确拒绝。
+    const clearedPayout = await app.inject({
+      method: "PATCH", url: "/v1/merchant/settings", headers: headers(TOKENS.merchantA),
+      payload: { payout: null },
+    });
+    expect(clearedPayout.json().payoutAccountMasked).toBeNull();
+    const noDefault = await app.inject({
+      method: "POST", url: "/v1/merchant/withdrawals", headers: headers(TOKENS.merchantA),
+      payload: { amountMinor: 100 },
+    });
+    expect(noDefault.statusCode).toBe(400);
   });
 
   it("迁移 52 与 RLS 授权清单登记四张商家表及归属列", () => {

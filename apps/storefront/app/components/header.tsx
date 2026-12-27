@@ -7,7 +7,7 @@ import { api, type Cart } from "../lib/api";
 export function Header() {
   const [cartCount, setCartCount] = useState(0);
   const [userEmail, setUserEmail] = useState<string | null>(null);
-  const [brandName, setBrandName] = useState("示例商城");
+  const [brandName, setBrandName] = useState("林惜集团");
   const [logoUrl, setLogoUrl] = useState<string | null>(null);
   const [locale, setLocale] = useState("zh-CN");
   const [currency, setCurrency] = useState("CNY");
@@ -73,7 +73,7 @@ export function Header() {
         <Link href="/">{locale === "en-US" ? "Products" : locale === "ja-JP" ? "商品" : locale === "ko-KR" ? "상품" : "全部商品"}</Link>
         <Link href="/cart">{locale === "en-US" ? "Cart" : locale === "ja-JP" ? "カート" : locale === "ko-KR" ? "장바구니" : "购物车"}{cartCount ? `（${cartCount}）` : ""}</Link>
         {userEmail ? (
-          <Link className="account-link" href="/account" title={userEmail}>客户中心</Link>
+          <><Link href="/merchant-admin">商家后台</Link><Link className="account-link" href="/account" title={userEmail}>客户中心</Link></>
         ) : (
           <>
             <Link href="/login">登录</Link>

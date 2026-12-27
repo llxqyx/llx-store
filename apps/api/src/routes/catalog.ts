@@ -7,9 +7,19 @@ import { notFound } from "../errors.js";
 import { resolveTenant } from "../tenant.js";
 import { convertMinor } from "../currency-service.js";
 
+/**
+ * 商品展示隔离：店铺前台（主站/分站首页、搜索、分类）只展示店铺自营商品
+ * （Product.merchantId 为 NULL）；入驻商家商品只在该商家的店铺页展示，
+ * 即请求显式带 merchantId 时才返回，且商家须为本店 ACTIVE 商家。
+ * 商家商品详情同样必须带对应 merchantId，无商家上下文一律 404，
+ * 避免商家商品混入主站前台或被主站链接直接打开。
+ */
+const merchantIdSchema = z.string().trim().min(1).max(128);
+
 const productQuerySchema = z.object({
   q: z.string().trim().max(100).optional(),
   category: z.string().trim().max(80).optional(),
+  merchantId: merchantIdSchema.optional(),
   kind: z.enum(["PHYSICAL", "CARD_KEY", "DIGITAL_FILE", "MEMBERSHIP", "SERVICE"]).optional(),
   sort: z.enum(["newest", "price_asc", "price_desc", "name_asc"]).default("newest"),
   page: z.coerce.number().int().min(1).max(1000).default(1),
@@ -20,6 +30,7 @@ const productQuerySchema = z.object({
 
 const productInclude = {
   category: { select: { id: true, slug: true, name: true } },
+  merchant: { select: { id: true, name: true } },
   images: {
     orderBy: [{ isPrimary: "desc" as const }, { sortOrder: "asc" as const }],
     select: { id: true, url: true, altText: true, sortOrder: true, isPrimary: true },
@@ -74,15 +85,51 @@ export function serializeProduct(
   };
 }
 
+/** 商家上下文校验：必须是当前店铺内 ACTIVE 商家，否则按不存在处理。 */
+async function requireActiveMerchant(
+  tx: Prisma.TransactionClient,
+  tenantId: string,
+  merchantId: string,
+): Promise<void> {
+  const merchant = await tx.merchant.findFirst({
+    where: { id: merchantId, tenantId, status: "ACTIVE" },
+    select: { id: true },
+  });
+  if (!merchant) throw notFound("商家店铺不存在或已停用");
+}
+
 export function registerCatalogRoutes(
   app: FastifyInstance,
   prisma: PrismaClient,
   config: ApiConfig,
 ): void {
+  // 商家店铺页公开信息：只给展示字段，不暴露联系人邮箱/电话等入驻资料。
+  // 商家不存在、已冻结或不属于当前店铺域名时一律 404。
+  app.get("/v1/merchants/:merchantId", async (req) => {
+    const tenant = await resolveTenant(req, prisma, config);
+    const params = z.object({ merchantId: merchantIdSchema }).parse(req.params);
+    const merchant = await withTenantTransaction(prisma, tenant.id, async (tx) => {
+      const row = await tx.merchant.findFirst({
+        where: { id: params.merchantId, tenantId: tenant.id, status: "ACTIVE" },
+        select: { id: true, name: true, businessScope: true, createdAt: true },
+      });
+      if (!row) return null;
+      const productCount = await tx.product.count({
+        where: { tenantId: tenant.id, merchantId: row.id, status: "ACTIVE" },
+      });
+      return { ...row, productCount };
+    });
+    if (!merchant) throw notFound("商家店铺不存在或已停用");
+    return merchant;
+  });
+
   app.get("/v1/categories", async (req) => {
     const tenant = await resolveTenant(req, prisma, config);
-    const categories = await withTenantTransaction(prisma, tenant.id, (tx) =>
-      tx.category.findMany({
+    const query = z.object({ merchantId: merchantIdSchema.optional() }).parse(req.query);
+    const categories = await withTenantTransaction(prisma, tenant.id, async (tx) => {
+      // 商家店铺页分类计数只算该商家商品；主站只算自营商品。
+      if (query.merchantId) await requireActiveMerchant(tx, tenant.id, query.merchantId);
+      return tx.category.findMany({
         where: { tenantId: tenant.id, active: true },
         orderBy: [{ sortOrder: "asc" }, { name: "asc" }],
         select: {
@@ -93,10 +140,16 @@ export function registerCatalogRoutes(
           description: true,
           imageUrl: true,
           sortOrder: true,
-          _count: { select: { products: { where: { status: "ACTIVE" } } } },
+          _count: {
+            select: {
+              products: {
+                where: { status: "ACTIVE", merchantId: query.merchantId ?? null },
+              },
+            },
+          },
         },
-      }),
-    );
+      });
+    });
     return {
       items: categories.map(({ _count, ...category }) => ({
         ...category,
@@ -112,6 +165,8 @@ export function registerCatalogRoutes(
     const where: Prisma.ProductWhereInput = {
       tenantId: tenant.id,
       status: "ACTIVE",
+      // 无商家上下文 = 店铺前台，只展示自营商品；有 merchantId = 商家店铺页。
+      merchantId: query.merchantId ?? null,
       ...(query.kind ? { kind: query.kind } : {}),
       ...(query.category ? { category: { slug: query.category, active: true } } : {}),
       ...(query.q
@@ -136,6 +191,7 @@ export function registerCatalogRoutes(
             : [{ sortOrder: "asc" }, { createdAt: "asc" }];
 
     const result = await withTenantTransaction(prisma, tenant.id, async (tx) => {
+      if (query.merchantId) await requireActiveMerchant(tx, tenant.id, query.merchantId);
       const [total, products, rate] = await Promise.all([
         tx.product.count({ where }),
         tx.product.findMany({
@@ -186,12 +242,20 @@ export function registerCatalogRoutes(
       .object({
         locale: z.string().trim().max(20).optional(),
         currency: z.string().trim().length(3).optional(),
+        merchantId: merchantIdSchema.optional(),
       })
       .parse(req.query);
     const result = await withTenantTransaction(prisma, tenant.id, async (tx) => {
+      if (query.merchantId) await requireActiveMerchant(tx, tenant.id, query.merchantId);
       const [product, rate] = await Promise.all([
         tx.product.findFirst({
-          where: { tenantId: tenant.id, slug: params.slug, status: "ACTIVE" },
+          // 商家商品必须带对应 merchantId 才能打开；主站上下文只打开自营商品。
+          where: {
+            tenantId: tenant.id,
+            slug: params.slug,
+            status: "ACTIVE",
+            merchantId: query.merchantId ?? null,
+          },
           include: {
             ...productInclude,
             translations: query.locale ? { where: { locale: query.locale } } : false,

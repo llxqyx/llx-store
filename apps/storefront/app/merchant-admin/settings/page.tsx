@@ -1,0 +1,191 @@
+"use client";
+
+import { FormEvent, useState } from "react";
+import { api } from "../../lib/api";
+import { formatDateTime } from "../../lib/format";
+import { ImageUploader, imageAssetIdFromUrl, type UploadedImage } from "../image-uploader";
+import { useMerchant } from "../merchant-shell";
+import {
+  commissionText, errorText, label, merchantStatusLabel,
+  Notice, payoutMethodLabel,
+} from "../ui";
+
+export default function MerchantSettingsPage() {
+  const { merchant, frozen, refresh } = useMerchant();
+  const [logo, setLogo] = useState<UploadedImage[]>(
+    merchant.logoUrl
+      ? [{ assetId: imageAssetIdFromUrl(merchant.logoUrl), url: merchant.logoUrl }]
+      : [],
+  );
+  const [method, setMethod] = useState(merchant.payoutMethod ?? "BANK");
+  const [saving, setSaving] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+
+  async function save(section: string, body: Record<string, unknown>, doneText: string) {
+    setSaving(section);
+    setError(null);
+    setMessage(null);
+    try {
+      await api("/v1/merchant/settings", { method: "PATCH", body: JSON.stringify(body) });
+      await refresh();
+      setMessage(doneText);
+    } catch (saveError) {
+      setError(errorText(saveError, "设置保存失败"));
+    } finally {
+      setSaving(null);
+    }
+  }
+
+  async function saveProfile(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const logoChanged =
+      (logo[0]?.url ?? null) !== (merchant.logoUrl ?? null);
+    if (logoChanged && logo[0] && !logo[0].assetId) {
+      setError("店标不是直传图片，请移除后重新上传再保存。");
+      return;
+    }
+    await save("profile", {
+      name: String(form.get("name") ?? "").trim(),
+      contactName: String(form.get("contactName") ?? "").trim(),
+      contactPhone: String(form.get("contactPhone") ?? "").trim() || null,
+      businessScope: String(form.get("businessScope") ?? "").trim() || null,
+      announcement: String(form.get("announcement") ?? "").trim() || null,
+      defaultCarrier: String(form.get("defaultCarrier") ?? "").trim() || null,
+      ...(logoChanged ? { logoAssetId: logo[0]?.assetId ?? null } : {}),
+    }, "商家资料已保存。");
+  }
+
+  async function savePayout(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    await save("payout", {
+      payout: {
+        method,
+        accountName: String(form.get("accountName") ?? "").trim(),
+        account: String(form.get("account") ?? "").trim(),
+      },
+    }, "默认收款账号已保存，提现时可直接使用。");
+    event.currentTarget.reset();
+  }
+
+  return (
+    <div className="mc-page">
+      <Notice error={error} message={message} />
+
+      <section className="mc-card">
+        <div className="mc-card-head"><h2>商家资料</h2><small>店标直接上传，不填图片链接</small></div>
+        <form className="mc-form" onSubmit={saveProfile}>
+          <div className="mc-form-grid">
+            <div className="mc-field">
+              <span>商家店标</span>
+              <ImageUploader images={logo} onChange={setLogo} max={1} disabled={frozen}
+                hint="建议正方形图片，显示在商家后台与店铺页。" />
+            </div>
+            <label>
+              商家名称
+              <input name="name" required maxLength={120} defaultValue={merchant.name} disabled={frozen} />
+            </label>
+            <label>
+              联系人
+              <input name="contactName" required maxLength={80} defaultValue={merchant.contactName} disabled={frozen} />
+            </label>
+            <label>
+              联系电话（可选）
+              <input name="contactPhone" maxLength={40} autoComplete="tel"
+                defaultValue={merchant.contactPhone ?? ""} disabled={frozen} />
+            </label>
+            <label>
+              默认物流公司（可选）
+              <input name="defaultCarrier" maxLength={80} placeholder="发货时自动带出"
+                defaultValue={merchant.defaultCarrier ?? ""} disabled={frozen} />
+            </label>
+            <label className="mc-wide">
+              店铺公告（可选）
+              <input name="announcement" maxLength={500} placeholder="例如：满 100 元包邮，下单后 48 小时内发货"
+                defaultValue={merchant.announcement ?? ""} disabled={frozen} />
+            </label>
+            <label className="mc-wide">
+              经营范围（可选）
+              <textarea name="businessScope" maxLength={500} rows={3}
+                defaultValue={merchant.businessScope ?? ""} disabled={frozen} />
+            </label>
+          </div>
+          <div className="mc-actions">
+            <button type="submit" className="mc-btn mc-btn-primary" disabled={frozen || saving === "profile"}>
+              {saving === "profile" ? "正在保存…" : "保存商家资料"}
+            </button>
+          </div>
+        </form>
+      </section>
+
+      <section className="mc-card">
+        <div className="mc-card-head">
+          <h2>默认收款账号</h2>
+          <small>
+            {merchant.payoutAccountMasked
+              ? `当前：${label(payoutMethodLabel, merchant.payoutMethod)} · ${merchant.payoutAccountName} · ${merchant.payoutAccountMasked}`
+              : "尚未设置"}
+          </small>
+        </div>
+        <p className="mc-muted">
+          保存后申请提现只需填写金额。账号加密存储，页面只显示末四位；重新填写即更换默认账号。
+        </p>
+        <form className="mc-form" onSubmit={savePayout}>
+          <div className="mc-form-grid">
+            <label>
+              收款方式
+              <select value={method} onChange={(event) => setMethod(event.target.value)} disabled={frozen}>
+                <option value="BANK">银行卡</option>
+                <option value="ALIPAY">支付宝</option>
+                <option value="WECHAT">微信</option>
+              </select>
+            </label>
+            <label>
+              收款人姓名
+              <input name="accountName" required maxLength={80} autoComplete="name" disabled={frozen} />
+            </label>
+            <label className="mc-wide">
+              收款账号
+              <input name="account" required minLength={4} maxLength={64} disabled={frozen}
+                placeholder={method === "BANK" ? "银行卡号" : method === "ALIPAY" ? "支付宝账号" : "微信号"} />
+            </label>
+          </div>
+          <div className="mc-actions">
+            <button type="submit" className="mc-btn mc-btn-primary" disabled={frozen || saving === "payout"}>
+              {saving === "payout" ? "正在保存…" : "保存默认收款账号"}
+            </button>
+            {merchant.payoutAccountMasked ? (
+              <button type="button" className="mc-btn mc-btn-danger" disabled={frozen || saving === "payout-clear"}
+                onClick={() => {
+                  if (window.confirm("确认清除默认收款账号吗？之后提现需每次填写收款信息。")) {
+                    void save("payout-clear", { payout: null }, "默认收款账号已清除。");
+                  }
+                }}>
+                清除默认账号
+              </button>
+            ) : null}
+          </div>
+        </form>
+      </section>
+
+      <section className="mc-card">
+        <div className="mc-card-head"><h2>入驻信息</h2><small>由店铺管理员维护，不可自行修改</small></div>
+        <dl className="mc-detail-grid">
+          <div><dt>经营状态</dt><dd>{label(merchantStatusLabel, merchant.status)}</dd></div>
+          <div><dt>平台佣金率</dt><dd>{commissionText(merchant.commissionRateBps)}</dd></div>
+          <div><dt>联系邮箱</dt><dd>{merchant.contactEmail}</dd></div>
+          <div><dt>入驻时间</dt><dd>{formatDateTime(merchant.approvedAt ?? merchant.createdAt)}</dd></div>
+          {merchant.frozenReason ? (
+            <div className="mc-wide"><dt>冻结说明</dt><dd>{merchant.frozenReason}</dd></div>
+          ) : null}
+        </dl>
+        <p className="mc-muted">
+          商家隶属平台店铺经营，域名为商家后缀（默认 .llxqy.online）并有独立后台，无套餐订阅；
+          需要分站（.llxqy.icu + 套餐）时请到客户中心「我的分站」申请。
+        </p>
+      </section>
+    </div>
+  );
+}

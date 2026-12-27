@@ -299,10 +299,14 @@ describe("域名监控接入与权限（静态守卫）", () => {
     expect(migration).toContain("FORCE ROW LEVEL SECURITY");
   });
 
-  it("13. 旧 SSL 检测改走钉 IP 探测，check 接口带 ok 真实结果", () => {
-    expect(domainCenter).toContain("probeTlsPinned");
+  it("13. SSL 检测走实际状态服务（钉 IP TLS 实测/证书文件实测），结果带 ok 真实结论", () => {
+    const sslService = readFileSync(new URL("../src/domain-ssl-service.ts", import.meta.url), "utf8");
+    expect(domainCenter).toContain("checkDomainSslActual");
     expect(domainCenter).not.toContain("tlsConnect");
+    expect(sslService).toContain("probeTlsPinned");
+    expect(sslService).not.toContain("tlsConnect");
     expect(domainCenter).toContain('ok: evaluated.status === "OK"');
-    expect(domainCenter).toContain('ok: evaluated.status === "VALID"');
+    expect(domainCenter).not.toContain('wildcardSslReady ? "VALID"');
+    expect(sslService).toContain("实测未通过");
   });
 });

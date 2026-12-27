@@ -252,16 +252,16 @@ export async function provisionMerchantShop(
       activatedAt: now,
       seoTitle: application.name,
       seoDescription: application.businessScope ?? null,
-      sslStatus: input.wildcardSslReady ? "VALID" : "PENDING",
-      sslIssuer: input.wildcardSslReady ? "Let's Encrypt（通配符）" : null,
-      sslLastCheckedAt: now,
+      // 开通时先记待配置，事务提交后由自动 SSL 实测回写真实状态：
+      // 泛证书真实覆盖才 VALID，声明开关不作数，不虚报已生效。
+      sslStatus: "PENDING",
+      sslIssuer: null,
+      sslLastCheckedAt: null,
       lastSslDetail: {
         mode: "wildcard",
         hostname,
         purpose: "MERCHANT",
-        note: input.wildcardSslReady
-          ? "通配符证书已配置，商家域名自动启用 HTTPS"
-          : `等待 *.${suffix} 泛解析与通配符证书配置，见 docs/泛域名与自动SSL教程.md`,
+        note: `等待自动 SSL 实测：*.${suffix} 泛解析与通配符证书实际生效后记为 VALID，见 docs/泛域名与自动SSL教程.md`,
       },
     },
   });

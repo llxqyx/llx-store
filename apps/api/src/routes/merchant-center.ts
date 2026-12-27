@@ -36,6 +36,7 @@ import {
 } from "../storage-service.js";
 import { finalizeStorageAsset } from "../storage-finalize.js";
 import { resolveTenant } from "../tenant.js";
+import { applyAutoDomainSslForShop } from "../domain-ssl-service.js";
 
 /**
  * 商家中心：平台内入驻商家工作台 + 店铺管理员商家管理。
@@ -1382,11 +1383,18 @@ export function registerMerchantCenterRoutes(
       status: application.status,
       merchantId: merchant?.id ?? null,
     });
+    const sslCheck = await applyAutoDomainSslForShop(prisma, shop, {
+      certPath: config.wildcardSslCertPath ?? null,
+      declaredReady: config.wildcardSslReady,
+      actorId: auth.user.id,
+    });
     return {
       ...application,
       scope: MERCHANT_SCOPE,
       merchant: merchant ? serializeMerchant(merchant) : null,
-      shop,
+      shop: shop
+        ? { ...shop, sslStatus: sslCheck?.status ?? "PENDING", sslDetail: sslCheck?.detail ?? null }
+        : shop,
     };
   });
 
@@ -1818,9 +1826,18 @@ export function registerMerchantCenterRoutes(
       hostname: result.merchant.hostname ?? null,
       alreadyProvisioned: result.alreadyProvisioned,
     });
+    const sslCheck = result.alreadyProvisioned
+      ? null
+      : await applyAutoDomainSslForShop(prisma, result.shop, {
+          certPath: config.wildcardSslCertPath ?? null,
+          declaredReady: config.wildcardSslReady,
+          actorId: auth.user.id,
+        });
     return {
       merchant: serializeMerchant(result.merchant),
-      shop: result.shop,
+      shop: result.shop
+        ? { ...result.shop, sslStatus: sslCheck?.status ?? "PENDING", sslDetail: sslCheck?.detail ?? null }
+        : result.shop,
       alreadyProvisioned: result.alreadyProvisioned,
       backendUrl: result.merchant.hostname ? `https://${result.merchant.hostname}/admin` : null,
     };

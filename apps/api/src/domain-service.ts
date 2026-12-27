@@ -1118,3 +1118,115 @@ export async function withDnsTimeout<T>(promise: Promise<T>, timeoutMs = 4000): 
     if (timer) clearTimeout(timer);
   }
 }
+
+/* ------------------------------------------------------------------ */
+/* 删除计划 / 下级开通到期状态                                          */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 删除域名计划（硬删除，区别于解绑保留记录）：
+ * - 转移待审核的域名不能删，先取消/审核转移；
+ * - 主域名删除时自动提升最早激活的其他可用域名；
+ * - 店铺最后一个可用主域名且无可提升候选时，普通删除被拒绝，
+ *   总部 force 可删（删后店铺无域名入口，须明确确认）。
+ */
+export function planDomainDelete(
+  domains: DomainLike[],
+  targetId: string,
+  options: { force?: boolean; now?: Date } = {},
+): { promoteDomainId: string | null; wasPrimary: boolean; remainingCount: number } {
+  const now = options.now ?? new Date();
+  const target = domains.find((d) => d.id === targetId);
+  if (!target) throw badRequest("目标域名不存在");
+  if (target.transferStatus === "PENDING") {
+    throw badRequest("该域名有待审核的转移申请，请先取消或审核转移后再删除");
+  }
+  const siblings = domains.filter((d) => d.tenantId === target.tenantId && d.id !== targetId);
+  if (!target.isPrimary) {
+    return { promoteDomainId: null, wasPrimary: false, remainingCount: siblings.length };
+  }
+  const candidates = siblings
+    .filter((d) => canBePrimary(d, now).ok)
+    .sort((a, b) => (a.activatedAt?.getTime() ?? a.createdAt?.getTime() ?? 0) - (b.activatedAt?.getTime() ?? b.createdAt?.getTime() ?? 0));
+  if (candidates.length === 0 && !options.force) {
+    throw badRequest("这是店铺唯一可用的主域名，删除后店铺将无法通过域名访问；请先绑定并激活其他域名设为主域名，或由总部强制删除");
+  }
+  return { promoteDomainId: candidates[0]?.id ?? null, wasPrimary: true, remainingCount: siblings.length };
+}
+
+export interface StoreSubscriptionLike {
+  planCode: string;
+  cycle: string;
+  status: string;
+  currentPeriodStart: Date;
+  currentPeriodEnd: Date;
+  graceEndsAt?: Date | null;
+  autoRenew?: boolean;
+}
+
+export type StoreOpeningState =
+  | "MAIN" // 主站/独立店，无套餐订阅
+  | "MERCHANT" // 商家店铺，无套餐订阅
+  | "ACTIVE" // 已开通，未到期
+  | "EXPIRING_SOON" // 已开通，30 天内到期
+  | "GRACE" // 已到期，宽限期内
+  | "EXPIRED" // 已过期（超宽限）
+  | "SUSPENDED" // 已暂停
+  | "CANCELLED" // 已取消
+  | "PENDING"; // 店铺未激活
+
+/**
+ * 下级分站开通/到期状态汇总：以订阅周期为准实时判定，
+ * 不依赖后台扫描是否已把状态落库（到期未扫描也如实显示已过期）。
+ */
+export function summarizeStoreOpening(input: {
+  tenantStatus: string;
+  parentTenantId?: string | null;
+  isMerchantShop?: boolean;
+  tenantCreatedAt?: Date | null;
+  subscription?: StoreSubscriptionLike | null;
+  now?: Date;
+  expiringSoonDays?: number;
+}): {
+  state: StoreOpeningState;
+  openedAt: Date | null;
+  expiresAt: Date | null;
+  graceEndsAt: Date | null;
+  daysRemaining: number | null;
+  planCode: string | null;
+  cycle: string | null;
+} {
+  const now = input.now ?? new Date();
+  const sub = input.subscription ?? null;
+  if (!sub) {
+    return {
+      state: input.isMerchantShop ? "MERCHANT" : input.parentTenantId ? "PENDING" : "MAIN",
+      openedAt: input.tenantCreatedAt ?? null,
+      expiresAt: null,
+      graceEndsAt: null,
+      daysRemaining: null,
+      planCode: null,
+      cycle: null,
+    };
+  }
+  const graceEndsAt = sub.graceEndsAt
+    ?? new Date(sub.currentPeriodEnd.getTime() + 7 * 86_400_000);
+  const daysRemaining = Math.ceil((sub.currentPeriodEnd.getTime() - now.getTime()) / 86_400_000);
+  let state: StoreOpeningState;
+  if (sub.status === "CANCELLED") state = "CANCELLED";
+  else if (now.getTime() > graceEndsAt.getTime() && now.getTime() > sub.currentPeriodEnd.getTime()) state = "EXPIRED";
+  else if (now.getTime() > sub.currentPeriodEnd.getTime()) state = "GRACE";
+  else if (sub.status === "SUSPENDED" || input.tenantStatus === "SUSPENDED") state = "SUSPENDED";
+  else if (input.tenantStatus !== "ACTIVE") state = "PENDING";
+  else if (daysRemaining <= (input.expiringSoonDays ?? 30)) state = "EXPIRING_SOON";
+  else state = "ACTIVE";
+  return {
+    state,
+    openedAt: sub.currentPeriodStart,
+    expiresAt: sub.currentPeriodEnd,
+    graceEndsAt,
+    daysRemaining,
+    planCode: sub.planCode,
+    cycle: sub.cycle,
+  };
+}

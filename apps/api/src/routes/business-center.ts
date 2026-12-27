@@ -22,6 +22,7 @@ import {
   selectSystemDomainSuffix,
 } from "../domain-service.js";
 import { loadSuffixOptions } from "../domain-suffixes.js";
+import { applyAutoDomainSslForShop } from "../domain-ssl-service.js";
 import { decideMerchantAutoReview } from "../forbidden-word-service.js";
 import { OutboundBlockedError } from "../outbound-http.js";
 import { validateTenantWebhookUrl } from "../webhook-delivery.js";
@@ -137,6 +138,11 @@ export function registerBusinessCenterRoutes(app: FastifyInstance, prisma: Prism
       throw error;
     }
     const { application, merchant, shop } = result;
+    const sslCheck = await applyAutoDomainSslForShop(prisma, shop, {
+      certPath: config.wildcardSslCertPath ?? null,
+      declaredReady: config.wildcardSslReady,
+      actorId: auth.user.id,
+    });
     const { matchedForbiddenWords: _hits, ...publicApplication } = application;
     return reply.code(201).send({
       ...publicApplication,
@@ -145,7 +151,9 @@ export function registerBusinessCenterRoutes(app: FastifyInstance, prisma: Prism
       // 命中词原文只供管理员核对，不回显给申请人（防拆字绕过试探）。
       matchedForbiddenWordCount: decision.hits.length,
       merchant: merchant ? serializeMerchant(merchant) : null,
-      shop,
+      shop: shop
+        ? { ...shop, sslStatus: sslCheck?.status ?? "PENDING", sslDetail: sslCheck?.detail ?? null }
+        : shop,
       domainConfig: application.domainPrefix && application.domainSuffix
         ? buildDomainPoolConfig({
             prefix: application.domainPrefix,
@@ -460,9 +468,19 @@ export function registerBusinessCenterRoutes(app: FastifyInstance, prisma: Prism
       merchantId: merchant?.id ?? null,
       commissionRateBps: merchant?.commissionRateBps ?? null,
     });
-    // 审核通过在同事务创建 Merchant 并自动配置商家域名与独立后台
-    // （无套餐订阅，不代开通分站）。
-    return { ...item, scope: "MERCHANT_IN_PLATFORM", merchant: merchant ? serializeMerchant(merchant) : null, shop };
+    const sslCheck = await applyAutoDomainSslForShop(prisma, shop, {
+      certPath: config.wildcardSslCertPath ?? null,
+      declaredReady: config.wildcardSslReady,
+      actorId: auth.user.id,
+    });
+    return {
+      ...item,
+      scope: "MERCHANT_IN_PLATFORM",
+      merchant: merchant ? serializeMerchant(merchant) : null,
+      shop: shop
+        ? { ...shop, sslStatus: sslCheck?.status ?? "PENDING", sslDetail: sslCheck?.detail ?? null }
+        : shop,
+    };
   });
 
   app.patch("/v1/admin/business-center/:kind/:id/toggle", async (req) => {

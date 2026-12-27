@@ -243,7 +243,7 @@ describe("商家与分站分离", () => {
       "utf8",
     );
     expect(merchant).toContain("example.net");
-    expect(merchant).toContain("命中违禁词时转人工审核");
+    expect(merchant).toContain("提交后系统自动审核");
     expect(merchant).toContain("/v1/merchant-applications");
     expect(merchant).not.toContain("store-applications");
   });

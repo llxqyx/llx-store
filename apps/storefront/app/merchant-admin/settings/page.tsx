@@ -43,7 +43,7 @@ export default function MerchantSettingsPage() {
     const logoChanged =
       (logo[0]?.url ?? null) !== (merchant.logoUrl ?? null);
     if (logoChanged && logo[0] && !logo[0].assetId) {
-      setError("店标不是直传图片，请移除后重新上传再保存。");
+      setError("店标图片无效，请移除后重新上传再保存。");
       return;
     }
     await save("profile", {
@@ -75,7 +75,7 @@ export default function MerchantSettingsPage() {
       <Notice error={error} message={message} />
 
       <section className="mc-card">
-        <div className="mc-card-head"><h2>商家资料</h2><small>店标直接上传，不填图片链接</small></div>
+        <div className="mc-card-head"><h2>商家资料</h2><small>店标从本机上传</small></div>
         <form className="mc-form" onSubmit={saveProfile}>
           <div className="mc-form-grid">
             <div className="mc-field">
@@ -181,10 +181,9 @@ export default function MerchantSettingsPage() {
             <div className="mc-wide"><dt>冻结说明</dt><dd>{merchant.frozenReason}</dd></div>
           ) : null}
         </dl>
-        <p className="mc-muted">
-          商家隶属平台店铺经营，域名为商家后缀（默认 .example.net）并有独立后台，无套餐订阅；
-          需要分站（.example.com + 套餐）时请到客户中心「我的分站」申请。
-        </p>
+        {merchant.hostname ? (
+          <p className="mc-muted">商家域名：{merchant.hostname}</p>
+        ) : null}
       </section>
     </div>
   );

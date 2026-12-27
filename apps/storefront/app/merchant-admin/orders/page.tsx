@@ -4,7 +4,7 @@ import { FormEvent, useCallback, useEffect, useState } from "react";
 import { api, formatPrice } from "../../lib/api";
 import { formatDateTime } from "../../lib/format";
 import { useMerchant } from "../merchant-shell";
-import { errorText, label, Notice, orderStatusLabel, PAGE_SIZE, Pagination } from "../ui";
+import { asArray, asNumber, errorText, label, Notice, orderStatusLabel, PAGE_SIZE, Pagination } from "../ui";
 
 interface MerchantOrder {
   id: string;
@@ -60,8 +60,11 @@ export default function MerchantOrdersPage() {
       if (status) params.set("status", status);
       if (keyword) params.set("q", keyword);
       const result = await api<{ items: MerchantOrder[]; total: number }>(`/v1/merchant/orders?${params}`);
-      setItems(result.items ?? []);
-      setTotal(result.total ?? 0);
+      setItems(asArray<MerchantOrder>(result.items).map((order) => ({
+        ...order,
+        items: asArray(order?.items),
+      })));
+      setTotal(asNumber(result.total));
     } catch (loadError) {
       setError(errorText(loadError, "订单列表加载失败"));
     } finally {

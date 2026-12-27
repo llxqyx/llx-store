@@ -6,7 +6,7 @@ import { api, formatPrice } from "../../lib/api";
 import { formatDateTime } from "../../lib/format";
 import { useMerchant } from "../merchant-shell";
 import {
-  errorText, label, Notice, PAGE_SIZE, Pagination,
+  asArray, asNumber, errorText, label, Notice, PAGE_SIZE, Pagination,
   payoutMethodLabel, withdrawalStatusLabel,
 } from "../ui";
 
@@ -46,9 +46,10 @@ export default function MerchantWithdrawalsPage() {
       const result = await api<{ items: Withdrawal[]; total: number; balances: Balance[] }>(
         `/v1/merchant/withdrawals?${params}`,
       );
-      setItems(result.items ?? []);
-      setTotal(result.total ?? 0);
-      setBalance(result.balances?.find((row) => row.currency === "CNY") ?? result.balances?.[0] ?? null);
+      setItems(asArray(result.items));
+      setTotal(asNumber(result.total));
+      const balances = asArray<Balance>(result.balances);
+      setBalance(balances.find((row) => row.currency === "CNY") ?? balances[0] ?? null);
     } catch (loadError) {
       setError(errorText(loadError, "提现记录加载失败"));
     } finally {

@@ -4,12 +4,10 @@ import { useRef, useState } from "react";
 import { api } from "../lib/api";
 
 /**
- * 商家图片直接上传：选文件即声明 -> 直传 -> 服务端完成校验，
- * 只把资产 id 交给商品/设置保存。没有图片链接输入框，
- * 外部图片地址无法写入商品。
+ * 商家图片上传：选择本机文件后上传，服务端校验通过才可保存到商品或设置。
  */
 export interface UploadedImage {
-  /** 直传资产 id；存量图片（编辑时回显）没有 id，保存时按 url 匹配保留。 */
+  /** 上传资产 id；已有图片回显时可能没有 id，保存时按地址匹配保留。 */
   assetId: string | null;
   url: string;
 }
@@ -136,8 +134,8 @@ export function ImageUploader({
             disabled={disabled || uploading > 0}
             onClick={() => inputRef.current?.click()}
           >
-            <strong>{uploading > 0 ? "上传中…" : "＋ 上传图片"}</strong>
-            <small>点击选择本地图片{max > 1 ? `，最多 ${max} 张，第一张为主图` : ""}</small>
+            <strong>{uploading > 0 ? "上传中…" : "上传图片"}</strong>
+            <small>选择本机图片{max > 1 ? `，最多 ${max} 张，第一张为主图` : ""}</small>
           </button>
         ) : null}
       </div>
@@ -155,7 +153,7 @@ export function ImageUploader({
   );
 }
 
-/** 存量商品图回显时从公开地址解析资产 id，编辑保存可原样保留。 */
+/** 已有商品图回显时从公开地址解析资产 id，编辑保存可原样保留。 */
 export function imageAssetIdFromUrl(url: string): string | null {
   const match = url.match(/\/v1\/storage\/public\/([^/?#]+)/);
   return match ? decodeURIComponent(match[1]) : null;

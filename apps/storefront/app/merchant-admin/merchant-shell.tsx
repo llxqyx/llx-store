@@ -15,6 +15,7 @@ import { api } from "../lib/api";
 import { formatDateTime } from "../lib/format";
 import {
   applicationStatusLabel,
+  asText,
   commissionText,
   errorText,
   label,
@@ -23,10 +24,9 @@ import {
 } from "./ui";
 
 /**
- * 商家独立个人后台外壳：左侧深蓝菜单 + 顶部商家信息，
- * 与客户中心、分站后台、总部后台完全分离。
- * 商家隶属平台店铺经营，审核通过自动配置商家域名（默认 .example.net）
- * 与独立后台，无套餐订阅（分站为 .example.com + 套餐，商家≠分站）。
+ * 商家后台外壳：左侧菜单与顶部商家信息。
+ * 商家在平台店铺内经营，商品只在商家自己的店铺页展示；
+ * 入驻通过后分配商家域名（默认 .example.net）。
  */
 
 export interface MerchantProfile {
@@ -80,16 +80,16 @@ export function useMerchant(): MerchantContextValue {
 }
 
 const NAV = [
-  { href: "/merchant-admin", label: "概览", icon: "概" },
-  { href: "/merchant-admin/products", label: "商品管理", icon: "品" },
-  { href: "/merchant-admin/orders", label: "订单处理", icon: "单" },
-  { href: "/merchant-admin/settlements", label: "结算中心", icon: "结" },
-  { href: "/merchant-admin/withdrawals", label: "提现管理", icon: "提" },
-  { href: "/merchant-admin/settings", label: "商家设置", icon: "设" },
+  { href: "/merchant-admin", label: "概览" },
+  { href: "/merchant-admin/products", label: "商品管理" },
+  { href: "/merchant-admin/orders", label: "订单处理" },
+  { href: "/merchant-admin/settlements", label: "结算中心" },
+  { href: "/merchant-admin/withdrawals", label: "提现管理" },
+  { href: "/merchant-admin/settings", label: "商家设置" },
 ] as const;
 
 export function MerchantShell({ children }: { children: ReactNode }) {
-  const pathname = usePathname();
+  const pathname = usePathname() ?? "";
   const [merchant, setMerchant] = useState<MerchantProfile | null>(null);
   const [application, setApplication] = useState<MerchantApplication | null>(null);
   const [loading, setLoading] = useState(true);
@@ -103,9 +103,10 @@ export function MerchantShell({ children }: { children: ReactNode }) {
         merchant: MerchantProfile | null;
         application: MerchantApplication | null;
       }>("/v1/merchant/profile");
-      setMerchant(result.merchant ?? null);
-      setApplication(result.application ?? null);
+      setMerchant(normalizeMerchant(result.merchant));
+      setApplication(normalizeApplication(result.application));
       setNeedLogin(false);
+      setError(null);
     } catch (loadError) {
       const text = errorText(loadError, "商家信息加载失败");
       if (/401|未登录|登录已过期|请先登录/.test(text)) setNeedLogin(true);
@@ -117,12 +118,23 @@ export function MerchantShell({ children }: { children: ReactNode }) {
 
   useEffect(() => { void load(); }, [load]);
 
-  // 每个菜单页独立保存/恢复滚动位置。
+  // 每个菜单页独立保存/恢复滚动位置。部分浏览器环境禁用
+  // sessionStorage，读写失败时直接跳过，不影响页面打开。
   useEffect(() => {
     const key = `mc-scroll:${pathname}`;
-    const saved = sessionStorage.getItem(key);
-    if (saved) window.scrollTo(0, Number(saved) || 0);
-    const onScroll = () => sessionStorage.setItem(key, String(window.scrollY));
+    try {
+      const saved = window.sessionStorage.getItem(key);
+      if (saved) window.scrollTo(0, Number(saved) || 0);
+    } catch {
+      // 存储不可用时不恢复滚动位置。
+    }
+    const onScroll = () => {
+      try {
+        window.sessionStorage.setItem(key, String(window.scrollY));
+      } catch {
+        // 存储不可用时不保存滚动位置。
+      }
+    };
     window.addEventListener("scroll", onScroll, { passive: true });
     return () => window.removeEventListener("scroll", onScroll);
   }, [pathname]);
@@ -147,15 +159,36 @@ export function MerchantShell({ children }: { children: ReactNode }) {
     );
   }
 
+  if (!merchant && error && !application) {
+    return (
+      <div className="merchant-console mc-center">
+        <div className="mc-card mc-error" role="alert">
+          <h1>商家后台暂时无法打开</h1>
+          <p>{error}</p>
+          <div className="mc-actions">
+            <button
+              type="button"
+              className="mc-btn mc-btn-primary"
+              onClick={() => { setLoading(true); void load(); }}
+            >
+              重新加载
+            </button>
+            <Link className="mc-btn" href="/account">返回客户中心</Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   if (!merchant) {
     return (
       <div className="merchant-console mc-center">
         <div className="mc-card mc-apply">
           <h1>商家入驻</h1>
           <p className="mc-muted">
-            商家申请未命中违禁词时提交即自动通过，自动生成商家域名（默认 前缀.example.net）
-            与独立后台，即可管理商品、处理订单、查看结算并申请提现；命中违禁词时转人工审核。
-            商家无套餐订阅；需要分站（.example.com + 套餐）时请到客户中心「我的分站」申请，两者互不替代。
+            提交后系统自动审核：通过后分配商家域名（默认 前缀.example.net），
+            即可发布商品、处理订单、查看结算和申请提现；资料需要人工核对时，
+            审核结果会显示在本页。开通分站请到客户中心「我的分站」办理。
           </p>
           <Notice error={error} message={message} />
           {application ? (
@@ -179,7 +212,7 @@ export function MerchantShell({ children }: { children: ReactNode }) {
           {!application || application.status === "REJECTED" ? (
             <ApplyForm
               onDone={async () => {
-                setMessage("商家入驻申请已提交：未命中违禁词将自动通过并生成域名与独立后台，命中则转人工审核。");
+                setMessage("商家入驻申请已提交，审核结果会显示在本页。");
                 await load();
               }}
               onError={setError}
@@ -220,14 +253,13 @@ export function MerchantShell({ children }: { children: ReactNode }) {
                 className={activeHref === item.href ? "active" : ""}
                 aria-current={activeHref === item.href ? "page" : undefined}
               >
-                <span aria-hidden="true">{item.icon}</span>
                 {item.label}
               </Link>
             ))}
           </nav>
           <div className="mc-sidebar-foot">
             <Link href={`/merchant/${merchant.id}`}>查看我的店铺</Link>
-            {merchant.backendUrl ? <a href={merchant.backendUrl}>独立后台{merchant.hostname ? `（${merchant.hostname}）` : ""}</a> : null}
+            {merchant.backendUrl ? <a href={merchant.backendUrl}>{merchant.hostname ?? "商家域名"}</a> : null}
             <Link href="/account">客户中心</Link>
             <Link href="/">返回商城</Link>
           </div>
@@ -256,6 +288,36 @@ export function MerchantShell({ children }: { children: ReactNode }) {
       </div>
     </MerchantContext.Provider>
   );
+}
+
+/** 接口字段缺失时按空值处理，避免外壳渲染异常导致整页打不开。 */
+function normalizeMerchant(value: MerchantProfile | null | undefined): MerchantProfile | null {
+  if (!value || typeof value !== "object" || !value.id) return null;
+  return {
+    ...value,
+    name: asText(value.name, "商家后台"),
+    contactName: asText(value.contactName),
+    contactEmail: asText(value.contactEmail),
+    status: asText(value.status, "ACTIVE"),
+    commissionRateBps: Number.isFinite(value.commissionRateBps)
+      ? value.commissionRateBps
+      : 0,
+    createdAt: asText(value.createdAt),
+  };
+}
+
+function normalizeApplication(
+  value: MerchantApplication | null | undefined,
+): MerchantApplication | null {
+  if (!value || typeof value !== "object" || !value.id) return null;
+  return {
+    ...value,
+    name: asText(value.name, "商家入驻申请"),
+    contactName: asText(value.contactName),
+    contactEmail: asText(value.contactEmail),
+    status: asText(value.status, "PENDING"),
+    createdAt: asText(value.createdAt),
+  };
 }
 
 function ApplyForm({
@@ -288,7 +350,7 @@ function ApplyForm({
       formElement.reset();
       await onDone();
     } catch (submitError) {
-      onError(errorText(submitError, "提交商家入驻申请失败"));
+      onError(errorText(submitError, "提交申请失败"));
     } finally {
       setSubmitting(false);
     }
@@ -296,7 +358,7 @@ function ApplyForm({
 
   return (
     <form className="mc-form" onSubmit={submit}>
-      <h2>申请成为本店商家</h2>
+      <h2>填写入驻资料</h2>
       <div className="mc-form-grid">
         <label>商家名称<input name="name" required maxLength={120} autoComplete="organization" /></label>
         <label>联系人<input name="contactName" required maxLength={80} autoComplete="name" /></label>
@@ -312,7 +374,7 @@ function ApplyForm({
         </label>
       </div>
       <button type="submit" className="mc-btn mc-btn-primary" disabled={submitting}>
-        {submitting ? "正在提交…" : "提交商家入驻申请"}
+        {submitting ? "正在提交…" : "提交申请"}
       </button>
     </form>
   );

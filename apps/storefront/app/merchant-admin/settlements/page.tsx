@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { api, formatPrice } from "../../lib/api";
 import { formatDateTime } from "../../lib/format";
-import { commissionText, errorText, label, Notice, PAGE_SIZE, Pagination, settlementStatusLabel, withdrawalStatusLabel } from "../ui";
+import { asArray, asNumber, commissionText, errorText, label, Notice, PAGE_SIZE, Pagination, settlementStatusLabel, withdrawalStatusLabel } from "../ui";
 import { useMerchant } from "../merchant-shell";
 
 interface Settlement {
@@ -45,10 +45,10 @@ export default function MerchantSettlementsPage() {
         ),
         api<{ items: LedgerEntry[] }>(`/v1/merchant/ledger?page=1&pageSize=${PAGE_SIZE}`),
       ]);
-      setBalance(settlementResult.summary);
-      setItems(settlementResult.items ?? []);
-      setTotal(settlementResult.total ?? 0);
-      setLedger(ledgerResult.items ?? []);
+      setBalance(settlementResult.summary ?? null);
+      setItems(asArray(settlementResult.items));
+      setTotal(asNumber(settlementResult.total));
+      setLedger(asArray(ledgerResult.items));
     } catch (loadError) {
       setError(errorText(loadError, "结算信息加载失败"));
     } finally {

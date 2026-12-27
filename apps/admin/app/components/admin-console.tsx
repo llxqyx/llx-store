@@ -412,7 +412,7 @@ const adminNavGroups: AdminNavGroup[] = [
   // 商品管理含批量导入与商品库选品，采购含供应商，客服含售后，
   // 经营数据含企业经营与总部分析，商业中心含申请/订阅/下级统计）。
   // 商家与分站严格分离：分站 = 独立租户 + 域名 + 套餐 + 独立后台；
-  // 商家 = 平台店铺内入驻经营，无独立域名/套餐/后台。
+  // 商家 = 平台店铺内入驻经营，分配商家域名，无套餐订阅；分站为独立租户加套餐。
   { id: "workbench", label: "工作台", icon: "home", items: [
     { id: "overview", label: "首页概览", href: "/", icon: "home" },
     { id: "analytics", label: "经营数据", href: "/analytics", icon: "chart", note: "报表 · 企业经营 · 导出" },

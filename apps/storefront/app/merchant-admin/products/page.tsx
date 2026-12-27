@@ -5,7 +5,7 @@ import { api, formatPrice, fulfillmentLabels, kindLabels } from "../../lib/api";
 import { formatDateTime } from "../../lib/format";
 import { ImageUploader, imageAssetIdFromUrl, type UploadedImage } from "../image-uploader";
 import { useMerchant } from "../merchant-shell";
-import { errorText, label, Notice, PAGE_SIZE, Pagination, productStatusLabel } from "../ui";
+import { asArray, asNumber, errorText, label, Notice, PAGE_SIZE, Pagination, productStatusLabel } from "../ui";
 
 interface MerchantProduct {
   id: string;
@@ -54,8 +54,8 @@ export default function MerchantProductsPage() {
       const result = await api<{ items: MerchantProduct[]; total: number }>(
         `/v1/merchant/products?${params}`,
       );
-      setItems(result.items ?? []);
-      setTotal(result.total ?? 0);
+      setItems(asArray(result.items));
+      setTotal(asNumber(result.total));
     } catch (loadError) {
       setError(errorText(loadError, "商品列表加载失败"));
     } finally {
@@ -66,7 +66,7 @@ export default function MerchantProductsPage() {
   useEffect(() => { void load(); }, [load]);
   useEffect(() => {
     api<{ items: Array<{ id: string; name: string }> }>("/v1/categories")
-      .then((result) => setCategories(result.items ?? []))
+      .then((result) => setCategories(asArray(result.items)))
       .catch(() => setCategories([]));
     if (new URLSearchParams(window.location.search).get("new") === "1") setEditing("new");
   }, []);
@@ -131,7 +131,7 @@ export default function MerchantProductsPage() {
 
         {loading ? <div className="mc-empty">正在加载商品…</div> : null}
         {!loading && items.length === 0 ? (
-          <div className="mc-empty">暂无商品，点击「发布商品」添加你的第一个商品，图片直接上传即可。</div>
+          <div className="mc-empty">暂无商品。点击「发布商品」添加商品，商品图片从本机上传。</div>
         ) : null}
         {!loading && items.length > 0 ? (
           <div className="mc-table-wrap">
@@ -284,7 +284,7 @@ function ProductForm({
           <input name="name" required maxLength={200} defaultValue={product?.name ?? ""} />
         </label>
         <div className="mc-wide mc-field">
-          <span>商品图片（直接上传）</span>
+          <span>商品图片</span>
           <ImageUploader
             images={images}
             onChange={setImages}

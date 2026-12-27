@@ -1,6 +1,23 @@
 "use client";
 
-/** 商家独立后台共享件：状态文案、分页、提示条。金额一律以分计。 */
+/** 商家后台共享件：状态文案、分页、提示条。金额一律以分计。 */
+
+/**
+ * 接口数据归一化：字段缺失、类型不符或前后端版本不一致时
+ * 按空值处理并正常渲染，不让单个字段异常导致整页打不开。
+ */
+export function asArray<T>(value: unknown): T[] {
+  return Array.isArray(value) ? (value as T[]) : [];
+}
+
+export function asNumber(value: unknown): number {
+  const number = typeof value === "number" ? value : Number(value);
+  return Number.isFinite(number) ? number : 0;
+}
+
+export function asText(value: unknown, fallback = ""): string {
+  return typeof value === "string" && value.trim() ? value : fallback;
+}
 
 export const merchantStatusLabel: Record<string, string> = {
   ACTIVE: "经营中",
@@ -51,7 +68,9 @@ export function label(map: Record<string, string>, status: string | null | undef
 }
 
 export function commissionText(bps: number | null | undefined): string {
-  if (bps === null || bps === undefined) return "以平台结算规则为准";
+  if (bps === null || bps === undefined || !Number.isFinite(bps)) {
+    return "以平台结算规则为准";
+  }
   return `${(bps / 100).toFixed(bps % 100 === 0 ? 0 : 2)}%`;
 }
 

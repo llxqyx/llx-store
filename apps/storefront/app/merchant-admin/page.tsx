@@ -5,7 +5,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api, formatPrice } from "../lib/api";
 import { formatDateTime } from "../lib/format";
 import { useMerchant } from "./merchant-shell";
-import { errorText, label, Notice, orderStatusLabel } from "./ui";
+import { asArray, asNumber, asText, errorText, label, Notice, orderStatusLabel } from "./ui";
 
 interface Overview {
   summary: {
@@ -40,7 +40,7 @@ export default function MerchantOverviewPage() {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      setData(await api<Overview>("/v1/merchant/overview"));
+      setData(normalizeOverview(await api<Overview>("/v1/merchant/overview")));
       setError(null);
     } catch (loadError) {
       setError(errorText(loadError, "经营概览加载失败"));
@@ -97,7 +97,7 @@ export default function MerchantOverviewPage() {
               <div key={day.date} className="mc-trend-day" title={`${day.date} · ${formatPrice(day.salesMinor, currency)} · ${day.orders} 单`}>
                 <span className="mc-trend-value">{day.salesMinor ? formatPrice(day.salesMinor, currency) : ""}</span>
                 <span className="mc-trend-bar" style={{ height: `${Math.max(4, (day.salesMinor / maxTrend) * 100)}%` }} />
-                <small>{day.date.slice(5)}</small>
+                <small>{day.date ? day.date.slice(5) : ""}</small>
               </div>
             ))}
           </div>
@@ -165,4 +165,46 @@ export default function MerchantOverviewPage() {
       </section>
     </div>
   );
+}
+
+/** 概览字段缺失或类型不符时按 0 / 空列表处理，页面照常打开。 */
+function normalizeOverview(value: Overview | null | undefined): Overview {
+  const summary = (value?.summary ?? {}) as Overview["summary"];
+  const balance = (value?.balance ?? {}) as Overview["balance"];
+  return {
+    summary: {
+      todaySalesMinor: asNumber(summary.todaySalesMinor),
+      todayOrders: asNumber(summary.todayOrders),
+      monthSalesMinor: asNumber(summary.monthSalesMinor),
+      monthOrders: asNumber(summary.monthOrders),
+      totalSalesMinor: asNumber(summary.totalSalesMinor),
+      totalOrders: asNumber(summary.totalOrders),
+      pendingShipOrders: asNumber(summary.pendingShipOrders),
+      productCount: asNumber(summary.productCount),
+      onSaleProductCount: asNumber(summary.onSaleProductCount),
+      currency: asText(summary.currency, "CNY"),
+    },
+    balance: {
+      availableMinor: asNumber(balance.availableMinor),
+      frozenMinor: asNumber(balance.frozenMinor),
+      pendingMinor: asNumber(balance.pendingMinor),
+      withdrawnMinor: asNumber(balance.withdrawnMinor),
+      currency: asText(balance.currency, "CNY"),
+    },
+    trend: asArray<Overview["trend"][number]>(value?.trend).map((day) => ({
+      date: asText(day?.date),
+      orders: asNumber(day?.orders),
+      salesMinor: asNumber(day?.salesMinor),
+    })),
+    topProducts: asArray<Overview["topProducts"][number]>(value?.topProducts),
+    lowStockProducts: asArray<Overview["lowStockProducts"][number]>(value?.lowStockProducts),
+    orderStatusCounts:
+      value?.orderStatusCounts && typeof value.orderStatusCounts === "object"
+        ? value.orderStatusCounts
+        : {},
+    pendingWithdrawals: asNumber(value?.pendingWithdrawals),
+    recentOrders: asArray<Overview["recentOrders"][number]>(value?.recentOrders).map(
+      (order) => ({ ...order, items: asArray(order?.items) }),
+    ),
+  };
 }

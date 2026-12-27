@@ -184,10 +184,19 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
 }
 
 export function formatPrice(minor: number, currency = "CNY"): string {
-  return new Intl.NumberFormat("zh-CN", {
-    style: "currency",
-    currency,
-  }).format(minor / 100);
+  const amount = Number.isFinite(minor) ? minor / 100 : 0;
+  try {
+    return new Intl.NumberFormat("zh-CN", {
+      style: "currency",
+      currency: currency || "CNY",
+    }).format(amount);
+  } catch {
+    // 币种代码异常时按人民币显示，不让金额格式问题导致整页异常。
+    return new Intl.NumberFormat("zh-CN", {
+      style: "currency",
+      currency: "CNY",
+    }).format(amount);
+  }
 }
 
 export const kindLabels: Record<string, string> = {

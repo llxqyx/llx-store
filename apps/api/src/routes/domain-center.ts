@@ -1729,7 +1729,12 @@ export function registerDomainCenterRoutes(
         const label = nextHostname.split(".")[0] ?? "";
         const checked = validateSystemLabel(label, policy.reservedWords);
         if (!checked.ok) throw badRequest(checked.reason);
-        if (nextHostname.split(".").length !== (allSuffixes.find((o) => isUnderSuffix(nextHostname, o.suffix))?.suffix.split(".").length ?? 0) + 1) {
+        // 后缀池可含父子后缀（如 example.com 与 shops.example.com），
+        // 以最长匹配后缀判定一级子域名，避免父后缀误判。
+        const matchedSuffix = allSuffixes
+          .filter((o) => isUnderSuffix(nextHostname, o.suffix))
+          .sort((a, b) => b.suffix.length - a.suffix.length)[0];
+        if (nextHostname.split(".").length !== (matchedSuffix?.suffix.split(".").length ?? 0) + 1) {
           throw badRequest("系统二级域名只能是一级子域名，例如 abc.example.com");
         }
       } else if (underSystemSuffix) {

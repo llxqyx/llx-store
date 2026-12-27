@@ -398,6 +398,9 @@ describe("三界面路由权限：静态守卫扫描", () => {
       // 目标店铺 ACTIVE 成员或总部可得判定，非成员非总部通用 404
       // 不泄露存在性；待开通/总部非成员只读判定见 store-switch-access 测试。
       "if (!member && !auth.platformAdmin)",
+      // 易支付结算/代付审核助手 reviewSettle/reviewTransfer 内部
+      // 首行 await requirePlatform(req, true)，路由段只调用助手。
+      "reviewSettle(req", "reviewTransfer(req",
     ];
     const unguarded: string[] = [];
     let protectedCount = 0;

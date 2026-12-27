@@ -77,7 +77,7 @@ function domainRow(overrides: Record<string, unknown> = {}) {
   return {
     id: "domain-1",
     tenantId: "tenant-main",
-    hostname: "shop.example.com",
+    hostname: "main.example.org",
     domainType: "CUSTOM",
     verified: true,
     verificationToken: null,
@@ -210,7 +210,7 @@ async function harness() {
     }),
     domainRow({
       id: "domain-branch-2", tenantId: "tenant-branch",
-      hostname: "branch-a.example.com", isPrimary: false,
+      hostname: "branch-a2.example.com", isPrimary: false,
     }),
     domainRow({
       id: "domain-expired", tenantId: "tenant-expired",
@@ -425,7 +425,7 @@ describe("域名管理接口：列表状态 / 编辑 / 删除", () => {
     const taken = await app.inject({
       method: "PATCH", url: "/v1/domain-center/domain-branch",
       headers: headers(PLATFORM),
-      payload: { hostname: "shop.example.com", domainType: "CUSTOM" },
+      payload: { hostname: "main.example.org", domainType: "CUSTOM" },
     });
     expect(taken.statusCode).toBe(409);
     const reserved = await app.inject({
@@ -450,10 +450,10 @@ describe("域名管理接口：列表状态 / 编辑 / 删除", () => {
     const response = await app.inject({
       method: "DELETE", url: "/v1/domain-center/domain-branch-2",
       headers: headers(PLATFORM),
-      payload: { confirmHostname: "branch-a.example.com" },
+      payload: { confirmHostname: "branch-a2.example.com" },
     });
     expect(response.statusCode).toBe(200);
-    expect(response.json()).toMatchObject({ deleted: true, hostname: "branch-a.example.com" });
+    expect(response.json()).toMatchObject({ deleted: true, hostname: "branch-a2.example.com" });
     expect(fake.tables.tenantDomain.some((row) => row.id === "domain-branch-2")).toBe(false);
     expect((fake.tables.domainEvent ?? []).some((row) => row.domainId === "domain-branch-2")).toBe(false);
     expect((fake.tables.domainMonitorConfig ?? []).some((row) => row.domainId === "domain-branch-2")).toBe(false);

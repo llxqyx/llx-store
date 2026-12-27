@@ -167,7 +167,7 @@ describe("商家中心", () => {
     // 商家独立后台子租户 + .example.net 域名
     expect(fake.tables.tenant).toHaveLength(3);
     expect(fake.tables.tenantDomain ?? []).toHaveLength(1);
-    expect(fake.tables.tenantDomain[0].hostname).toMatch(/\.example\.online$/);
+    expect(fake.tables.tenantDomain[0].hostname).toMatch(/\.example\.net$/);
     expect(fake.tables.storeSubscription ?? []).toHaveLength(0);
     expect(fake.tables.storeApplication ?? []).toHaveLength(0);
 

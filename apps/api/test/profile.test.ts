@@ -479,7 +479,7 @@ describe("后台个人设置：总部无店铺与头像安全链路", () => {
     });
     expect(created.statusCode).toBe(200);
     const assetId = created.json().asset.id as string;
-    const uploadUrl = new URL(created.json().uploadUrl as string);
+    const uploadUrl = new URL(created.json().uploadUrl as string, "http://localhost:4000");
 
     // 未完成（PENDING）不可公开读取。
     const pendingPublic = await app.inject({ method: "GET", url: `/v1/storage/public-avatar/${assetId}` });
@@ -544,7 +544,7 @@ describe("后台个人设置：总部无店铺与头像安全链路", () => {
       payload: { filename: "fake.png", contentType: "image/png", sizeBytes: svg.length },
     });
     const assetId = created.json().asset.id as string;
-    const uploadUrl = new URL(created.json().uploadUrl as string);
+    const uploadUrl = new URL(created.json().uploadUrl as string, "http://localhost:4000");
     const uploaded = await app.inject({
       method: "PUT",
       url: `${uploadUrl.pathname}${uploadUrl.search}`,
@@ -576,7 +576,7 @@ describe("后台个人设置：总部无店铺与头像安全链路", () => {
       payload: { filename: "hq.png", contentType: "image/png", sizeBytes: png.length },
     });
     const assetId = created.json().asset.id as string;
-    const uploadUrl = new URL(created.json().uploadUrl as string);
+    const uploadUrl = new URL(created.json().uploadUrl as string, "http://localhost:4000");
     const uploaded = await app.inject({
       method: "PUT",
       url: `${uploadUrl.pathname}${uploadUrl.search}`,

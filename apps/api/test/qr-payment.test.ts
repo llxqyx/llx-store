@@ -286,7 +286,7 @@ describe("客户提交凭证与私有截图", () => {
     expect(created.statusCode).toBe(201);
     const { assetId, uploadUrl, visibility } = created.json();
     expect(visibility).toBe("PRIVATE");
-    const uploadPath = new URL(uploadUrl).pathname + new URL(uploadUrl).search;
+    const uploadPath = new URL(uploadUrl, "http://localhost:4000").pathname + new URL(uploadUrl, "http://localhost:4000").search;
     const uploaded = await h.app.inject({
       method: "PUT",
       url: uploadPath,
@@ -351,7 +351,7 @@ describe("客户提交凭证与私有截图", () => {
       },
     });
     const { assetId, uploadUrl } = created.json();
-    const uploadPath = new URL(uploadUrl).pathname + new URL(uploadUrl).search;
+    const uploadPath = new URL(uploadUrl, "http://localhost:4000").pathname + new URL(uploadUrl, "http://localhost:4000").search;
     const uploaded = await h.app.inject({
       method: "PUT",
       url: uploadPath,

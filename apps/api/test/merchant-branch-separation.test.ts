@@ -116,7 +116,7 @@ describe("商家与分站分离", () => {
     expect(res.json().scope).toBe("MERCHANT_IN_PLATFORM");
     expect(res.json().status).toBe("APPROVED");
     expect(res.json().reviewMode).toBe("AUTO");
-    expect(res.json().hostname).toMatch(/\.example\.online$/);
+    expect(res.json().hostname).toMatch(/\.example\.net$/);
     expect(fake.tables.merchantApplication).toHaveLength(1);
     // 独立后台子租户 + 商家域名各新增一个
     expect(fake.tables.tenant).toHaveLength(before.tenant + 1);
@@ -198,7 +198,7 @@ describe("商家与分站分离", () => {
     // 商家独立后台子租户/域名/店主成员已生成，但无分站套餐与分站申请
     expect(fake.tables.tenant).toHaveLength(3);
     expect(fake.tables.tenantDomain ?? []).toHaveLength(1);
-    expect(fake.tables.tenantDomain[0].hostname).toMatch(/\.example\.online$/);
+    expect(fake.tables.tenantDomain[0].hostname).toMatch(/\.example\.net$/);
     expect(fake.tables.storeSubscription ?? []).toHaveLength(0);
     expect(fake.tables.storeApplication ?? []).toHaveLength(0);
     expect(fake.tables.tenantMember).toHaveLength(3);
@@ -215,14 +215,14 @@ describe("商家与分站分离", () => {
       const end = source.indexOf("\n  ]},", start);
       return source.slice(start, end);
     };
+    // 菜单精简后：分站与商家同组展示但条目分离，商业中心合并
+    // 开通申请/套餐订阅/下级统计，商家管理独立条目。
     const branches = groupBlock("branches");
-    for (const item of ["tenants", "applications", "subscriptions", "domains", "descendants"]) {
+    for (const item of ["tenants", "commercial", "domains", "merchant-review"]) {
       expect(branches, `branches contains ${item}`).toContain(`id: "${item}"`);
     }
-    const merchants = groupBlock("merchants");
-    expect(merchants).toContain('id: "merchant-review"');
-    for (const item of ["suppliers", "procurement", "referrals", "applications", "subscriptions", "domains"]) {
-      expect(merchants, `merchants excludes ${item}`).not.toContain(`id: "${item}"`);
+    for (const item of ["suppliers", "procurement", "referrals", "applications", "subscriptions", "descendants"]) {
+      expect(branches, `branches excludes ${item}`).not.toContain(`id: "${item}"`);
     }
     expect(source).not.toContain('label: "开店申请查看"');
     expect(source).not.toContain('id: "plans", label: "套餐订阅"');

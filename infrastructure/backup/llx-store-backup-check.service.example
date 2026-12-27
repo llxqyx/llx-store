@@ -1,0 +1,19 @@
+# 备份新鲜度提醒检查（systemd 示例，未安装、未启用）。
+# 最近成功备份超过 BACKUP_MAX_AGE_HOURS 时 exit=2 并写 backup-alert.txt；
+# 监控系统应采集该 unit 失败状态或告警文件，再通知运维（通知渠道另行配置）。
+[Unit]
+Description=LLX Store backup freshness check (reminder)
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=llx-store
+Group=llx-store
+WorkingDirectory=/opt/llx-store
+EnvironmentFile=/etc/llx-store/backup.env
+ExecStart=/usr/bin/node scripts/backup-ops.mjs check
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/backups/llx-store

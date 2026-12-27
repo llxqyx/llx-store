@@ -1,0 +1,6 @@
+# 无 systemd 环境的 cron 示例（未安装）。环境变量放 600 的 env 文件，
+# 不要把连接串/口令直接写进 crontab（会被 ps/备份带出）。
+# 每日 03:30 备份（自动化入口：加锁、历史、保留、提醒检查）
+30 3 * * * llx-store cd /opt/llx-store && set -a && . /etc/llx-store/backup.env && set +a && /usr/bin/node scripts/backup-ops.mjs run >> /var/log/llx-store-backup.log 2>&1
+# 每 6 小时新鲜度提醒检查（失败 exit=2 并写 backup-alert.txt，监控采集该文件）
+45 0,6,12,18 * * * llx-store cd /opt/llx-store && set -a && . /etc/llx-store/backup.env && set +a && /usr/bin/node scripts/backup-ops.mjs check >> /var/log/llx-store-backup.log 2>&1

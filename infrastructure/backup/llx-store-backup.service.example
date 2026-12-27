@@ -1,0 +1,23 @@
+# LLX Store 数据库备份自动化（systemd 示例，未安装、未启用）。
+# 启用前须经批准：复制为 /etc/systemd/system/llx-store-backup.service，
+# 按实际路径/用户修改，准备 /etc/llx-store/backup.env（600，见 backup.env.example），
+# 再 systemctl daemon-reload && systemctl enable --now llx-store-backup.timer。
+# 生产备份窗口还须在 backup.env 显式 ALLOW_PRODUCTION_BACKUP=yes 且强制加密。
+[Unit]
+Description=LLX Store database backup (encrypted, with history and retention)
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=llx-store
+Group=llx-store
+WorkingDirectory=/opt/llx-store
+EnvironmentFile=/etc/llx-store/backup.env
+ExecStart=/usr/bin/node scripts/backup-ops.mjs run
+# 失败即留痕：backup-ops 写 backup-alert.txt 并以非零退出，配合 check timer 提醒。
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/backups/llx-store

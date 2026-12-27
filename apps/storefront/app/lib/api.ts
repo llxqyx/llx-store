@@ -1,0 +1,145 @@
+const configuredApiUrl = (process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000").replace(/\/$/, "");
+// 前台与 API 同域时用相对路径（同源，无 CORS）；构建期误填 localhost
+// 而页面在正式域名时回落同源，避免 Failed to fetch。
+export function apiBase(): string {
+  if (typeof window === "undefined") return configuredApiUrl;
+  try {
+    const configured = new URL(configuredApiUrl, window.location.origin);
+    if (configured.origin === window.location.origin) return "";
+    if ((configured.hostname === "localhost" || configured.hostname === "127.0.0.1")
+      && window.location.hostname !== "localhost" && window.location.hostname !== "127.0.0.1") return "";
+  } catch { return ""; }
+  return configuredApiUrl;
+}
+export const apiUrl = configuredApiUrl;
+export const tenantSlug = process.env.NEXT_PUBLIC_TENANT_SLUG ?? "demo";
+
+export interface Category {
+  id: string;
+  slug: string;
+  name: string;
+  description: string | null;
+  productCount: number;
+}
+
+export interface ProductVariant {
+  id: string;
+  sku: string;
+  name: string;
+  options: Record<string, string> | null;
+  priceMinor: number;
+  displayPriceMinor?: number;
+  compareAtPriceMinor: number | null;
+  availableStock: number | null;
+}
+
+export interface Product {
+  id: string;
+  sku: string;
+  slug: string;
+  name: string;
+  description: string | null;
+  kind: string;
+  fulfillmentMode: string;
+  priceMinor: number;
+  displayPriceMinor?: number;
+  displayCurrency?: string;
+  compareAtPriceMinor: number | null;
+  currency: string;
+  availableStock: number | null;
+  category: { id: string; slug: string; name: string } | null;
+  images: Array<{ id: string; url: string; altText: string | null; isPrimary: boolean }>;
+  variants: ProductVariant[];
+}
+
+export interface CartItem {
+  id: string;
+  productId: string;
+  variantId: string | null;
+  quantity: number;
+  unitPriceMinor: number;
+  lineTotalMinor: number;
+  availableStock: number | null;
+  product: {
+    id: string;
+    sku: string;
+    slug: string;
+    name: string;
+    kind: string;
+    fulfillmentMode: string;
+    currency: string;
+    category: { name: string } | null;
+    image: { url: string; altText: string | null } | null;
+  };
+  variant: { id: string; sku: string; name: string } | null;
+}
+
+export interface Cart {
+  id: string | null;
+  currency: string;
+  items: CartItem[];
+  coupon: { code: string; name: string; type: string; value: number } | null;
+  pricing: {
+    subtotalMinor: number;
+    discountMinor: number;
+    shippingMinor: number;
+    taxMinor: number;
+    totalMinor: number;
+    couponError: string | null;
+  };
+}
+
+export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
+  // 请求超时保护：接口无响应时页面不能无限停在加载状态。
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 20000);
+  let response: Response;
+  try {
+    response = await fetch(`${apiBase()}${path}`, {
+      ...init,
+      signal: init.signal ?? controller.signal,
+      credentials: "include",
+      headers: {
+        "content-type": "application/json",
+        "x-tenant-slug": tenantSlug,
+        "x-llx-csrf": "1",
+        ...(init.headers ?? {}),
+      },
+    });
+  } catch (fetchError) {
+    if (fetchError instanceof DOMException && fetchError.name === "AbortError") {
+      throw new Error("请求超时，请检查网络后刷新重试");
+    }
+    throw new Error("网络请求失败，请检查网络后重试");
+  } finally {
+    clearTimeout(timeout);
+  }
+  const data = (await response.json().catch(() => ({}))) as T & {
+    error?: { message?: string };
+  };
+  if (!response.ok) {
+    throw new Error(data.error?.message ?? `请求失败（${response.status}）`);
+  }
+  return data;
+}
+
+export function formatPrice(minor: number, currency = "CNY"): string {
+  return new Intl.NumberFormat("zh-CN", {
+    style: "currency",
+    currency,
+  }).format(minor / 100);
+}
+
+export const kindLabels: Record<string, string> = {
+  PHYSICAL: "实物商品",
+  CARD_KEY: "激活码",
+  DIGITAL_FILE: "数字文件",
+  MEMBERSHIP: "会员订阅",
+  SERVICE: "数字服务",
+};
+
+export const fulfillmentLabels: Record<string, string> = {
+  AUTO: "自动交付",
+  MANUAL: "人工交付",
+  SUPPLIER_API: "供应商交付",
+};

@@ -1,0 +1,67 @@
+{
+  "description": "LLX Store 多租户电商平台",
+  "engines": {
+    "node": ">=20",
+    "npm": ">=10"
+  },
+  "name": "llx-store",
+  "private": true,
+  "scripts": {
+    "build": "npm --workspace @llx/contracts run build && npm --workspace @llx/db-role-gate run build && npm --workspace @llx/api run build && npm --workspace @llx/worker run build && npm --workspace @llx/storefront run build && npm --workspace @llx/admin run build",
+    "db:generate": "npm --workspace @llx/api run db:generate",
+    "db:migrate:deploy": "npm --workspace @llx/api run db:migrate:deploy",
+    "db:migrate:dev": "npm --workspace @llx/api run db:migrate:dev",
+    "db:seed": "npm --workspace @llx/api run db:seed",
+    "db:validate": "npm --workspace @llx/api run db:validate",
+    "dev:api": "npm --workspace @llx/api run dev",
+    "dev:storefront": "npm --workspace @llx/storefront run dev",
+    "dev:worker": "npm --workspace @llx/worker run dev",
+    "pretest": "npm --workspace @llx/contracts run build && npm --workspace @llx/db-role-gate run build",
+    "test": "npm --workspace @llx/api run test && npm --workspace @llx/worker run test",
+    "pretypecheck": "npm --workspace @llx/contracts run build && npm --workspace @llx/db-role-gate run build",
+    "typecheck": "npm --workspace @llx/contracts run typecheck && npm --workspace @llx/db-role-gate run typecheck && npm --workspace @llx/api run typecheck && npm --workspace @llx/worker run typecheck && npm --workspace @llx/storefront run typecheck && npm --workspace @llx/admin run typecheck",
+    "dev:admin": "npm --workspace @llx/admin run dev",
+    "db:backup": "bash scripts/db-backup.sh",
+    "db:restore": "bash scripts/db-restore.sh",
+    "health:check": "bash scripts/health-check.sh",
+    "test:e2e": "node tests/e2e.mjs",
+    "db:drill": "bash scripts/db-backup-restore-drill.sh",
+    "test:smtp-local": "node scripts/smtp-local-test.mjs",
+    "test:s3-local": "node scripts/s3-local-test.mjs",
+    "security:audit": "bash scripts/security-audit.sh",
+    "check:rls": "node scripts/check-rls-access.mjs",
+    "db:fresh-install": "bash scripts/db-fresh-install.sh",
+    "verify:migrations": "node scripts/verify-migration-checksums.mjs",
+    "backup:ops": "node scripts/backup-ops.mjs",
+    "backup:run": "node scripts/backup-ops.mjs run",
+    "backup:check": "node scripts/backup-ops.mjs check",
+    "backup:history": "node scripts/backup-ops.mjs history",
+    "backup:verify-bundle": "node scripts/backup-ops.mjs bundle-manifest",
+    "backup:pre-restore": "node scripts/backup-ops.mjs pre-restore",
+    "backup:offsite-sim": "node scripts/backup-ops.mjs offsite-sim",
+    "test:backup-ops": "node scripts/backup-ops-selftest.mjs",
+    "validate:phase3-pg16": "bash scripts/phase3-pg16-validation.sh",
+    "check:manuals": "node scripts/check-manuals.mjs",
+    "check:i18n": "node scripts/check-i18n-core.mjs",
+    "install:wizard": "node scripts/install-wizard.mjs",
+    "install:check": "node scripts/install-wizard.mjs --check",
+    "bootstrap:main": "node scripts/bootstrap-main-store.mjs",
+    "package:editions": "node scripts/package-editions.mjs",
+    "install:one-click": "bash install.sh"
+  },
+  "version": "1.2.0",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "devDependencies": {
+    "playwright-core": "^1.57.0"
+  },
+  "overrides": {
+    "postcss": "^8.5.23",
+    "semver": "^7.8.6",
+    "effect": "^3.22.1",
+    "deepmerge-ts": "^8.0.0",
+    "vite": "^6.4.6"
+  }
+}

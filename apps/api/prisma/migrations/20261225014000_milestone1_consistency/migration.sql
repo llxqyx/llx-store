@@ -1,0 +1,11 @@
+ALTER TABLE "FinanceLedgerEntry" ADD COLUMN "accountId" TEXT, ADD COLUMN "businessKey" TEXT, ADD COLUMN "referenceType" TEXT, ADD COLUMN "referenceId" TEXT, ADD COLUMN "originalEntryId" TEXT, ADD COLUMN "direction" TEXT, ADD COLUMN "postedAt" TIMESTAMP(3), ADD COLUMN "reversedAt" TIMESTAMP(3), ADD COLUMN "balanceAfterMinor" INTEGER;
+CREATE UNIQUE INDEX "FinanceLedgerEntry_tenantId_businessKey_key" ON "FinanceLedgerEntry"("tenantId","businessKey");
+CREATE INDEX "FinanceLedgerEntry_tenantId_accountId_createdAt_idx" ON "FinanceLedgerEntry"("tenantId","accountId","createdAt");
+CREATE INDEX "FinanceLedgerEntry_tenantId_referenceType_referenceId_idx" ON "FinanceLedgerEntry"("tenantId","referenceType","referenceId");
+ALTER TABLE "FundSplit" ADD COLUMN "orderId" TEXT, ADD COLUMN "merchantName" TEXT, ADD COLUMN "costEstimated" BOOLEAN NOT NULL DEFAULT false;
+DROP INDEX IF EXISTS "FundSplit_tenantId_orderNo_key";
+CREATE UNIQUE INDEX "FundSplit_tenantId_orderNo_merchantName_key" ON "FundSplit"("tenantId","orderNo","merchantName");
+CREATE INDEX "FundSplit_tenantId_orderId_status_idx" ON "FundSplit"("tenantId","orderId","status");
+ALTER TABLE "PurchaseOrder" ADD COLUMN "productId" TEXT, ADD COLUMN "variantId" TEXT, ADD COLUMN "warehouseId" TEXT, ADD COLUMN "returnedQuantity" INTEGER NOT NULL DEFAULT 0, ADD COLUMN "currency" TEXT NOT NULL DEFAULT 'CNY', ADD COLUMN "idempotencyKey" TEXT;
+CREATE UNIQUE INDEX "PurchaseOrder_tenantId_idempotencyKey_key" ON "PurchaseOrder"("tenantId","idempotencyKey");
+CREATE INDEX "PurchaseOrder_tenantId_productId_warehouseId_idx" ON "PurchaseOrder"("tenantId","productId","warehouseId");

@@ -1,0 +1,26 @@
+{
+  "dependencies": {
+    "@llx/db-role-gate": "*",
+    "bullmq": "^6.9.2",
+    "ioredis": "^5.4.2",
+    "pg": "^8.13.1",
+    "zod": "^4.6.6"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.5",
+    "@types/pg": "^8.11.10",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.3"
+  },
+  "name": "@llx/worker",
+  "private": true,
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "dev": "tsx watch src/index.ts",
+    "start": "node dist/index.js",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "tsx --test test/reliability.test.ts test/outbox-events.test.ts"
+  },
+  "type": "module",
+  "version": "1.2.0"
+}

@@ -1,0 +1,3441 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum TenantMode {
+  INDEPENDENT
+  RESELLER
+  WHITE_LABEL
+}
+
+enum TenantStatus {
+  PENDING
+  ACTIVE
+  SUSPENDED
+}
+
+enum TenantMemberRole {
+  OWNER
+  ADMIN
+  OPERATOR
+  SUPPORT
+  FINANCE
+  FINANCE_READONLY
+}
+
+enum TenantMemberStatus {
+  INVITED
+  ACTIVE
+  DISABLED
+}
+
+enum ProductKind {
+  PHYSICAL
+  CARD_KEY
+  DIGITAL_FILE
+  MEMBERSHIP
+  SERVICE
+}
+
+enum ProductStatus {
+  DRAFT
+  ACTIVE
+  ARCHIVED
+}
+
+enum FulfillmentMode {
+  AUTO
+  MANUAL
+  SUPPLIER_API
+}
+
+enum OrderStatus {
+  PENDING_PAYMENT
+  PAID
+  PROCESSING
+  FULFILLED
+  CANCELLED
+  EXPIRED
+  REFUNDED
+  PARTIALLY_REFUNDED
+}
+
+enum PaymentStatus {
+  PENDING
+  PAID
+  FAILED
+  REFUNDED
+  PARTIALLY_REFUNDED
+}
+
+enum OutboxStatus {
+  PENDING
+  PROCESSING
+  PROCESSED
+  FAILED
+  DEAD_LETTER
+}
+
+enum JobAlertSeverity {
+  INFO
+  WARNING
+  ERROR
+  CRITICAL
+}
+
+enum JobAlertStatus {
+  OPEN
+  ACKNOWLEDGED
+  RESOLVED
+}
+
+enum UserStatus {
+  ACTIVE
+  DISABLED
+}
+
+enum AuthTokenPurpose {
+  EMAIL_VERIFICATION
+  PASSWORD_RESET
+  LOGIN_CHALLENGE
+}
+
+enum TenantCustomerStatus {
+  ACTIVE
+  BLOCKED
+}
+
+enum PlatformAdminRole {
+  SUPER_ADMIN
+  ADMIN
+  SUPPORT
+}
+
+enum PlatformAdminStatus {
+  ACTIVE
+  DISABLED
+}
+
+enum CouponType {
+  PERCENT
+  FIXED
+}
+
+enum CartStatus {
+  ACTIVE
+  CONVERTED
+  ABANDONED
+}
+
+enum PaymentProviderType {
+  MOCK
+  EPAY
+  QR_CODE
+  ALIPAY
+  WECHAT_PAY
+}
+
+/// 退款 8 态：CREATED 已预留额度待提交；SUBMITTING 已抢占提交权；
+/// PROCESSING 网关已受理；PENDING 待回调/人工确认；UNKNOWN 结果未知
+/// 待查询对账（额度继续占用）；SUCCEEDED/FAILED/CANCELLED 为终态。
+enum RefundStatus {
+  CREATED
+  SUBMITTING
+  PROCESSING
+  PENDING
+  UNKNOWN
+  SUCCEEDED
+  FAILED
+  CANCELLED
+}
+
+enum CardKeyStatus {
+  AVAILABLE
+  DELIVERED
+  REVOKED
+  EXPIRED
+}
+
+enum FulfillmentTaskStatus {
+  PENDING
+  PROCESSING
+  WAITING_MANUAL
+  WAITING_SUPPLIER
+  WAITING_SHIPMENT
+  SUCCEEDED
+  FAILED
+  ESCALATED
+}
+
+enum DeliveryStatus {
+  PENDING
+  DELIVERED
+  REVOKED
+  EXPIRED
+}
+
+enum ShipmentStatus {
+  PENDING
+  SHIPPED
+  IN_TRANSIT
+  DELIVERED
+  RETURNED
+  CANCELLED
+}
+
+enum SupplierType {
+  MOCK
+  GENERIC_API
+}
+
+enum SupplierOrderStatus {
+  PENDING
+  SUBMITTED
+  PROCESSING
+  SUCCEEDED
+  FAILED
+  CANCELLED
+}
+
+enum MembershipStatus {
+  ACTIVE
+  EXPIRED
+  REVOKED
+  PAUSED
+}
+
+enum PluginType {
+  TELEGRAM
+  ST_API
+  GOOGLE_OIDC
+  QQ_LOGIN
+  LLX_ID
+  CUSTOM
+}
+
+enum NotificationStatus {
+  PENDING
+  SENT
+  FAILED
+  SKIPPED
+}
+
+enum ResellerOrderStatus {
+  PENDING
+  PAID
+  FULFILLED
+  REFUNDED
+  CANCELLED
+}
+
+enum SettlementEntryType {
+  COMMISSION_FROZEN
+  COMMISSION_RELEASED
+  COMMISSION_REVERSED
+  WITHDRAWAL_HOLD
+  WITHDRAWAL_PAID
+  WITHDRAWAL_REJECTED
+  ADJUSTMENT
+}
+
+enum SettlementEntryStatus {
+  FROZEN
+  AVAILABLE
+  PAID
+  REVERSED
+  REJECTED
+}
+
+enum WithdrawalStatus {
+  PENDING
+  APPROVED
+  PAID
+  REJECTED
+  CANCELLED
+}
+
+enum WebhookStatus {
+  RECEIVED
+  PROCESSED
+  REJECTED
+  DUPLICATE
+}
+
+/// 扫码支付子状态机（仅 QR_CODE 支付单非空；Payment.status 仍为账务主状态）。
+/// USER_SUBMITTED=客户已提交凭证待核验；VERIFYING=监听设备/管理员核验中；
+/// REVIEW_REQUIRED=金额/备注/过期等不一致转人工；CONFIRMED/REJECTED/EXPIRED
+/// 与主状态联动，合法流转见 src/qr-payment-service.ts 与迁移 CHECK 约束。
+enum QrPaymentState {
+  AWAITING_SUBMISSION
+  USER_SUBMITTED
+  VERIFYING
+  REVIEW_REQUIRED
+  CONFIRMED
+  REJECTED
+  EXPIRED
+}
+
+enum QrListenerDeviceStatus {
+  ACTIVE
+  REVOKED
+}
+
+enum QrCallbackOutcome {
+  RECEIVED
+  CONFIRMED
+  REVIEW_REQUIRED
+  REJECTED
+  DUPLICATE
+}
+
+enum DomainType {
+  SYSTEM_SUBDOMAIN
+  CUSTOM
+  EXTERNAL
+}
+
+enum DomainVerificationStatus {
+  UNVERIFIED
+  PENDING
+  VERIFIED
+  FAILED
+  EXPIRED
+}
+
+enum DomainStatus {
+  PENDING_REVIEW
+  PENDING_DNS
+  ACTIVE
+  FROZEN
+  UNBOUND
+  REJECTED
+  EXPIRED
+}
+
+enum DomainSslStatus {
+  UNKNOWN
+  PENDING
+  VALID
+  EXPIRING
+  EXPIRED
+  INVALID
+}
+
+enum DomainDnsStatus {
+  UNKNOWN
+  NOT_CONFIGURED
+  OK
+  MISMATCH
+  NOT_FOUND
+  ERROR
+}
+
+enum DomainTransferStatus {
+  NONE
+  PENDING
+  APPROVED
+  REJECTED
+  CANCELLED
+}
+
+model Tenant {
+  id              String       @id @default(cuid())
+  slug            String       @unique
+  name            String
+  mode            TenantMode
+  parentTenantId  String?
+  description     String?
+  avatarUrl       String?
+  inviteCode      String?      @unique
+  hierarchyPath   String       @default("/")
+  depth           Int          @default(0)
+  status          TenantStatus @default(PENDING)
+  defaultCurrency String       @default("CNY") @db.VarChar(3)
+  timezone        String       @default("Asia/Shanghai")
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+
+  domains                TenantDomain[]
+  members                TenantMember[]
+  customers              TenantCustomer[]
+  settings               TenantSetting[]
+  categories             Category[]
+  products               Product[]
+  productImages          ProductImage[]
+  productVariants        ProductVariant[]
+  coupons                Coupon[]
+  carts                  Cart[]
+  cartItems              CartItem[]
+  addresses              CustomerAddress[]
+  paymentProviders       PaymentProviderConfig[]
+  refunds                Refund[]
+  paymentLogs            PaymentLog[]
+  webhookEvents          WebhookEvent[]
+  qrListenerDevices      QrListenerDevice[]
+  qrCallbackEvents       QrCallbackEvent[]
+  qrCallbackNonces       QrCallbackNonce[]
+  orderEvents            OrderEvent[]
+  deliveries             Delivery[]
+  shipments              Shipment[]
+  fulfillmentTasks       FulfillmentTask[]
+  membershipPlans        MembershipPlan[]
+  memberships            Membership[]
+  entitlements           Entitlement[]
+  plugins                Plugin[]
+  pluginLogs             PluginLog[]
+  notifications          Notification[]
+  supplierOrders         SupplierOrder[]
+  orders                 Order[]
+  orderItems             OrderItem[]
+  payments               Payment[]
+  auditLogs              AuditLog[]
+  outboxEvents           OutboxEvent[]
+  inventoryLedger        InventoryLedger[]
+  cardKeys               CardKey[]
+  digitalAssets          DigitalAsset[]
+  suppliers              Supplier[]
+  supplierProducts       SupplierProduct[]
+  brand                  TenantBrand?
+  parentTenant           Tenant?                     @relation("TenantParent", fields: [parentTenantId], references: [id], onDelete: Restrict)
+  childTenants           Tenant[]                    @relation("TenantParent")
+  centralCatalogProducts CentralCatalogProduct[]     @relation("CentralCatalogOwner")
+  resellerListings       ResellerListing[]
+  resellerOrders         ResellerOrder[]
+  settlementEntries      SettlementEntry[]
+  withdrawalRequests     WithdrawalRequest[]
+  merchants              Merchant[]
+  merchantSettlements    MerchantSettlement[]
+  merchantWithdrawals    MerchantWithdrawal[]
+  merchantOrderNotes     MerchantOrderNote[]
+  jobDeadLetters         JobDeadLetter[]
+  jobAlerts              JobAlert[]
+  storageAssets          StorageAsset[]
+  commerceSettings       TenantCommerceSettings?
+  shippingRules          ShippingRule[]
+  invoiceRequests        InvoiceRequest[]
+  refundClawbacks        RefundClawback[]
+  supportTickets         SupportTicket[]
+  supportTicketMessages  SupportTicketMessage[]
+  afterSalesRequests     AfterSalesRequest[]
+  productReviews         ProductReview[]
+  favorites              Favorite[]
+  pointAccounts          PointAccount[]
+  pointEntries           PointEntry[]
+  exchangeRates          ExchangeRate[]
+  productTranslations    ProductTranslation[]
+  categoryTranslations   CategoryTranslation[]
+  marketingCampaigns     MarketingCampaign[]
+  groupBuys              GroupBuy[]
+  groupBuyMembers        GroupBuyMember[]
+  bargains               Bargain[]
+  bargainHelps           BargainHelp[]
+  lotteries              Lottery[]
+  lotteryPrizes          LotteryPrize[]
+  lotteryDraws           LotteryDraw[]
+  storeSubscription      StoreSubscription?
+  storeApplications      StoreApplication[]          @relation("StoreApplicationParent")
+  createdFromApplication StoreApplication?           @relation("StoreApplicationCreatedTenant")
+  platformOrders         PlatformSubscriptionOrder[]
+  subscriptionReminders  SubscriptionReminder[]
+
+  @@index([parentTenantId, status])
+  @@index([hierarchyPath])
+}
+
+model TenantDomain {
+  id                         String                   @id @default(cuid())
+  tenantId                   String
+  hostname                   String                   @unique
+  domainType                 DomainType               @default(CUSTOM)
+  // verified / verificationToken 为历史兼容列：新代码只写 verificationStatus 与
+  // verificationTokenHash，verificationToken 不再写入明文（迁移时清空存量明文）。
+  verified                   Boolean                  @default(false)
+  verificationToken          String?
+  verificationTokenHash      String?
+  verificationTokenExpiresAt DateTime?
+  verificationStatus         DomainVerificationStatus @default(UNVERIFIED)
+  domainStatus               DomainStatus             @default(PENDING_DNS)
+  isPrimary                  Boolean                  @default(false)
+  verificationMethod         String                   @default("DNS_TXT")
+  verifiedAt                 DateTime?
+  activatedAt                DateTime?
+  expiresAt                  DateTime?
+  lastCheckedAt              DateTime?
+  lastDnsStatus              DomainDnsStatus          @default(UNKNOWN)
+  lastDnsCheckedAt           DateTime?
+  lastDnsDetail              Json?
+  sslStatus                  DomainSslStatus          @default(UNKNOWN)
+  sslExpiresAt               DateTime?
+  sslIssuer                  String?
+  sslLastCheckedAt           DateTime?
+  lastSslDetail              Json?
+  seoTitle                   String?
+  seoDescription             String?
+  seoKeywords                String?
+  faviconUrl                 String?
+  shareImageUrl              String?
+  notFoundTitle              String?
+  notFoundBody               String?
+  redirectToDomainId         String?
+  redirectStatusCode         Int                      @default(301)
+  requestedByUserId          String?
+  reviewedByUserId           String?
+  reviewedAt                 DateTime?
+  reviewNote                 String?
+  frozenAt                   DateTime?
+  frozenReason               String?
+  unboundAt                  DateTime?
+  transferToTenantId         String?
+  transferStatus             DomainTransferStatus     @default(NONE)
+  transferRequestedAt        DateTime?
+  transferReviewedByUserId   String?
+  transferReviewedAt         DateTime?
+  transferNote               String?
+  createdAt                  DateTime                 @default(now())
+  updatedAt                  DateTime                 @updatedAt
+  tenant                     Tenant                   @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  redirectToDomain           TenantDomain?            @relation("DomainRedirect", fields: [redirectToDomainId], references: [id], onDelete: SetNull)
+  redirectFromDomains        TenantDomain[]           @relation("DomainRedirect")
+  events                     DomainEvent[]
+
+  @@unique([tenantId, id])
+  @@index([tenantId, verified])
+  @@index([tenantId, domainStatus])
+  @@index([tenantId, isPrimary])
+  @@index([domainStatus, verificationStatus])
+  @@index([sslStatus, sslExpiresAt])
+  @@index([expiresAt])
+}
+
+/// 平台域名策略（单例，id 恒为 1，由迁移 CHECK 约束保证）。
+/// 无 RLS：与 PlatformAuditLog 相同，授权由 API 层平台权限校验负责。
+model DomainPolicy {
+  id                        Int      @id @default(1)
+  systemDomainSuffix        String?
+  allowSystemSubdomain      Boolean  @default(true)
+  allowCustomDomains        Boolean  @default(true)
+  allowExternalDomains      Boolean  @default(true)
+  requireReview             Boolean  @default(true)
+  maxDomainsPerTenant       Int      @default(10)
+  maxCustomDomainsPerTenant Int      @default(5)
+  reservedWords             String[] @default([])
+  verificationTokenTtlHours Int      @default(72)
+  sslExpiryWarningDays      Int      @default(30)
+  domainExpiryWarningDays   Int      @default(30)
+  redirectOldDomains        Boolean  @default(true)
+  updatedByUserId           String?
+  createdAt                 DateTime @default(now())
+  updatedAt                 DateTime @updatedAt
+}
+
+/// 申请分站可选系统域名后缀：总部后台增删、启停、设默认、排序，
+/// 客户申请时从启用列表中选择，提交由服务端按本表校验。
+/// 默认 seed example.com。无 RLS（同 DomainPolicy 平台配置先例），
+/// 写入由平台权限校验负责；删除/停用不影响已分配的历史域名。
+model SystemDomainSuffix {
+  id              String   @id @default(cuid())
+  suffix          String   @unique
+  enabled         Boolean  @default(true)
+  isDefault       Boolean  @default(false)
+  sortOrder       Int      @default(0)
+  createdByUserId String?
+  updatedByUserId String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@index([enabled, sortOrder])
+}
+
+/// 域名生命周期事件（审计补充）：tenantId 为事件发生时的租户快照，
+/// 域名转移后历史事件仍归原租户可见；RLS 按 tenantId 隔离。
+model DomainEvent {
+  id         String       @id @default(cuid())
+  tenantId   String
+  domainId   String
+  eventType  String
+  actorType  String       @default("USER")
+  actorId    String?
+  fromStatus String?
+  toStatus   String?
+  detail     Json?
+  createdAt  DateTime     @default(now())
+  domain     TenantDomain @relation(fields: [domainId], references: [id], onDelete: Restrict)
+
+  @@index([tenantId, createdAt])
+  @@index([domainId, createdAt])
+  @@index([eventType, createdAt])
+}
+
+model TenantMember {
+  id              String             @id @default(cuid())
+  tenantId        String
+  userId          String?
+  email           String
+  role            TenantMemberRole   @default(OPERATOR)
+  status          TenantMemberStatus @default(INVITED)
+  invitedByUserId String?
+  acceptedAt      DateTime?
+  createdAt       DateTime           @default(now())
+  updatedAt       DateTime           @updatedAt
+  tenant          Tenant             @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  user            User?              @relation("TenantMemberUser", fields: [userId], references: [id], onDelete: Restrict)
+  invitedBy       User?              @relation("TenantMemberInviter", fields: [invitedByUserId], references: [id], onDelete: SetNull)
+
+  @@unique([tenantId, email])
+  @@unique([tenantId, userId])
+  @@unique([tenantId, id])
+  @@index([tenantId, status])
+  @@index([userId, status])
+}
+
+model TenantSetting {
+  id        String   @id @default(cuid())
+  tenantId  String
+  key       String
+  value     Json
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  tenant    Tenant   @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+
+  @@unique([tenantId, key])
+  @@unique([tenantId, id])
+}
+
+model Category {
+  id          String     @id @default(cuid())
+  tenantId    String
+  parentId    String?
+  slug        String
+  name        String
+  description String?
+  imageUrl    String?
+  sortOrder   Int        @default(0)
+  active      Boolean    @default(true)
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+  tenant      Tenant     @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  parent      Category?  @relation("CategoryTree", fields: [tenantId, parentId], references: [tenantId, id], onDelete: Restrict)
+  children    Category[] @relation("CategoryTree")
+  products    Product[]
+
+  translations CategoryTranslation[]
+
+  @@unique([tenantId, slug])
+  @@unique([tenantId, id])
+  @@index([tenantId, active, sortOrder])
+}
+
+model Product {
+  id                     String                  @id @default(cuid())
+  tenantId               String
+  /// 商家归属：NULL = 店铺自营；非空 = 平台内入驻商家商品（商家≠分站，
+  /// 商家不拥有租户/域名/后台）。商家工作台只能操作 merchantId 为本人的商品。
+  merchantId             String?
+  categoryId             String?
+  sku                    String
+  slug                   String
+  name                   String
+  description            String?
+  kind                   ProductKind
+  fulfillmentMode        FulfillmentMode
+  status                 ProductStatus           @default(DRAFT)
+  priceMinor             Int
+  compareAtPriceMinor    Int?
+  currency               String                  @default("CNY") @db.VarChar(3)
+  stock                  Int                     @default(0)
+  weightGrams            Int                     @default(1000)
+  reservedStock          Int                     @default(0)
+  sortOrder              Int                     @default(0)
+  createdAt              DateTime                @default(now())
+  updatedAt              DateTime                @updatedAt
+  tenant                 Tenant                  @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  merchant               Merchant?               @relation(fields: [tenantId, merchantId], references: [tenantId, id], onDelete: Restrict)
+  category               Category?               @relation(fields: [tenantId, categoryId], references: [tenantId, id], onDelete: Restrict)
+  images                 ProductImage[]
+  variants               ProductVariant[]
+  cartItems              CartItem[]
+  orderItems             OrderItem[]
+  inventoryLedger        InventoryLedger[]
+  cardKeys               CardKey[]
+  digitalAssets          DigitalAsset[]
+  supplierProducts       SupplierProduct[]
+  membershipPlans        MembershipPlan[]
+  centralCatalogProducts CentralCatalogProduct[]
+  resellerListings       ResellerListing[]
+
+  reviews   ProductReview[]
+  favorites Favorite[]
+
+  translations ProductTranslation[]
+
+  campaigns MarketingCampaign[]
+
+  groupBuys GroupBuy[]
+  bargains  Bargain[]
+
+  @@unique([tenantId, sku])
+  @@unique([tenantId, slug])
+  @@unique([tenantId, id])
+  @@index([tenantId, status, createdAt])
+  @@index([tenantId, categoryId, status])
+  @@index([tenantId, merchantId, status])
+}
+
+model Order {
+  id                  String               @id @default(cuid())
+  tenantId            String
+  userId              String?
+  tenantCustomerId    String?
+  couponId            String?
+  couponCode          String?
+  accessTokenHash     String?
+  orderNo             String
+  email               String
+  shippingAddress     Json?
+  status              OrderStatus          @default(PENDING_PAYMENT)
+  subtotalMinor       Int
+  discountMinor       Int                  @default(0)
+  shippingMinor       Int                  @default(0)
+  taxMinor            Int                  @default(0)
+  pointsUsed          Int                  @default(0)
+  pointsDiscountMinor Int                  @default(0)
+  pointsEarned        Int                  @default(0)
+  campaignId          String?
+  campaignQuantity    Int                  @default(0)
+  sourceType          String?
+  sourceId            String?
+  shippingRuleName    String?
+  taxRateBps          Int                  @default(0)
+  pricesIncludeTax    Boolean              @default(true)
+  totalMinor          Int
+  currency            String               @db.VarChar(3)
+  baseCurrency        String               @default("CNY") @db.VarChar(3)
+  exchangeRateMicro   Int                  @default(1000000)
+  locale              String               @default("zh-CN")
+  idempotencyKey      String
+  requestHash         String
+  expiresAt           DateTime?
+  paidAt              DateTime?
+  cancelledAt         DateTime?
+  createdAt           DateTime             @default(now())
+  updatedAt           DateTime             @updatedAt
+  tenant              Tenant               @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  user                User?                @relation(fields: [userId], references: [id], onDelete: SetNull)
+  tenantCustomer      TenantCustomer?      @relation(fields: [tenantId, tenantCustomerId], references: [tenantId, id], onDelete: Restrict)
+  coupon              Coupon?              @relation(fields: [tenantId, couponId], references: [tenantId, id], onDelete: Restrict)
+  items               OrderItem[]
+  payments            Payment[]
+  refunds             Refund[]
+  orderEvents         OrderEvent[]
+  deliveries          Delivery[]
+  shipments           Shipment[]
+  fulfillmentTasks    FulfillmentTask[]
+  membershipPlans     MembershipPlan[]
+  memberships         Membership[]
+  supportTickets      SupportTicket[]
+  afterSalesRequests  AfterSalesRequest[]
+  entitlements        Entitlement[]
+  plugins             Plugin[]
+  pluginLogs          PluginLog[]
+  notifications       Notification[]
+  supplierOrders      SupplierOrder[]
+  invoiceRequest      InvoiceRequest?
+  refundClawbacks     RefundClawback[]
+  resellerOrders      ResellerOrder[]
+  merchantSettlements MerchantSettlement[]
+  merchantOrderNotes  MerchantOrderNote[]
+  storageAssets       StorageAsset[]
+
+  @@unique([tenantId, orderNo])
+  @@unique([tenantId, idempotencyKey])
+  @@unique([tenantId, id])
+  @@index([tenantId, status, createdAt])
+  @@index([tenantId, email, createdAt])
+}
+
+model OrderItem {
+  id              String           @id @default(cuid())
+  tenantId        String
+  orderId         String
+  productId       String
+  /// 下单时商品商家归属快照：商品后续改归属/下架不影响历史订单与结算归属。
+  /// 存量行为 NULL 时按 Product.merchantId 回退判定（见 merchant-service）。
+  merchantId      String?
+  variantId       String?
+  productSku      String
+  productName     String
+  variantName     String?
+  productKind     ProductKind
+  fulfillmentMode FulfillmentMode
+  quantity        Int
+  unitPriceMinor  Int
+  lineTotalMinor  Int
+  createdAt       DateTime         @default(now())
+  tenant          Tenant           @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  order           Order            @relation(fields: [tenantId, orderId], references: [tenantId, id], onDelete: Cascade)
+  product         Product          @relation(fields: [tenantId, productId], references: [tenantId, id], onDelete: Restrict)
+  merchant        Merchant?        @relation(fields: [tenantId, merchantId], references: [tenantId, id], onDelete: Restrict)
+  variant         ProductVariant?  @relation(fields: [tenantId, variantId], references: [tenantId, id], onDelete: Restrict)
+  cardKeys        CardKey[]
+  deliveries      Delivery[]
+  fulfillmentTask FulfillmentTask?
+  supplierOrders  SupplierOrder[]
+  memberships     Membership[]
+
+  @@unique([tenantId, id])
+  @@index([tenantId, orderId])
+  @@index([tenantId, productId])
+  @@index([tenantId, merchantId, orderId])
+}
+
+model Payment {
+  id                        String                 @id @default(cuid())
+  tenantId                  String
+  orderId                   String
+  providerConfigId          String?
+  provider                  String
+  method                    String?
+  providerTradeId           String?
+  amountMinor               Int
+  refundedMinor             Int                    @default(0)
+  currency                  String                 @db.VarChar(3)
+  status                    PaymentStatus          @default(PENDING)
+  idempotencyKey            String
+  checkoutUrl               String?
+  /// 历史外部截图链接：新提交一律走私有 StorageAsset（qrProofAssetId），
+  /// 本列仅保留存量展示，接口不再接受新写入。
+  qrProofUrl                String?
+  qrReference               String?
+  qrReviewNote              String?
+  qrReviewedAt              DateTime?
+  qrState                   QrPaymentState?
+  qrProofAssetId            String?
+  qrSubmittedAt             DateTime?
+  /// 状态机 CAS 版本：每次 qrState 流转递增，条件更新防并发双确认。
+  qrStateVersion            Int                    @default(0)
+  qrVerifyClaimedAt         DateTime?
+  qrVerifyClaimedByDeviceId String?
+  qrLastCallbackAt          DateTime?
+  failureCode               String?
+  failureMessage            String?
+  expiresAt                 DateTime?
+  paidAt                    DateTime?
+  createdAt                 DateTime               @default(now())
+  updatedAt                 DateTime               @updatedAt
+  tenant                    Tenant                 @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  order                     Order                  @relation(fields: [tenantId, orderId], references: [tenantId, id], onDelete: Restrict)
+  providerConfig            PaymentProviderConfig? @relation(fields: [tenantId, providerConfigId], references: [tenantId, id], onDelete: Restrict)
+  qrProofAsset              StorageAsset?          @relation("PaymentQrProof", fields: [tenantId, qrProofAssetId], references: [tenantId, id], onDelete: Restrict)
+  qrVerifyClaimedByDevice   QrListenerDevice?      @relation("PaymentQrVerifyClaim", fields: [tenantId, qrVerifyClaimedByDeviceId], references: [tenantId, id], onDelete: Restrict)
+  refunds                   Refund[]
+  logs                      PaymentLog[]
+  qrCallbackEvents          QrCallbackEvent[]
+  // qrReference 为客户自报值不做唯一约束（重复自报转 REVIEW_REQUIRED）；
+  // 状态联动 CHECK 与回调已确认流水部分唯一索引在迁移 SQL 中表达，见
+  // 20261226060000_qr_payment_state_machine。
+
+  @@unique([tenantId, idempotencyKey])
+  @@unique([provider, providerTradeId])
+  @@unique([tenantId, id])
+  @@index([tenantId, orderId, status])
+  @@index([tenantId, qrState, qrSubmittedAt])
+  @@index([tenantId, qrReference])
+}
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  tenantId   String
+  actorType  String
+  actorId    String?
+  action     String
+  targetType String
+  targetId   String?
+  detail     Json?
+  createdAt  DateTime @default(now())
+  tenant     Tenant   @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, createdAt])
+  @@index([tenantId, targetType, targetId])
+}
+
+model OutboxEvent {
+  id            String       @id @default(cuid())
+  tenantId      String
+  aggregateType String
+  aggregateId   String
+  eventType     String
+  /// 账务事件去重键（如 order-paid:{orderId}）：唯一约束兜底防重复入账事件；
+  /// 存量与未设键事件为 NULL，PostgreSQL 唯一索引下互不冲突。
+  dedupeKey     String?
+  payload       Json
+  status        OutboxStatus @default(PENDING)
+  attempts      Int          @default(0)
+  availableAt   DateTime     @default(now())
+  claimedAt     DateTime?
+  lockedBy      String?
+  processedAt   DateTime?
+  lastError     String?
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+  tenant        Tenant       @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, dedupeKey])
+  @@index([status, availableAt])
+  @@index([tenantId, aggregateType, aggregateId])
+}
+
+model InventoryLedger {
+  id            String          @id @default(cuid())
+  tenantId      String
+  productId     String
+  variantId     String?
+  deltaStock    Int             @default(0)
+  deltaReserved Int             @default(0)
+  reason        String
+  referenceType String?
+  referenceId   String?
+  createdAt     DateTime        @default(now())
+  tenant        Tenant          @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  product       Product         @relation(fields: [tenantId, productId], references: [tenantId, id], onDelete: Restrict)
+  variant       ProductVariant? @relation(fields: [tenantId, variantId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, productId, createdAt])
+}
+
+model User {
+  id                 String     @id @default(cuid())
+  email              String     @unique
+  passwordHash       String?
+  displayName        String?
+  // 后台个人设置（本人可编辑；email 为登录用户名，不可经个人设置修改）。
+  // avatarUrl 只能由头像上传完成流程写入已校验的公开资产地址，
+  // 个人设置接口不接受任意 URL，避免绕过上传安全校验。
+  avatarUrl          String?
+  bio                String?
+  phone              String?
+  locale             String     @default("zh-CN")
+  timezone           String     @default("Asia/Shanghai")
+  notificationPrefs  Json?
+  status             UserStatus @default(ACTIVE)
+  emailVerifiedAt    DateTime?
+  lastLoginAt        DateTime?
+  mfaEnabled         Boolean    @default(false)
+  mfaSecretEncrypted String?
+  mfaEnabledAt       DateTime?
+  createdAt          DateTime   @default(now())
+  updatedAt          DateTime   @updatedAt
+
+  identities         UserIdentity[]
+  sessions           Session[]
+  authTokens         AuthToken[]
+  tenantCustomers    TenantCustomer[]
+  tenantMembers      TenantMember[]        @relation("TenantMemberUser")
+  invitedMembers     TenantMember[]        @relation("TenantMemberInviter")
+  platformAdmin      PlatformAdmin?
+  orders             Order[]
+  memberships        Membership[]
+  notifications      Notification[]
+  avatarAssets       UserAvatarAsset[]
+  mfaRecoveryCodes   UserMfaRecoveryCode[]
+  mfaTotpUses        MfaTotpUse[]
+  passkeys           PasskeyCredential[]
+  webauthnChallenges WebAuthnChallenge[]
+
+  supportTickets     SupportTicket[]
+  afterSalesRequests AfterSalesRequest[]
+
+  productReviews ProductReview[]
+  favorites      Favorite[]
+  pointAccounts  PointAccount[]
+
+  ledGroupBuys        GroupBuy[]                  @relation("GroupLeader")
+  groupBuyMemberships GroupBuyMember[]
+  bargains            Bargain[]                   @relation("BargainOwner")
+  bargainHelps        BargainHelp[]               @relation("BargainHelper")
+  lotteryDraws        LotteryDraw[]
+  storeApplications   StoreApplication[]
+  merchants           Merchant[]
+  platformOrders      PlatformSubscriptionOrder[]
+
+  @@index([status, createdAt])
+}
+
+model UserIdentity {
+  id              String   @id @default(cuid())
+  userId          String
+  provider        String
+  providerSubject String
+  email           String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerSubject])
+  @@index([userId, provider])
+}
+
+model Session {
+  id         String    @id @default(cuid())
+  userId     String
+  tokenHash  String    @unique
+  expiresAt  DateTime
+  revokedAt  DateTime?
+  lastSeenAt DateTime  @default(now())
+  ipHash     String?
+  userAgent  String?
+  createdAt  DateTime  @default(now())
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, expiresAt])
+  @@index([userId, createdAt])
+  @@index([expiresAt, revokedAt])
+}
+
+model AuthToken {
+  id        String           @id @default(cuid())
+  userId    String
+  purpose   AuthTokenPurpose
+  tokenHash String           @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime         @default(now())
+  user      User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, purpose, expiresAt])
+}
+
+model TenantCustomer {
+  id            String               @id @default(cuid())
+  tenantId      String
+  userId        String
+  displayName   String?
+  phone         String?
+  status        TenantCustomerStatus @default(ACTIVE)
+  lastSeenAt    DateTime?
+  createdAt     DateTime             @default(now())
+  updatedAt     DateTime             @updatedAt
+  tenant        Tenant               @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  user          User                 @relation(fields: [userId], references: [id], onDelete: Restrict)
+  carts         Cart[]
+  addresses     CustomerAddress[]
+  orders        Order[]
+  memberships   Membership[]
+  entitlements  Entitlement[]
+  notifications Notification[]
+
+  supportTickets     SupportTicket[]
+  afterSalesRequests AfterSalesRequest[]
+
+  @@unique([tenantId, userId])
+  @@unique([tenantId, id])
+  @@index([tenantId, status, createdAt])
+  @@index([userId, status])
+}
+
+model PlatformAdmin {
+  id        String              @id @default(cuid())
+  userId    String              @unique
+  role      PlatformAdminRole   @default(ADMIN)
+  status    PlatformAdminStatus @default(ACTIVE)
+  createdAt DateTime            @default(now())
+  updatedAt DateTime            @updatedAt
+  user      User                @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@index([status, role])
+}
+
+model PlatformAuditLog {
+  id         String   @id @default(cuid())
+  actorType  String
+  actorId    String?
+  action     String
+  targetType String
+  targetId   String?
+  detail     Json?
+  createdAt  DateTime @default(now())
+
+  @@index([createdAt])
+  @@index([targetType, targetId])
+  @@index([action, targetId, createdAt])
+  @@index([action, createdAt])
+}
+
+/// 登录审计聚合归档：auth.login_failed / auth.login_risk 等高频审计
+/// 超过保留期后按天/动作/原因聚合计数再删除明细。只存计数，
+/// 不含 IP/邮箱哈希等可关联个人的字段。
+model AuthAuditArchive {
+  id        String   @id @default(cuid())
+  day       DateTime @db.Date
+  action    String
+  reason    String   @default("")
+  count     Int      @default(0)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([day, action, reason])
+  @@index([action, day])
+}
+
+model ProductImage {
+  id        String   @id @default(cuid())
+  tenantId  String
+  productId String
+  url       String
+  altText   String?
+  sortOrder Int      @default(0)
+  isPrimary Boolean  @default(false)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  tenant    Tenant   @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  product   Product  @relation(fields: [tenantId, productId], references: [tenantId, id], onDelete: Cascade)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, productId, sortOrder])
+}
+
+model ProductVariant {
+  id                  String            @id @default(cuid())
+  tenantId            String
+  productId           String
+  sku                 String
+  name                String
+  options             Json?
+  priceMinor          Int
+  compareAtPriceMinor Int?
+  stock               Int               @default(0)
+  reservedStock       Int               @default(0)
+  status              ProductStatus     @default(ACTIVE)
+  sortOrder           Int               @default(0)
+  createdAt           DateTime          @default(now())
+  updatedAt           DateTime          @updatedAt
+  tenant              Tenant            @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  product             Product           @relation(fields: [tenantId, productId], references: [tenantId, id], onDelete: Cascade)
+  cartItems           CartItem[]
+  orderItems          OrderItem[]
+  inventoryLedger     InventoryLedger[]
+  cardKeys            CardKey[]
+
+  @@unique([tenantId, sku])
+  @@unique([tenantId, id])
+  @@index([tenantId, productId, status, sortOrder])
+}
+
+model Coupon {
+  id               String     @id @default(cuid())
+  tenantId         String
+  code             String
+  name             String
+  type             CouponType
+  value            Int
+  currency         String     @default("CNY") @db.VarChar(3)
+  minSubtotalMinor Int        @default(0)
+  maxDiscountMinor Int?
+  usageLimit       Int?
+  usedCount        Int        @default(0)
+  startsAt         DateTime?
+  endsAt           DateTime?
+  active           Boolean    @default(true)
+  createdAt        DateTime   @default(now())
+  updatedAt        DateTime   @updatedAt
+  tenant           Tenant     @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  carts            Cart[]
+  orders           Order[]
+
+  @@unique([tenantId, code])
+  @@unique([tenantId, id])
+  @@index([tenantId, active, startsAt, endsAt])
+}
+
+model Cart {
+  id               String          @id @default(cuid())
+  tenantId         String
+  tenantCustomerId String?
+  guestTokenHash   String?
+  couponId         String?
+  status           CartStatus      @default(ACTIVE)
+  currency         String          @default("CNY") @db.VarChar(3)
+  expiresAt        DateTime
+  createdAt        DateTime        @default(now())
+  updatedAt        DateTime        @updatedAt
+  tenant           Tenant          @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  tenantCustomer   TenantCustomer? @relation(fields: [tenantId, tenantCustomerId], references: [tenantId, id], onDelete: Cascade)
+  coupon           Coupon?         @relation(fields: [tenantId, couponId], references: [tenantId, id], onDelete: Restrict)
+  items            CartItem[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, guestTokenHash])
+  @@index([tenantId, tenantCustomerId, status])
+  @@index([tenantId, status, expiresAt])
+}
+
+model CartItem {
+  id        String          @id @default(cuid())
+  tenantId  String
+  cartId    String
+  productId String
+  variantId String?
+  quantity  Int
+  createdAt DateTime        @default(now())
+  updatedAt DateTime        @updatedAt
+  tenant    Tenant          @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  cart      Cart            @relation(fields: [tenantId, cartId], references: [tenantId, id], onDelete: Cascade)
+  product   Product         @relation(fields: [tenantId, productId], references: [tenantId, id], onDelete: Restrict)
+  variant   ProductVariant? @relation(fields: [tenantId, variantId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([tenantId, id])
+  @@unique([cartId, productId, variantId])
+  @@index([tenantId, cartId])
+}
+
+model CustomerAddress {
+  id               String         @id @default(cuid())
+  tenantId         String
+  tenantCustomerId String
+  recipientName    String
+  phone            String
+  country          String         @default("CN") @db.VarChar(2)
+  province         String
+  city             String
+  district         String?
+  addressLine      String
+  postalCode       String?
+  isDefault        Boolean        @default(false)
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @updatedAt
+  tenant           Tenant         @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  tenantCustomer   TenantCustomer @relation(fields: [tenantId, tenantCustomerId], references: [tenantId, id], onDelete: Cascade)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, tenantCustomerId, isDefault])
+}
+
+model PaymentProviderConfig {
+  id                String              @id @default(cuid())
+  tenantId          String
+  code              String
+  name              String
+  type              PaymentProviderType
+  enabled           Boolean             @default(false)
+  merchantId        String?
+  config            Json?
+  encryptedSecret   String?
+  createdAt         DateTime            @default(now())
+  updatedAt         DateTime            @updatedAt
+  tenant            Tenant              @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  payments          Payment[]
+  webhookEvents     WebhookEvent[]
+  qrListenerDevices QrListenerDevice[]
+  qrCallbackEvents  QrCallbackEvent[]
+
+  @@unique([tenantId, code])
+  @@unique([tenantId, id])
+  @@index([tenantId, enabled, type])
+}
+
+model Refund {
+  id               String          @id @default(cuid())
+  tenantId         String
+  orderId          String
+  paymentId        String
+  providerRefundId String?
+  amountMinor      Int
+  currency         String          @db.VarChar(3)
+  reason           String?
+  status           RefundStatus    @default(CREATED)
+  idempotencyKey   String
+  /// 状态机 CAS 版本：每次状态流转递增，条件更新防并发重复提交/重复入账。
+  stateVersion     Int             @default(0)
+  attemptCount     Int             @default(0)
+  failureCode      String?
+  failureMessage   String?
+  submittedAt      DateTime?
+  completedAt      DateTime?
+  nextRetryAt      DateTime?
+  createdAt        DateTime        @default(now())
+  updatedAt        DateTime        @updatedAt
+  tenant           Tenant          @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  order            Order           @relation(fields: [tenantId, orderId], references: [tenantId, id], onDelete: Restrict)
+  payment          Payment         @relation(fields: [tenantId, paymentId], references: [tenantId, id], onDelete: Restrict)
+  clawback         RefundClawback?
+
+  @@unique([tenantId, idempotencyKey])
+  /// 同一租户内网关退款号唯一（NULL 互不冲突）：防重复退款入账兜底。
+  @@unique([tenantId, providerRefundId])
+  @@unique([tenantId, id])
+  @@index([tenantId, orderId, status])
+  @@index([tenantId, paymentId, status])
+  /// Worker 退款对账到期扫描（status + nextRetryAt）。
+  @@index([tenantId, status, nextRetryAt])
+}
+
+model PaymentLog {
+  id        String   @id @default(cuid())
+  tenantId  String
+  paymentId String?
+  level     String
+  event     String
+  message   String
+  detail    Json?
+  createdAt DateTime @default(now())
+  tenant    Tenant   @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  payment   Payment? @relation(fields: [tenantId, paymentId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, paymentId, createdAt])
+}
+
+model WebhookEvent {
+  id               String                 @id @default(cuid())
+  tenantId         String
+  providerConfigId String?
+  provider         String
+  eventId          String
+  eventType        String
+  signatureValid   Boolean
+  status           WebhookStatus          @default(RECEIVED)
+  payloadHash      String
+  detail           Json?
+  receivedAt       DateTime               @default(now())
+  processedAt      DateTime?
+  tenant           Tenant                 @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  providerConfig   PaymentProviderConfig? @relation(fields: [tenantId, providerConfigId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([tenantId, provider, eventId])
+  @@unique([tenantId, id])
+  @@index([tenantId, status, receivedAt])
+}
+
+/// 扫码支付监听设备：每台设备独立 HMAC 密钥（加密存储、只在注册/轮换时
+/// 一次性返回明文），绑定单个 QR_CODE 网关；撤销后回调与轮询一律拒绝。
+/// 取代全局共享 LISTENER_TOKEN 的确认能力（旧令牌仅保留只读轮询兼容）。
+model QrListenerDevice {
+  id               String                 @id @default(cuid())
+  tenantId         String
+  providerConfigId String
+  name             String
+  status           QrListenerDeviceStatus @default(ACTIVE)
+  /// 密钥标识：轮换递增版本并更换 keyId，旧签名立即失效。
+  keyId            String
+  encryptedSecret  String
+  secretVersion    Int                    @default(1)
+  createdById      String?
+  lastSeenAt       DateTime?
+  lastCallbackAt   DateTime?
+  rotatedAt        DateTime?
+  revokedAt        DateTime?
+  revokedById      String?
+  createdAt        DateTime               @default(now())
+  updatedAt        DateTime               @updatedAt
+  tenant           Tenant                 @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  providerConfig   PaymentProviderConfig  @relation(fields: [tenantId, providerConfigId], references: [tenantId, id], onDelete: Restrict)
+  callbackEvents   QrCallbackEvent[]
+  callbackNonces   QrCallbackNonce[]
+  claimedPayments  Payment[]              @relation("PaymentQrVerifyClaim")
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, keyId])
+  @@index([tenantId, status, createdAt])
+}
+
+/// 设备回调防重放 nonce：验签通过后与业务同事务消费，唯一约束兜底；
+/// expiresAt 后由回调路径机会性清理（保留期须大于时间戳窗口）。
+model QrCallbackNonce {
+  id        String           @id @default(cuid())
+  tenantId  String
+  deviceId  String
+  nonce     String
+  expiresAt DateTime
+  createdAt DateTime         @default(now())
+  tenant    Tenant           @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  device    QrListenerDevice @relation(fields: [tenantId, deviceId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([tenantId, deviceId, nonce])
+  @@unique([tenantId, id])
+  @@index([tenantId, expiresAt])
+}
+
+/// 设备回调事件（幂等第一层）：(tenantId, deviceId, eventId) 唯一；
+/// 已确认渠道流水号的部分唯一索引在迁移 SQL 中表达（幂等第二层）。
+/// 未通过验签/时间戳的请求不建事件行（防伪造锁死 eventId），只写审计。
+model QrCallbackEvent {
+  id               String                @id @default(cuid())
+  tenantId         String
+  deviceId         String
+  providerConfigId String
+  paymentId        String?
+  eventId          String
+  nonceHash        String
+  providerTradeId  String?
+  amountMinor      Int?
+  currency         String?               @db.VarChar(3)
+  outcome          QrCallbackOutcome     @default(RECEIVED)
+  reason           String?
+  payloadHash      String
+  signatureValid   Boolean               @default(true)
+  receivedAt       DateTime              @default(now())
+  processedAt      DateTime?
+  tenant           Tenant                @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  device           QrListenerDevice      @relation(fields: [tenantId, deviceId], references: [tenantId, id], onDelete: Restrict)
+  providerConfig   PaymentProviderConfig @relation(fields: [tenantId, providerConfigId], references: [tenantId, id], onDelete: Restrict)
+  payment          Payment?              @relation(fields: [tenantId, paymentId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([tenantId, deviceId, eventId])
+  @@unique([tenantId, id])
+  @@index([tenantId, outcome, receivedAt])
+  @@index([tenantId, paymentId, receivedAt])
+}
+
+model OrderEvent {
+  id         String       @id @default(cuid())
+  tenantId   String
+  orderId    String
+  fromStatus OrderStatus?
+  toStatus   OrderStatus
+  actorType  String
+  actorId    String?
+  reason     String?
+  detail     Json?
+  createdAt  DateTime     @default(now())
+  tenant     Tenant       @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  order      Order        @relation(fields: [tenantId, orderId], references: [tenantId, id], onDelete: Cascade)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, orderId, createdAt])
+}
+
+model CardKey {
+  id             String          @id @default(cuid())
+  tenantId       String
+  productId      String
+  variantId      String?
+  orderItemId    String?
+  encryptedValue String
+  valueHash      String
+  status         CardKeyStatus   @default(AVAILABLE)
+  expiresAt      DateTime?
+  deliveredAt    DateTime?
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+  tenant         Tenant          @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  product        Product         @relation(fields: [tenantId, productId], references: [tenantId, id], onDelete: Restrict)
+  variant        ProductVariant? @relation(fields: [tenantId, variantId], references: [tenantId, id], onDelete: Restrict)
+  orderItem      OrderItem?      @relation(fields: [tenantId, orderItemId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([tenantId, valueHash])
+  @@unique([tenantId, id])
+  @@index([tenantId, productId, variantId, status])
+  @@index([tenantId, orderItemId])
+}
+
+model DigitalAsset {
+  id             String        @id @default(cuid())
+  tenantId       String
+  productId      String
+  name           String
+  storageUrl     String
+  storageAssetId String?
+  mimeType       String?
+  sizeBytes      Int?
+  active         Boolean       @default(true)
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+  tenant         Tenant        @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  product        Product       @relation(fields: [tenantId, productId], references: [tenantId, id], onDelete: Restrict)
+  deliveries     Delivery[]
+  storageAsset   StorageAsset? @relation(fields: [tenantId, storageAssetId], references: [tenantId, id], onDelete: SetNull)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, productId, active])
+}
+
+model FulfillmentTask {
+  id             String                @id @default(cuid())
+  tenantId       String
+  orderId        String
+  orderItemId    String
+  mode           FulfillmentMode
+  status         FulfillmentTaskStatus @default(PENDING)
+  attempts       Int                   @default(0)
+  maxAttempts    Int                   @default(5)
+  nextRetryAt    DateTime?
+  assignedUserId String?
+  lastError      String?
+  detail         Json?
+  completedAt    DateTime?
+  createdAt      DateTime              @default(now())
+  updatedAt      DateTime              @updatedAt
+  tenant         Tenant                @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  order          Order                 @relation(fields: [tenantId, orderId], references: [tenantId, id], onDelete: Restrict)
+  orderItem      OrderItem             @relation(fields: [tenantId, orderItemId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([tenantId, orderItemId])
+  @@unique([tenantId, id])
+  @@index([tenantId, status, nextRetryAt])
+  @@index([tenantId, orderId])
+}
+
+model Delivery {
+  id                String         @id @default(cuid())
+  tenantId          String
+  orderId           String
+  orderItemId       String
+  digitalAssetId    String?
+  type              String
+  status            DeliveryStatus @default(PENDING)
+  encryptedContent  String?
+  downloadTokenHash String?
+  downloadExpiresAt DateTime?
+  downloadCount     Int            @default(0)
+  deliveredAt       DateTime?
+  createdAt         DateTime       @default(now())
+  updatedAt         DateTime       @updatedAt
+  tenant            Tenant         @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  order             Order          @relation(fields: [tenantId, orderId], references: [tenantId, id], onDelete: Restrict)
+  orderItem         OrderItem      @relation(fields: [tenantId, orderItemId], references: [tenantId, id], onDelete: Restrict)
+  digitalAsset      DigitalAsset?  @relation(fields: [tenantId, digitalAssetId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, orderId, status])
+  @@index([tenantId, orderItemId])
+}
+
+model Shipment {
+  id             String         @id @default(cuid())
+  tenantId       String
+  orderId        String
+  carrier        String?
+  trackingNumber String?
+  status         ShipmentStatus @default(PENDING)
+  shippedAt      DateTime?
+  deliveredAt    DateTime?
+  detail         Json?
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+  tenant         Tenant         @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  order          Order          @relation(fields: [tenantId, orderId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([tenantId, orderId])
+  @@unique([tenantId, id])
+  @@index([tenantId, status, createdAt])
+}
+
+model Supplier {
+  id              String            @id @default(cuid())
+  tenantId        String
+  code            String
+  name            String
+  type            SupplierType
+  enabled         Boolean           @default(false)
+  baseUrl         String?
+  encryptedSecret String?
+  config          Json?
+  createdAt       DateTime          @default(now())
+  updatedAt       DateTime          @updatedAt
+  tenant          Tenant            @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  products        SupplierProduct[]
+  orders          SupplierOrder[]
+
+  @@unique([tenantId, code])
+  @@unique([tenantId, id])
+  @@index([tenantId, enabled, type])
+}
+
+model SupplierProduct {
+  id             String          @id @default(cuid())
+  tenantId       String
+  supplierId     String
+  localProductId String?
+  supplierSku    String
+  name           String
+  costMinor      Int
+  currency       String          @default("CNY") @db.VarChar(3)
+  stock          Int?
+  active         Boolean         @default(true)
+  lastSyncedAt   DateTime?
+  detail         Json?
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+  tenant         Tenant          @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  supplier       Supplier        @relation(fields: [tenantId, supplierId], references: [tenantId, id], onDelete: Restrict)
+  localProduct   Product?        @relation(fields: [tenantId, localProductId], references: [tenantId, id], onDelete: Restrict)
+  supplierOrders SupplierOrder[]
+
+  @@unique([tenantId, supplierId, supplierSku])
+  @@unique([tenantId, id])
+  @@index([tenantId, localProductId, active])
+}
+
+model SupplierOrder {
+  id                String              @id @default(cuid())
+  tenantId          String
+  supplierId        String
+  supplierProductId String
+  orderId           String
+  orderItemId       String
+  supplierOrderId   String?
+  status            SupplierOrderStatus @default(PENDING)
+  quantity          Int
+  costMinor         Int
+  currency          String              @default("CNY") @db.VarChar(3)
+  attempts          Int                 @default(0)
+  lastError         String?
+  result            Json?
+  createdAt         DateTime            @default(now())
+  updatedAt         DateTime            @updatedAt
+  tenant            Tenant              @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  supplier          Supplier            @relation(fields: [tenantId, supplierId], references: [tenantId, id], onDelete: Restrict)
+  supplierProduct   SupplierProduct     @relation(fields: [tenantId, supplierProductId], references: [tenantId, id], onDelete: Restrict)
+  order             Order               @relation(fields: [tenantId, orderId], references: [tenantId, id], onDelete: Restrict)
+  orderItem         OrderItem           @relation(fields: [tenantId, orderItemId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([tenantId, orderItemId])
+  @@unique([tenantId, id])
+  @@index([tenantId, supplierId, status])
+  @@index([tenantId, orderId])
+}
+
+model MembershipPlan {
+  id           String       @id @default(cuid())
+  tenantId     String
+  productId    String?
+  code         String
+  name         String
+  durationDays Int
+  level        Int          @default(1)
+  entitlements Json?
+  active       Boolean      @default(true)
+  createdAt    DateTime     @default(now())
+  updatedAt    DateTime     @updatedAt
+  tenant       Tenant       @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  product      Product?     @relation(fields: [tenantId, productId], references: [tenantId, id], onDelete: Restrict)
+  memberships  Membership[]
+  order        Order?       @relation(fields: [orderId], references: [id])
+  orderId      String?
+
+  @@unique([tenantId, code])
+  @@unique([tenantId, id])
+  @@index([tenantId, productId, active])
+}
+
+model Membership {
+  id               String           @id @default(cuid())
+  tenantId         String
+  tenantCustomerId String
+  userId           String
+  planId           String
+  orderItemId      String?
+  source           String
+  status           MembershipStatus @default(ACTIVE)
+  startsAt         DateTime
+  expiresAt        DateTime
+  detail           Json?
+  createdAt        DateTime         @default(now())
+  updatedAt        DateTime         @updatedAt
+  tenant           Tenant           @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  tenantCustomer   TenantCustomer   @relation(fields: [tenantId, tenantCustomerId], references: [tenantId, id], onDelete: Restrict)
+  user             User             @relation(fields: [userId], references: [id], onDelete: Restrict)
+  plan             MembershipPlan   @relation(fields: [tenantId, planId], references: [tenantId, id], onDelete: Restrict)
+  orderItem        OrderItem?       @relation(fields: [tenantId, orderItemId], references: [tenantId, id], onDelete: Restrict)
+  entitlements     Entitlement[]
+  order            Order?           @relation(fields: [orderId], references: [id])
+  orderId          String?
+
+  @@unique([tenantId, id])
+  @@index([tenantId, tenantCustomerId, status, expiresAt])
+  @@index([tenantId, planId, status])
+  @@index([tenantId, orderItemId])
+}
+
+model Entitlement {
+  id               String           @id @default(cuid())
+  tenantId         String
+  tenantCustomerId String
+  membershipId     String
+  key              String
+  value            Json?
+  status           MembershipStatus @default(ACTIVE)
+  startsAt         DateTime
+  expiresAt        DateTime
+  createdAt        DateTime         @default(now())
+  updatedAt        DateTime         @updatedAt
+  tenant           Tenant           @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  tenantCustomer   TenantCustomer   @relation(fields: [tenantId, tenantCustomerId], references: [tenantId, id], onDelete: Restrict)
+  membership       Membership       @relation(fields: [tenantId, membershipId], references: [tenantId, id], onDelete: Restrict)
+  order            Order?           @relation(fields: [orderId], references: [id])
+  orderId          String?
+
+  @@unique([tenantId, membershipId, key])
+  @@unique([tenantId, id])
+  @@index([tenantId, tenantCustomerId, key, status, expiresAt])
+}
+
+model Plugin {
+  id              String         @id @default(cuid())
+  tenantId        String
+  code            String
+  name            String
+  type            PluginType
+  enabled         Boolean        @default(false)
+  config          Json?
+  encryptedSecret String?
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+  tenant          Tenant         @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  logs            PluginLog[]
+  notifications   Notification[]
+  order           Order?         @relation(fields: [orderId], references: [id])
+  orderId         String?
+
+  @@unique([tenantId, code])
+  @@unique([tenantId, id])
+  @@index([tenantId, type, enabled])
+}
+
+model PluginLog {
+  id        String   @id @default(cuid())
+  tenantId  String
+  pluginId  String?
+  level     String
+  event     String
+  message   String
+  detail    Json?
+  createdAt DateTime @default(now())
+  tenant    Tenant   @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  plugin    Plugin?  @relation(fields: [tenantId, pluginId], references: [tenantId, id], onDelete: Restrict)
+  order     Order?   @relation(fields: [orderId], references: [id])
+  orderId   String?
+
+  @@unique([tenantId, id])
+  @@index([tenantId, pluginId, createdAt])
+}
+
+model Notification {
+  id               String             @id @default(cuid())
+  tenantId         String
+  tenantCustomerId String?
+  userId           String?
+  pluginId         String?
+  channel          String
+  // ORDER / SYSTEM / MARKETING / SECURITY；发送端按收件人个人偏好过滤，
+  // SECURITY 恒开。历史行默认 SYSTEM，带 orderId 时发送端仍按 ORDER 判定。
+  category         String             @default("SYSTEM")
+  recipient        String
+  subject          String?
+  body             String
+  status           NotificationStatus @default(PENDING)
+  attempts         Int                @default(0)
+  nextAttemptAt    DateTime?
+  error            String?
+  sentAt           DateTime?
+  createdAt        DateTime           @default(now())
+  updatedAt        DateTime           @updatedAt
+  tenant           Tenant             @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  tenantCustomer   TenantCustomer?    @relation(fields: [tenantId, tenantCustomerId], references: [tenantId, id], onDelete: Restrict)
+  user             User?              @relation(fields: [userId], references: [id], onDelete: Restrict)
+  plugin           Plugin?            @relation(fields: [tenantId, pluginId], references: [tenantId, id], onDelete: Restrict)
+  order            Order?             @relation(fields: [orderId], references: [id])
+  orderId          String?
+  dedupeKey        String?            @unique
+
+  @@unique([tenantId, id])
+  @@index([tenantId, status, createdAt])
+  @@index([tenantId, tenantCustomerId, createdAt])
+}
+
+model TenantBrand {
+  id                 String   @id @default(cuid())
+  tenantId           String   @unique
+  brandName          String
+  logoUrl            String?
+  primaryColor       String   @default("#7c3aed")
+  accentColor        String   @default("#22d3ee")
+  backgroundColor    String   @default("#070b1a")
+  supportEmail       String?
+  senderName         String?
+  senderEmail        String?
+  footerTitle        String?
+  footerText         String?
+  theme              String   @default("light")
+  template           String   @default("simple")
+  backgroundImageUrl String?
+  backgroundOverlay  Int      @default(0)
+  customCss          String?
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+  tenant             Tenant   @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+
+  @@unique([tenantId, id])
+}
+
+model CentralCatalogProduct {
+  id              String            @id @default(cuid())
+  ownerTenantId   String
+  sourceProductId String?
+  sku             String
+  name            String
+  description     String?
+  kind            ProductKind
+  fulfillmentMode FulfillmentMode
+  wholesaleMinor  Int
+  suggestedMinor  Int
+  currency        String            @default("CNY") @db.VarChar(3)
+  stock           Int?
+  imageUrl        String?
+  active          Boolean           @default(true)
+  createdAt       DateTime          @default(now())
+  updatedAt       DateTime          @updatedAt
+  ownerTenant     Tenant            @relation("CentralCatalogOwner", fields: [ownerTenantId], references: [id], onDelete: Restrict)
+  sourceProduct   Product?          @relation(fields: [ownerTenantId, sourceProductId], references: [tenantId, id], onDelete: Restrict)
+  listings        ResellerListing[]
+
+  @@unique([ownerTenantId, sku])
+  @@unique([id])
+  @@index([active, kind])
+}
+
+model ResellerListing {
+  id               String                @id @default(cuid())
+  tenantId         String
+  catalogProductId String
+  localProductId   String?
+  salePriceMinor   Int
+  commissionBps    Int                   @default(0)
+  active           Boolean               @default(true)
+  createdAt        DateTime              @default(now())
+  updatedAt        DateTime              @updatedAt
+  tenant           Tenant                @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  catalogProduct   CentralCatalogProduct @relation(fields: [catalogProductId], references: [id], onDelete: Restrict)
+  localProduct     Product?              @relation(fields: [tenantId, localProductId], references: [tenantId, id], onDelete: Restrict)
+  resellerOrders   ResellerOrder[]
+
+  @@unique([tenantId, catalogProductId])
+  @@unique([tenantId, id])
+  @@index([tenantId, active])
+}
+
+model ResellerOrder {
+  id               String              @id @default(cuid())
+  tenantId         String
+  orderId          String
+  orderItemId      String
+  listingId        String
+  catalogProductId String
+  quantity         Int
+  wholesaleMinor   Int
+  saleMinor        Int
+  profitMinor      Int
+  commissionMinor  Int
+  currency         String              @default("CNY") @db.VarChar(3)
+  status           ResellerOrderStatus @default(PENDING)
+  centralStatus    String              @default("PENDING")
+  centralOrderNo   String?
+  createdAt        DateTime            @default(now())
+  updatedAt        DateTime            @updatedAt
+  tenant           Tenant              @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  order            Order               @relation(fields: [tenantId, orderId], references: [tenantId, id], onDelete: Restrict)
+  listing          ResellerListing     @relation(fields: [tenantId, listingId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([tenantId, orderItemId])
+  @@unique([tenantId, id])
+  @@index([tenantId, status, createdAt])
+  @@index([catalogProductId, status])
+}
+
+model SettlementEntry {
+  id                String                @id @default(cuid())
+  tenantId          String
+  type              SettlementEntryType
+  status            SettlementEntryStatus
+  amountMinor       Int
+  currency          String                @default("CNY") @db.VarChar(3)
+  balanceAfterMinor Int
+  referenceType     String?
+  referenceId       String?
+  description       String?
+  availableAt       DateTime?
+  createdAt         DateTime              @default(now())
+  tenant            Tenant                @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, status, createdAt])
+  @@index([tenantId, referenceType, referenceId])
+}
+
+model WithdrawalRequest {
+  id               String           @id @default(cuid())
+  tenantId         String
+  amountMinor      Int
+  currency         String           @default("CNY") @db.VarChar(3)
+  method           String
+  accountName      String
+  accountRef       String
+  status           WithdrawalStatus @default(PENDING)
+  reviewedByUserId String?
+  reviewedAt       DateTime?
+  paidAt           DateTime?
+  rejectionReason  String?
+  createdAt        DateTime         @default(now())
+  updatedAt        DateTime         @updatedAt
+  tenant           Tenant           @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, status, createdAt])
+}
+
+model UserMfaRecoveryCode {
+  id        String    @id @default(cuid())
+  userId    String
+  codeHash  String    @unique
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, usedAt])
+}
+
+/// TOTP 原子核销记录：(userId, counter) 唯一约束保证同一时间步的
+/// 代码并发提交也只能成功一次。超期行由维护任务清理（代码窗口仅 90 秒）。
+model MfaTotpUse {
+  id        String   @id @default(cuid())
+  userId    String
+  counter   Int
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, counter])
+  @@index([createdAt])
+}
+
+model JobDeadLetter {
+  id            String    @id @default(cuid())
+  tenantId      String?
+  queueName     String
+  jobName       String
+  jobId         String?
+  outboxEventId String?
+  payload       Json?
+  error         String
+  attempts      Int       @default(0)
+  status        String    @default("OPEN")
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  resolvedAt    DateTime?
+  tenant        Tenant?   @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+
+  @@index([tenantId, status, createdAt])
+  @@index([queueName, jobName, status])
+  @@index([outboxEventId])
+}
+
+model JobAlert {
+  id             String           @id @default(cuid())
+  tenantId       String?
+  severity       JobAlertSeverity @default(ERROR)
+  status         JobAlertStatus   @default(OPEN)
+  source         String
+  title          String
+  message        String
+  detail         Json?
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
+  acknowledgedAt DateTime?
+  resolvedAt     DateTime?
+  tenant         Tenant?          @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+
+  @@index([tenantId, status, severity, createdAt])
+  @@index([source, status, createdAt])
+}
+
+model PasskeyCredential {
+  id           String    @id @default(cuid())
+  userId       String
+  credentialId String    @unique
+  publicKey    String
+  counter      Int       @default(0)
+  transports   String?
+  deviceType   String?
+  backedUp     Boolean   @default(false)
+  name         String    @default("Passkey")
+  createdAt    DateTime  @default(now())
+  lastUsedAt   DateTime?
+  user         User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+}
+
+model WebAuthnChallenge {
+  id        String   @id @default(cuid())
+  userId    String?
+  purpose   String
+  challenge String
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  user      User?    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, purpose, expiresAt])
+  @@index([expiresAt])
+}
+
+model StorageAsset {
+  id              String         @id @default(cuid())
+  tenantId        String
+  kind            String
+  visibility      String         @default("PRIVATE")
+  status          String         @default("PENDING")
+  scanStatus      String         @default("NOT_SCANNED")
+  bucket          String?
+  objectKey       String         @unique
+  originalName    String
+  contentType     String
+  sizeBytes       Int
+  sha256          String?
+  publicUrl       String?
+  createdById     String?
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+  tenant          Tenant         @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  digitalAssets   DigitalAsset[]
+  qrProofPayments Payment[]      @relation("PaymentQrProof")
+  order           Order?         @relation(fields: [orderId], references: [id])
+  orderId         String?
+
+  @@unique([tenantId, id])
+  @@index([tenantId, kind, status, createdAt])
+}
+
+/// 后台个人头像资产：归属用户本人而非店铺，总部管理员无店铺上下文
+/// 也可上传。只能经个人设置声明 -> 直传 -> 完成校验（魔数、病毒扫描
+/// fail-closed、重编码剥离 EXIF）后进入 READY 并写入 User.avatarUrl；
+/// 接口不接受任意 URL，他人资产不可挪用。visibility 恒为 PUBLIC，
+/// 但只有 READY 行可经公开接口读取，PENDING/PENDING_SCAN/REJECTED 不公开。
+model UserAvatarAsset {
+  id           String   @id @default(cuid())
+  userId       String
+  status       String   @default("PENDING")
+  scanStatus   String   @default("NOT_SCANNED")
+  bucket       String?
+  objectKey    String   @unique
+  originalName String
+  contentType  String
+  sizeBytes    Int
+  sha256       String?
+  publicUrl    String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+  user         User     @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@index([userId, status, createdAt])
+}
+
+model TenantCommerceSettings {
+  id                         String   @id @default(cuid())
+  tenantId                   String   @unique
+  shippingEnabled            Boolean  @default(true)
+  defaultShippingMinor       Int      @default(800)
+  freeShippingThresholdMinor Int?     @default(9900)
+  shippingPerKgMinor         Int      @default(200)
+  remoteProvinces            Json?
+  remoteSurchargeMinor       Int      @default(1500)
+  taxEnabled                 Boolean  @default(false)
+  taxRateBps                 Int      @default(600)
+  pricesIncludeTax           Boolean  @default(true)
+  taxOnShipping              Boolean  @default(true)
+  invoiceEnabled             Boolean  @default(true)
+  defaultLocale              String   @default("zh-CN")
+  enabledLocales             Json?
+  baseCurrency               String   @default("CNY") @db.VarChar(3)
+  enabledCurrencies          Json?
+  createdAt                  DateTime @default(now())
+  updatedAt                  DateTime @updatedAt
+  tenant                     Tenant   @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+}
+
+model ShippingRule {
+  id                 String   @id @default(cuid())
+  tenantId           String
+  name               String
+  country            String?
+  province           String?
+  baseMinor          Int
+  freeThresholdMinor Int?
+  perKgMinor         Int      @default(0)
+  priority           Int      @default(0)
+  active             Boolean  @default(true)
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+  tenant             Tenant   @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, active, priority])
+}
+
+model InvoiceRequest {
+  id          String    @id @default(cuid())
+  tenantId    String
+  orderId     String    @unique
+  type        String
+  title       String
+  taxId       String?
+  email       String
+  amountMinor Int
+  currency    String    @db.VarChar(3)
+  status      String    @default("PENDING")
+  invoiceNo   String?
+  fileUrl     String?
+  note        String?
+  issuedAt    DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  tenant      Tenant    @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  order       Order     @relation(fields: [tenantId, orderId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, orderId])
+  @@index([tenantId, status, createdAt])
+}
+
+model RefundClawback {
+  id                      String   @id @default(cuid())
+  tenantId                String
+  orderId                 String
+  refundId                String   @unique
+  refundRatioBps          Int
+  fullyRefunded           Boolean
+  revokedCardKeys         Int      @default(0)
+  revokedDeliveries       Int      @default(0)
+  revokedMemberships      Int      @default(0)
+  shortenedMembershipDays Int      @default(0)
+  reversedCommissionMinor Int      @default(0)
+  pointsClawed            Int      @default(0)
+  pointsReturned          Int      @default(0)
+  detail                  Json?
+  createdAt               DateTime @default(now())
+  tenant                  Tenant   @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  order                   Order    @relation(fields: [tenantId, orderId], references: [tenantId, id], onDelete: Restrict)
+  refund                  Refund   @relation(fields: [tenantId, refundId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, refundId])
+  @@index([tenantId, orderId, createdAt])
+}
+
+enum SupportTicketStatus {
+  OPEN
+  WAITING_CUSTOMER
+  WAITING_SUPPORT
+  RESOLVED
+  CLOSED
+}
+
+enum SupportTicketPriority {
+  LOW
+  NORMAL
+  HIGH
+  URGENT
+}
+
+enum AfterSalesType {
+  REFUND_ONLY
+  RETURN_REFUND
+  EXCHANGE
+  RESEND
+  REPAIR
+  OTHER
+}
+
+enum AfterSalesStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  WAITING_RETURN
+  PROCESSING
+  COMPLETED
+  CANCELLED
+}
+
+model SupportTicket {
+  id               String                 @id @default(cuid())
+  tenantId         String
+  tenantCustomerId String?
+  userId           String
+  orderId          String?
+  subject          String
+  category         String                 @default("GENERAL")
+  priority         SupportTicketPriority  @default(NORMAL)
+  status           SupportTicketStatus    @default(OPEN)
+  assignedUserId   String?
+  lastMessageAt    DateTime               @default(now())
+  resolvedAt       DateTime?
+  createdAt        DateTime               @default(now())
+  updatedAt        DateTime               @updatedAt
+  tenant           Tenant                 @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  tenantCustomer   TenantCustomer?        @relation(fields: [tenantId, tenantCustomerId], references: [tenantId, id], onDelete: Restrict)
+  user             User                   @relation(fields: [userId], references: [id], onDelete: Restrict)
+  order            Order?                 @relation(fields: [tenantId, orderId], references: [tenantId, id], onDelete: Restrict)
+  messages         SupportTicketMessage[]
+
+  @@unique([tenantId, id])
+  @@index([tenantId, status, priority, lastMessageAt])
+  @@index([tenantId, userId, createdAt])
+  @@index([tenantId, orderId])
+}
+
+model SupportTicketMessage {
+  id            String        @id @default(cuid())
+  tenantId      String
+  ticketId      String
+  senderUserId  String
+  senderType    String
+  body          String
+  internalNote  Boolean       @default(false)
+  attachmentUrl String?
+  createdAt     DateTime      @default(now())
+  tenant        Tenant        @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  ticket        SupportTicket @relation(fields: [tenantId, ticketId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, ticketId, createdAt])
+}
+
+model AfterSalesRequest {
+  id                   String           @id @default(cuid())
+  tenantId             String
+  tenantCustomerId     String?
+  userId               String
+  orderId              String
+  orderItemId          String?
+  ticketId             String?
+  type                 AfterSalesType
+  status               AfterSalesStatus @default(PENDING)
+  reason               String
+  description          String?
+  requestedAmountMinor Int?
+  approvedAmountMinor  Int?
+  currency             String           @default("CNY") @db.VarChar(3)
+  returnCarrier        String?
+  returnTrackingNumber String?
+  refundId             String?
+  inspectedAt          DateTime?
+  inspectionNote       String?
+  restockedQuantity    Int              @default(0)
+  exchangeOrderId      String?
+  exchangeDiffMinor    Int              @default(0)
+  adminNote            String?
+  createdAt            DateTime         @default(now())
+  updatedAt            DateTime         @updatedAt
+  tenant               Tenant           @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  tenantCustomer       TenantCustomer?  @relation(fields: [tenantId, tenantCustomerId], references: [tenantId, id], onDelete: Restrict)
+  user                 User             @relation(fields: [userId], references: [id], onDelete: Restrict)
+  order                Order            @relation(fields: [tenantId, orderId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, status, createdAt])
+  @@index([tenantId, userId, createdAt])
+  @@index([tenantId, orderId])
+}
+
+enum ReviewStatus {
+  PENDING
+  APPROVED
+  HIDDEN
+}
+
+model ProductReview {
+  id               String       @id @default(cuid())
+  tenantId         String
+  tenantCustomerId String?
+  userId           String
+  productId        String
+  orderId          String?
+  orderItemId      String?
+  rating           Int
+  title            String?
+  body             String
+  status           ReviewStatus @default(APPROVED)
+  verifiedPurchase Boolean      @default(false)
+  adminReply       String?
+  createdAt        DateTime     @default(now())
+  updatedAt        DateTime     @updatedAt
+  tenant           Tenant       @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  user             User         @relation(fields: [userId], references: [id], onDelete: Restrict)
+  product          Product      @relation(fields: [tenantId, productId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, userId, productId, orderItemId])
+  @@index([tenantId, productId, status, createdAt])
+}
+
+model Favorite {
+  id        String   @id @default(cuid())
+  tenantId  String
+  userId    String
+  productId String
+  createdAt DateTime @default(now())
+  tenant    Tenant   @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  user      User     @relation(fields: [userId], references: [id], onDelete: Restrict)
+  product   Product  @relation(fields: [tenantId, productId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([tenantId, userId, productId])
+  @@unique([tenantId, id])
+  @@index([tenantId, userId, createdAt])
+}
+
+model PointAccount {
+  id               String       @id @default(cuid())
+  tenantId         String
+  tenantCustomerId String?
+  userId           String
+  balance          Int          @default(0)
+  totalEarned      Int          @default(0)
+  totalUsed        Int          @default(0)
+  createdAt        DateTime     @default(now())
+  updatedAt        DateTime     @updatedAt
+  tenant           Tenant       @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  user             User         @relation(fields: [userId], references: [id], onDelete: Restrict)
+  entries          PointEntry[]
+
+  @@unique([tenantId, userId])
+  @@unique([tenantId, id])
+}
+
+model PointEntry {
+  id             String       @id @default(cuid())
+  tenantId       String
+  pointAccountId String
+  userId         String
+  type           String
+  points         Int
+  balanceAfter   Int
+  orderId        String?
+  description    String?
+  dedupeKey      String?
+  expiresAt      DateTime?
+  expiredAt      DateTime?
+  createdAt      DateTime     @default(now())
+  tenant         Tenant       @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  account        PointAccount @relation(fields: [tenantId, pointAccountId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, dedupeKey])
+  @@index([tenantId, userId, createdAt])
+}
+
+model ExchangeRate {
+  id            String   @id @default(cuid())
+  tenantId      String
+  baseCurrency  String   @db.VarChar(3)
+  quoteCurrency String   @db.VarChar(3)
+  rateMicro     Int
+  source        String   @default("MANUAL")
+  active        Boolean  @default(true)
+  updatedAt     DateTime @updatedAt
+  createdAt     DateTime @default(now())
+  tenant        Tenant   @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+
+  @@unique([tenantId, baseCurrency, quoteCurrency])
+  @@unique([tenantId, id])
+  @@index([tenantId, active])
+}
+
+model ProductTranslation {
+  id          String   @id @default(cuid())
+  tenantId    String
+  productId   String
+  locale      String
+  name        String
+  description String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  tenant      Tenant   @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  product     Product  @relation(fields: [tenantId, productId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([tenantId, productId, locale])
+  @@unique([tenantId, id])
+}
+
+model CategoryTranslation {
+  id         String   @id @default(cuid())
+  tenantId   String
+  categoryId String
+  locale     String
+  name       String
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+  tenant     Tenant   @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  category   Category @relation(fields: [tenantId, categoryId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([tenantId, categoryId, locale])
+  @@unique([tenantId, id])
+}
+
+enum CampaignType {
+  FLASH_SALE
+  PERCENT_OFF
+  FULL_REDUCTION
+}
+
+model MarketingCampaign {
+  id              String       @id @default(cuid())
+  tenantId        String
+  productId       String?
+  name            String
+  description     String?
+  type            CampaignType
+  discountPercent Int          @default(0)
+  discountMinor   Int          @default(0)
+  thresholdMinor  Int          @default(0)
+  salePriceMinor  Int?
+  stockLimit      Int?
+  soldCount       Int          @default(0)
+  perUserLimit    Int?
+  startsAt        DateTime
+  endsAt          DateTime
+  active          Boolean      @default(true)
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+  tenant          Tenant       @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  product         Product?     @relation(fields: [tenantId, productId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, active, startsAt, endsAt])
+  @@index([tenantId, productId])
+}
+
+enum GroupBuyStatus {
+  OPEN
+  SUCCEEDED
+  FAILED
+  EXPIRED
+}
+
+model GroupBuy {
+  id              String           @id @default(cuid())
+  tenantId        String
+  productId       String
+  variantId       String?
+  leaderUserId    String
+  groupPriceMinor Int
+  requiredCount   Int
+  joinedCount     Int              @default(1)
+  status          GroupBuyStatus   @default(OPEN)
+  expiresAt       DateTime
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+  tenant          Tenant           @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  product         Product          @relation(fields: [tenantId, productId], references: [tenantId, id], onDelete: Restrict)
+  leader          User             @relation("GroupLeader", fields: [leaderUserId], references: [id], onDelete: Restrict)
+  members         GroupBuyMember[]
+
+  @@unique([tenantId, id])
+  @@index([tenantId, status, expiresAt])
+}
+
+model GroupBuyMember {
+  id         String   @id @default(cuid())
+  tenantId   String
+  groupBuyId String
+  userId     String
+  orderId    String?  @unique
+  createdAt  DateTime @default(now())
+  tenant     Tenant   @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  groupBuy   GroupBuy @relation(fields: [tenantId, groupBuyId], references: [tenantId, id], onDelete: Restrict)
+  user       User     @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@unique([tenantId, groupBuyId, userId])
+  @@unique([tenantId, id])
+}
+
+model Bargain {
+  id            String        @id @default(cuid())
+  tenantId      String
+  productId     String
+  variantId     String?
+  userId        String
+  originalMinor Int
+  floorMinor    Int
+  currentMinor  Int
+  orderId       String?       @unique
+  status        String        @default("OPEN")
+  expiresAt     DateTime
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+  tenant        Tenant        @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  product       Product       @relation(fields: [tenantId, productId], references: [tenantId, id], onDelete: Restrict)
+  user          User          @relation("BargainOwner", fields: [userId], references: [id], onDelete: Restrict)
+  helps         BargainHelp[]
+
+  @@unique([tenantId, id])
+  @@index([tenantId, userId, status])
+}
+
+model BargainHelp {
+  id           String   @id @default(cuid())
+  tenantId     String
+  bargainId    String
+  helperUserId String
+  amountMinor  Int
+  createdAt    DateTime @default(now())
+  tenant       Tenant   @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  bargain      Bargain  @relation(fields: [tenantId, bargainId], references: [tenantId, id], onDelete: Restrict)
+  helper       User     @relation("BargainHelper", fields: [helperUserId], references: [id], onDelete: Restrict)
+
+  @@unique([tenantId, bargainId, helperUserId])
+  @@unique([tenantId, id])
+}
+
+model Lottery {
+  id          String         @id @default(cuid())
+  tenantId    String
+  name        String
+  description String?
+  pointsCost  Int            @default(10)
+  startsAt    DateTime
+  endsAt      DateTime
+  active      Boolean        @default(true)
+  createdAt   DateTime       @default(now())
+  updatedAt   DateTime       @updatedAt
+  tenant      Tenant         @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  prizes      LotteryPrize[]
+  draws       LotteryDraw[]
+
+  @@unique([tenantId, id])
+  @@index([tenantId, active, endsAt])
+}
+
+model LotteryPrize {
+  id         String        @id @default(cuid())
+  tenantId   String
+  lotteryId  String
+  name       String
+  type       String
+  points     Int           @default(0)
+  couponCode String?
+  productId  String?
+  weight     Int           @default(1)
+  stock      Int?
+  wonCount   Int           @default(0)
+  createdAt  DateTime      @default(now())
+  tenant     Tenant        @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  lottery    Lottery       @relation(fields: [tenantId, lotteryId], references: [tenantId, id], onDelete: Restrict)
+  draws      LotteryDraw[]
+
+  @@unique([tenantId, id])
+}
+
+model LotteryDraw {
+  id        String        @id @default(cuid())
+  tenantId  String
+  lotteryId String
+  prizeId   String?
+  userId    String
+  createdAt DateTime      @default(now())
+  tenant    Tenant        @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  lottery   Lottery       @relation(fields: [tenantId, lotteryId], references: [tenantId, id], onDelete: Restrict)
+  prize     LotteryPrize? @relation(fields: [tenantId, prizeId], references: [tenantId, id], onDelete: Restrict)
+  user      User          @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, userId, createdAt])
+}
+
+model MerchantApplication {
+  id               String    @id @default(cuid())
+  tenantId         String
+  userId           String?
+  name             String
+  contactName      String
+  contactEmail     String
+  contactPhone     String?
+  businessScope    String?
+  qualificationUrl String?
+  /// PENDING / APPROVED / REJECTED / FROZEN。APPROVED 时同事务建 Merchant，
+  /// FROZEN 时同步冻结 Merchant；商家入驻不创建租户/域名/套餐（商家≠分站）。
+  status           String    @default("PENDING")
+  reviewNote       String?
+  reviewedByUserId String?
+  reviewedAt       DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+  merchant         Merchant?
+
+  @@unique([tenantId, id])
+  @@index([tenantId, status, createdAt])
+}
+
+/// 平台内入驻商家实体：隶属于某个店铺租户，在该店铺内售卖自有商品，
+/// 按 commissionRateBps 向平台缴佣。商家不是分站：没有独立租户、域名、
+/// 套餐订阅与店铺后台，经营范围仅限本店商家工作台（商品/订单/结算）。
+model Merchant {
+  id                String               @id @default(cuid())
+  tenantId          String
+  applicationId     String?              @unique
+  userId            String
+  name              String
+  contactName       String
+  contactEmail      String
+  contactPhone      String?
+  businessScope     String?
+  /// ACTIVE / FROZEN。冻结后商品下架、工作台只读、不可提现；恢复后
+  /// 商品保持下架，由商家自行重新上架。
+  status            String               @default("ACTIVE")
+  /// 平台抽佣率（基点，1000 = 10%），管理员配置；结算时快照到结算单，
+  /// 改率只影响之后生成的结算，不回溯已生成/已审核结算。
+  commissionRateBps Int                  @default(1000)
+  frozenReason      String?
+  frozenAt          DateTime?
+  approvedByUserId  String?
+  approvedAt        DateTime?
+  createdAt         DateTime             @default(now())
+  updatedAt         DateTime             @updatedAt
+  tenant            Tenant               @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  application       MerchantApplication? @relation(fields: [applicationId], references: [id], onDelete: Restrict)
+  user              User                 @relation(fields: [userId], references: [id], onDelete: Restrict)
+  products          Product[]
+  orderItems        OrderItem[]
+  settlements       MerchantSettlement[]
+  withdrawals       MerchantWithdrawal[]
+  orderNotes        MerchantOrderNote[]
+
+  @@unique([tenantId, userId])
+  @@unique([tenantId, id])
+  @@index([tenantId, status, createdAt])
+}
+
+/// 商家结算单（佣金流水）：管理员按已付款订单生成，一单一商家一条，
+/// gross 为该商家明细行合计，commission 按生成时佣金率快照计算，
+/// net = gross - commission。PENDING 待管理员审核，APPROVED 后计入
+/// 可提现余额，REJECTED 不计入。审核后不可改，纠错走新单/人工处理。
+model MerchantSettlement {
+  id                String    @id @default(cuid())
+  tenantId          String
+  merchantId        String
+  orderId           String
+  orderNo           String
+  grossMinor        Int
+  commissionRateBps Int
+  commissionMinor   Int
+  netMinor          Int
+  currency          String    @default("CNY") @db.VarChar(3)
+  itemCount         Int       @default(0)
+  /// PENDING / APPROVED / REJECTED
+  status            String    @default("PENDING")
+  reviewNote        String?
+  reviewedByUserId  String?
+  reviewedAt        DateTime?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+  tenant            Tenant    @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  merchant          Merchant  @relation(fields: [tenantId, merchantId], references: [tenantId, id], onDelete: Restrict)
+  order             Order     @relation(fields: [tenantId, orderId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([tenantId, merchantId, orderId])
+  @@unique([tenantId, id])
+  @@index([tenantId, merchantId, status, createdAt])
+  @@index([tenantId, status, createdAt])
+}
+
+/// 商家提现申请：商家在可提现余额内申请，管理员审核
+/// PENDING -> APPROVED -> PAID（线下打款后标记，本系统不执行真实打款），
+/// 或 REJECTED 释放额度；商家可取消 PENDING 申请（CANCELLED）。
+/// 收款账号加密存储，接口只回显末四位。
+model MerchantWithdrawal {
+  id                     String    @id @default(cuid())
+  tenantId               String
+  merchantId             String
+  amountMinor            Int
+  currency               String    @default("CNY") @db.VarChar(3)
+  /// BANK / ALIPAY / WECHAT
+  payoutMethod           String
+  payoutAccountName      String
+  encryptedPayoutAccount String
+  payoutAccountLast4     String
+  /// PENDING / APPROVED / PAID / REJECTED / CANCELLED
+  status                 String    @default("PENDING")
+  reviewNote             String?
+  reviewedByUserId       String?
+  reviewedAt             DateTime?
+  paidAt                 DateTime?
+  createdAt              DateTime  @default(now())
+  updatedAt              DateTime  @updatedAt
+  tenant                 Tenant    @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  merchant               Merchant  @relation(fields: [tenantId, merchantId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, merchantId, status, createdAt])
+  @@index([tenantId, status, createdAt])
+}
+
+/// 商家发货备注：商家对含自有商品的订单只读查看，仅可维护自己的
+/// 发货备注/承运商/运单号，不改变订单状态与履约流程。
+model MerchantOrderNote {
+  id             String   @id @default(cuid())
+  tenantId       String
+  merchantId     String
+  orderId        String
+  note           String?
+  carrier        String?
+  trackingNumber String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  tenant         Tenant   @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  merchant       Merchant @relation(fields: [tenantId, merchantId], references: [tenantId, id], onDelete: Restrict)
+  order          Order    @relation(fields: [tenantId, orderId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([tenantId, merchantId, orderId])
+  @@unique([tenantId, id])
+  @@index([tenantId, merchantId, createdAt])
+}
+
+model ContentPage {
+  id        String   @id @default(cuid())
+  tenantId  String
+  slug      String
+  title     String
+  category  String   @default("公告")
+  content   String
+  status    String   @default("PUBLISHED")
+  sortOrder Int      @default(0)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([tenantId, slug])
+  @@index([tenantId, status, sortOrder])
+}
+
+model Advertisement {
+  id        String    @id @default(cuid())
+  tenantId  String
+  title     String
+  placement String    @default("首页")
+  imageUrl  String?
+  linkUrl   String?
+  startsAt  DateTime?
+  endsAt    DateTime?
+  active    Boolean   @default(true)
+  clicks    Int       @default(0)
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  @@index([tenantId, placement, active])
+}
+
+model FinanceLedgerEntry {
+  id                String    @id @default(cuid())
+  tenantId          String
+  type              String
+  category          String
+  amountMinor       Int
+  currency          String    @default("CNY")
+  reference         String?
+  note              String?
+  status            String    @default("CONFIRMED")
+  createdBy         String?
+  createdAt         DateTime  @default(now())
+  accountId         String?
+  businessKey       String?
+  referenceType     String?
+  referenceId       String?
+  originalEntryId   String?
+  direction         String?
+  postedAt          DateTime?
+  reversedAt        DateTime?
+  balanceAfterMinor Int?
+
+  @@unique([tenantId, businessKey])
+  @@index([tenantId, type, createdAt])
+  @@index([tenantId, accountId, createdAt])
+  @@index([tenantId, referenceType, referenceId])
+}
+
+model Warehouse {
+  id        String   @id @default(cuid())
+  tenantId  String
+  name      String
+  address   String?
+  manager   String?
+  active    Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([tenantId, active])
+}
+
+model ApiKey {
+  id         String    @id @default(cuid())
+  tenantId   String
+  name       String
+  keyHash    String    @unique
+  keyPrefix  String
+  scopes     String    @default("products.read,orders.read")
+  active     Boolean   @default(true)
+  expiresAt  DateTime?
+  lastUsedAt DateTime?
+  createdAt  DateTime  @default(now())
+
+  @@index([tenantId, active])
+}
+
+model WebhookEndpoint {
+  id              String   @id @default(cuid())
+  tenantId        String
+  name            String
+  url             String
+  events          String   @default("order.created,payment.succeeded")
+  encryptedSecret String?
+  active          Boolean  @default(true)
+  lastStatus      String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@index([tenantId, active])
+}
+
+model UserMessage {
+  id        String    @id @default(cuid())
+  tenantId  String
+  userId    String?
+  email     String?
+  category  String    @default("系统通知")
+  title     String
+  content   String
+  readAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([tenantId, userId, readAt, createdAt])
+  @@index([tenantId, email, readAt, createdAt])
+}
+
+model OrganizationUnit {
+  id           String   @id @default(cuid())
+  tenantId     String
+  name         String
+  type         String   @default("DEPARTMENT")
+  parentId     String?
+  managerEmail String?
+  permissions  String   @default("")
+  active       Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@index([tenantId, type, active])
+}
+
+model ProductBrand {
+  id          String   @id @default(cuid())
+  tenantId    String
+  name        String
+  logoUrl     String?
+  description String?
+  active      Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@unique([tenantId, name])
+}
+
+model WarehouseStock {
+  id              String   @id @default(cuid())
+  tenantId        String
+  warehouseId     String
+  productId       String
+  variantId       String   @default("")
+  quantity        Int      @default(0)
+  warningQuantity Int      @default(5)
+  updatedAt       DateTime @updatedAt
+
+  @@unique([tenantId, warehouseId, productId, variantId])
+  @@index([tenantId, productId, variantId])
+}
+
+model InventoryMovement {
+  id          String   @id @default(cuid())
+  tenantId    String
+  warehouseId String?
+  productId   String
+  type        String
+  quantity    Int
+  reference   String?
+  note        String?
+  createdBy   String?
+  createdAt   DateTime @default(now())
+
+  @@unique([tenantId, reference])
+  @@index([tenantId, productId, createdAt])
+}
+
+model DeveloperApp {
+  id          String   @id @default(cuid())
+  tenantId    String
+  ownerEmail  String
+  name        String
+  description String?
+  status      String   @default("PENDING")
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([tenantId, status])
+}
+
+model ApiUsageLog {
+  id         String   @id @default(cuid())
+  tenantId   String
+  apiKeyId   String?
+  method     String
+  path       String
+  statusCode Int
+  createdAt  DateTime @default(now())
+
+  @@index([tenantId, createdAt])
+}
+
+model WebhookDelivery {
+  id          String    @id @default(cuid())
+  tenantId    String
+  endpointId  String
+  event       String
+  payload     String
+  status      String    @default("PENDING")
+  attempts    Int       @default(0)
+  lastError   String?
+  nextRetryAt DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@index([tenantId, status, nextRetryAt])
+}
+
+model PluginCatalogItem {
+  id          String   @id @default(cuid())
+  code        String   @unique
+  name        String
+  category    String
+  description String
+  version     String   @default("1.0.0")
+  active      Boolean  @default(true)
+  createdAt   DateTime @default(now())
+}
+
+model PluginInstallation {
+  id          String   @id @default(cuid())
+  tenantId    String
+  pluginCode  String
+  version     String   @default("1.0.0")
+  active      Boolean  @default(true)
+  permissions String   @default("")
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@unique([tenantId, pluginCode])
+}
+
+model ReferralProfile {
+  id                   String   @id @default(cuid())
+  tenantId             String
+  userId               String
+  code                 String
+  commissionRateBps    Int      @default(500)
+  totalOrders          Int      @default(0)
+  totalAmountMinor     Int      @default(0)
+  totalCommissionMinor Int      @default(0)
+  active               Boolean  @default(true)
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+
+  @@unique([tenantId, userId])
+  @@unique([tenantId, code])
+}
+
+model BrowseHistory {
+  id        String   @id @default(cuid())
+  tenantId  String
+  userId    String
+  productId String
+  viewedAt  DateTime @default(now())
+
+  @@unique([tenantId, userId, productId])
+  @@index([tenantId, userId, viewedAt])
+}
+
+model StoreFavorite {
+  id            String   @id @default(cuid())
+  tenantId      String
+  userId        String
+  storeTenantId String
+  createdAt     DateTime @default(now())
+
+  @@unique([tenantId, userId, storeTenantId])
+}
+
+model FinanceApproval {
+  id          String   @id @default(cuid())
+  tenantId    String
+  type        String
+  amountMinor Int
+  reference   String?
+  reason      String?
+  status      String   @default("PENDING")
+  reviewerId  String?
+  reviewNote  String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([tenantId, status, createdAt])
+}
+
+model PurchaseOrder {
+  id               String   @id @default(cuid())
+  tenantId         String
+  supplierId       String?
+  supplierName     String
+  productName      String
+  quantity         Int
+  unitCostMinor    Int
+  totalMinor       Int
+  status           String   @default("PENDING")
+  receivedQuantity Int      @default(0)
+  productId        String?
+  variantId        String?
+  warehouseId      String?
+  returnedQuantity Int      @default(0)
+  currency         String   @default("CNY")
+  idempotencyKey   String?
+  note             String?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, status, createdAt])
+  @@index([tenantId, productId, warehouseId])
+}
+
+model SupplierPayment {
+  id              String   @id @default(cuid())
+  tenantId        String
+  supplierName    String
+  purchaseOrderId String?
+  amountMinor     Int
+  status          String   @default("PAID")
+  reference       String?
+  note            String?
+  createdAt       DateTime @default(now())
+
+  @@index([tenantId, supplierName, createdAt])
+}
+
+model SupplierReview {
+  id           String   @id @default(cuid())
+  tenantId     String
+  supplierName String
+  score        Int
+  content      String?
+  createdAt    DateTime @default(now())
+
+  @@index([tenantId, supplierName])
+}
+
+model AfterSalesCase {
+  id             String    @id @default(cuid())
+  tenantId       String
+  orderNo        String
+  customerEmail  String
+  type           String
+  reason         String
+  amountMinor    Int       @default(0)
+  evidenceUrl    String?
+  trackingNumber String?
+  status         String    @default("PENDING")
+  handlerNote    String?
+  deadlineAt     DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@index([tenantId, status, createdAt])
+}
+
+model FundAccount {
+  id           String   @id @default(cuid())
+  tenantId     String
+  ownerType    String
+  ownerName    String
+  balanceMinor Int      @default(0)
+  frozenMinor  Int      @default(0)
+  currency     String   @default("CNY")
+  active       Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@unique([tenantId, ownerType, ownerName])
+}
+
+model FundSplit {
+  id            String   @id @default(cuid())
+  tenantId      String
+  orderNo       String
+  totalMinor    Int
+  platformMinor Int
+  branchMinor   Int
+  merchantMinor Int
+  costMinor     Int
+  orderId       String?
+  merchantName  String?
+  costEstimated Boolean  @default(false)
+  status        String   @default("PENDING")
+  createdAt     DateTime @default(now())
+
+  @@unique([tenantId, orderNo, merchantName])
+  @@index([tenantId, orderId, status])
+}
+
+model CustomerFollowUp {
+  id            String    @id @default(cuid())
+  tenantId      String
+  customerEmail String
+  tag           String?
+  level         String?
+  source        String?
+  note          String
+  nextFollowAt  DateTime?
+  createdAt     DateTime  @default(now())
+
+  @@index([tenantId, customerEmail, createdAt])
+}
+
+model WarehouseZone {
+  id          String   @id @default(cuid())
+  tenantId    String
+  warehouseId String
+  name        String
+  shelf       String?
+  location    String?
+  active      Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@unique([tenantId, warehouseId, name])
+  @@index([tenantId, warehouseId, active])
+}
+
+model InventoryBatch {
+  id             String    @id @default(cuid())
+  tenantId       String
+  warehouseId    String
+  zoneId         String?
+  productId      String
+  variantId      String?
+  batchNo        String
+  quantity       Int       @default(0)
+  lockedQuantity Int       @default(0)
+  expiresAt      DateTime?
+  status         String    @default("ACTIVE")
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@unique([tenantId, warehouseId, productId, batchNo])
+  @@index([tenantId, productId, expiresAt])
+}
+
+model SupplierQuote {
+  id            String    @id @default(cuid())
+  tenantId      String
+  supplierName  String
+  productName   String
+  unitCostMinor Int
+  currency      String    @default("CNY")
+  minQuantity   Int       @default(1)
+  leadDays      Int       @default(0)
+  validUntil    DateTime?
+  status        String    @default("ACTIVE")
+  createdAt     DateTime  @default(now())
+
+  @@index([tenantId, productName, unitCostMinor])
+}
+
+model AutomationRule {
+  id              String    @id @default(cuid())
+  tenantId        String
+  name            String
+  trigger         String
+  condition       String?
+  action          String
+  enabled         Boolean   @default(true)
+  retryLimit      Int       @default(3)
+  intervalMinutes Int       @default(1440)
+  lastRunAt       DateTime?
+  nextRunAt       DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  @@unique([tenantId, name])
+  @@index([tenantId, trigger, enabled])
+}
+
+model AutomationLog {
+  id        String   @id @default(cuid())
+  tenantId  String
+  ruleId    String
+  status    String
+  message   String?
+  createdAt DateTime @default(now())
+
+  @@index([tenantId, ruleId, createdAt])
+}
+
+model SecurityEvent {
+  id        String   @id @default(cuid())
+  tenantId  String
+  userId    String?
+  type      String
+  ip        String?
+  userAgent String?
+  detail    String?
+  createdAt DateTime @default(now())
+
+  @@index([tenantId, type, createdAt])
+}
+
+model MerchantSubOrder {
+  id           String   @id @default(cuid())
+  tenantId     String
+  orderId      String
+  orderNo      String
+  merchantName String
+  warehouseId  String?
+  itemCount    Int      @default(0)
+  totalMinor   Int      @default(0)
+  status       String   @default("PENDING")
+  riskLevel    String   @default("NORMAL")
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@unique([tenantId, orderId, merchantName])
+  @@index([tenantId, status, createdAt])
+}
+
+// ---------------------------------------------------------------------------
+// 商业模式（Commercial Center）：套餐 / 申请开店 / 订阅 / 平台订阅订单 / 提醒。
+// RLS 分类（迁移 20261226040000 / 20261226050000）：
+// StoreApplication 为 B-U（用户所有权 + 平台）：llx_app 本人策略
+// （app.current_user_id，状态收窄为待付→取消），llx_platform 平台策略；
+// PlatformSubscriptionOrder 同为用户所有权 B 类；StoreSubscription /
+// SubscriptionReminder 为租户侧只读/列级更新 + 平台策略的 B 类。
+// 仅 StorePlan 无 RLS（套餐目录，llx_app 只读+seed 建档、更新走平台）。
+// 申请发生在租户创建之前不能套租户策略；hostname 全局判定/释放走
+// llx_platform 窄查询与条件更新，见 routes/commercial-center.ts。
+// ---------------------------------------------------------------------------
+
+enum BillingCycle {
+  MONTHLY
+  YEARLY
+}
+
+enum PlanPriceStatus {
+  PENDING_CONFIRMATION
+  CONFIRMED
+}
+
+enum StoreApplicationStatus {
+  PENDING_PAYMENT
+  APPROVED
+  REJECTED
+  EXPIRED
+  CANCELLED
+}
+
+enum StoreSubscriptionStatus {
+  ACTIVE
+  GRACE
+  SUSPENDED
+  CANCELLED
+}
+
+enum PlatformSubscriptionOrderType {
+  NEW
+  RENEW
+  UPGRADE
+}
+
+enum PlatformSubscriptionOrderStatus {
+  PENDING
+  PAID
+  CANCELLED
+  EXPIRED
+  REFUNDED
+  PARTIALLY_REFUNDED
+}
+
+enum SubscriptionReminderKind {
+  EXPIRING_7D
+  EXPIRING_3D
+  EXPIRING_1D
+  GRACE_STARTED
+  SUSPENDED
+}
+
+enum SubscriptionReminderStatus {
+  PENDING
+  SENT
+  SKIPPED
+  FAILED
+}
+
+/// 可配置套餐。seed 建议价 priceStatus=PENDING_CONFIRMATION，总部确认前
+/// 不得当作已定价对外承诺；总部可经 API 改价/改功能矩阵并置 CONFIRMED。
+model StorePlan {
+  id                String                      @id @default(cuid())
+  code              String                      @unique
+  name              String
+  description       String?
+  monthlyPriceMinor Int
+  yearlyPriceMinor  Int
+  currency          String                      @default("CNY") @db.VarChar(3)
+  priceStatus       PlanPriceStatus             @default(PENDING_CONFIRMATION)
+  features          Json
+  sortOrder         Int                         @default(0)
+  active            Boolean                     @default(true)
+  createdAt         DateTime                    @default(now())
+  updatedAt         DateTime                    @updatedAt
+  applications      StoreApplication[]
+  subscriptions     StoreSubscription[]
+  pendingFor        StoreSubscription[]         @relation("StoreSubscriptionPendingPlan")
+  orders            PlatformSubscriptionOrder[]
+
+  @@index([active, sortOrder])
+}
+
+/// 申请开店。hostname 全局唯一即预留：申请过期/取消后由扫描释放
+/// （改写为带申请 id 的失效主机名），释放前他人不可占用同一前缀。
+/// 上级关系只存 parentTenantId：邀请码仅在创建时校验上级店铺，
+/// 不落库保存明文（原 inviteCode 列已由迁移 20261226050000 删除）。
+model StoreApplication {
+  id               String                      @id @default(cuid())
+  userId           String
+  storeName        String
+  prefix           String
+  /// 客户申请时从后台启用列表中选择的后缀快照（历史申请为空）。
+  domainSuffix     String?
+  hostname         String                      @unique
+  intro            String?
+  /// 头像只能直接上传：avatarAssetId 为本人 READY 的 UserAvatarAsset，
+  /// avatarUrl 为服务端从该资产派生的公开地址快照，不接受客户填写链接。
+  avatarAssetId    String?
+  avatarUrl        String?
+  /// 申请时填写的站点 SEO，开通时写入分站主域名。
+  seoTitle         String?
+  seoDescription   String?
+  seoKeywords      String?
+  /// 分站后台管理员账号（可选）：开通时按此邮箱建号，密码只存哈希；
+  /// 不填则申请人账号即为分站店主。
+  adminEmail       String?
+  adminPasswordHash String?
+  planCode         String
+  billingCycle     BillingCycle
+  parentTenantId   String?
+  status           StoreApplicationStatus      @default(PENDING_PAYMENT)
+  expiresAt        DateTime
+  idempotencyKey   String
+  createdTenantId  String?                     @unique
+  reviewedByUserId String?
+  reviewNote       String?
+  createdAt        DateTime                    @default(now())
+  updatedAt        DateTime                    @updatedAt
+  user             User                        @relation(fields: [userId], references: [id], onDelete: Restrict)
+  plan             StorePlan                   @relation(fields: [planCode], references: [code], onDelete: Restrict)
+  parentTenant     Tenant?                     @relation("StoreApplicationParent", fields: [parentTenantId], references: [id], onDelete: Restrict)
+  createdTenant    Tenant?                     @relation("StoreApplicationCreatedTenant", fields: [createdTenantId], references: [id], onDelete: Restrict)
+  orders           PlatformSubscriptionOrder[]
+
+  @@unique([userId, idempotencyKey])
+  @@index([status, expiresAt])
+  @@index([userId, createdAt])
+  @@index([parentTenantId, status])
+  @@index([prefix, status])
+}
+
+model StoreSubscription {
+  id                 String                  @id @default(cuid())
+  tenantId           String                  @unique
+  planCode           String
+  cycle              BillingCycle
+  status             StoreSubscriptionStatus @default(ACTIVE)
+  currentPeriodStart DateTime
+  currentPeriodEnd   DateTime
+  graceEndsAt        DateTime?
+  pendingPlanCode    String?
+  pendingCycle       BillingCycle?
+  effectiveAt        DateTime?
+  autoRenew          Boolean                 @default(false)
+  suspendedAt        DateTime?
+  cancelledAt        DateTime?
+  createdAt          DateTime                @default(now())
+  updatedAt          DateTime                @updatedAt
+  tenant             Tenant                  @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  plan               StorePlan               @relation(fields: [planCode], references: [code], onDelete: Restrict)
+  pendingPlan        StorePlan?              @relation("StoreSubscriptionPendingPlan", fields: [pendingPlanCode], references: [code], onDelete: Restrict)
+  reminders          SubscriptionReminder[]
+
+  @@index([status, currentPeriodEnd])
+  @@index([planCode, status])
+}
+
+/// 平台订阅订单（与店铺内 Order 完全分离）。
+/// provider/providerTradeId 仅记录总部人工确认或未来真实渠道回调的标识，
+/// 本实现不虚构任何支付渠道协议；确认接口仅平台管理员可用且幂等。
+model PlatformSubscriptionOrder {
+  id              String                          @id @default(cuid())
+  orderNo         String                          @unique
+  userId          String
+  applicationId   String?
+  tenantId        String?
+  type            PlatformSubscriptionOrderType
+  planCode        String
+  cycle           BillingCycle
+  amountMinor     Int
+  currency        String                          @default("CNY") @db.VarChar(3)
+  status          PlatformSubscriptionOrderStatus @default(PENDING)
+  idempotencyKey  String                          @unique
+  provider        String?
+  providerTradeId String?
+  paidAt          DateTime?
+  refundMinor     Int                             @default(0)
+  expiresAt       DateTime?
+  meta            Json?
+  createdAt       DateTime                        @default(now())
+  updatedAt       DateTime                        @updatedAt
+  user            User                            @relation(fields: [userId], references: [id], onDelete: Restrict)
+  application     StoreApplication?               @relation(fields: [applicationId], references: [id], onDelete: Restrict)
+  tenant          Tenant?                         @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  plan            StorePlan                       @relation(fields: [planCode], references: [code], onDelete: Restrict)
+
+  @@unique([provider, providerTradeId])
+  @@index([userId, createdAt])
+  @@index([tenantId, status, createdAt])
+  @@index([applicationId, status])
+  @@index([status, paidAt])
+  @@index([type, status])
+}
+
+model SubscriptionReminder {
+  id             String                     @id @default(cuid())
+  tenantId       String
+  subscriptionId String
+  kind           SubscriptionReminderKind
+  status         SubscriptionReminderStatus @default(PENDING)
+  scheduledFor   DateTime
+  sentAt         DateTime?
+  dedupeKey      String                     @unique
+  detail         Json?
+  createdAt      DateTime                   @default(now())
+  tenant         Tenant                     @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  subscription   StoreSubscription          @relation(fields: [subscriptionId], references: [id], onDelete: Restrict)
+
+  @@index([tenantId, createdAt])
+  @@index([status, scheduledFor])
+}

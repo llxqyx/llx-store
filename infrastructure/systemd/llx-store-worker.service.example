@@ -1,0 +1,24 @@
+# LLX Store Worker systemd 示例。
+# 这只是后续生产部署参考，不代表已经安装或启动。
+[Unit]
+Description=LLX Store Worker
+After=network-online.target redis-server.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=llx-store
+Group=llx-store
+WorkingDirectory=/opt/llx-store
+Environment=NODE_ENV=production
+EnvironmentFile=/etc/llx-store/worker.env
+ExecStart=/usr/bin/node apps/worker/dist/index.js
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

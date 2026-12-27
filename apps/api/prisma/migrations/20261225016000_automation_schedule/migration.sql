@@ -1,0 +1,3 @@
+ALTER TABLE "AutomationRule" ADD COLUMN "intervalMinutes" INTEGER NOT NULL DEFAULT 1440;
+ALTER TABLE "AutomationRule" ADD COLUMN "lastRunAt" TIMESTAMP(3);
+ALTER TABLE "AutomationRule" ADD COLUMN "nextRunAt" TIMESTAMP(3);

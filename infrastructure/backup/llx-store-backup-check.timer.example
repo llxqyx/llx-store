@@ -1,0 +1,11 @@
+# 每 6 小时检查一次备份新鲜度（示例，未安装、未启用）。
+[Unit]
+Description=Check LLX Store backup freshness periodically
+
+[Timer]
+OnCalendar=*-*-* 00,06,12,18:45:00
+Persistent=true
+Unit=llx-store-backup-check.service
+
+[Install]
+WantedBy=timers.target

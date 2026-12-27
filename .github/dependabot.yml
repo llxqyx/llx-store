@@ -1,0 +1,13 @@
+# 锁定项的更新通道：actions 已固定 commit SHA、npm 依赖固定 lockfile，
+# 由 dependabot 每周提出更新 PR，合并前须经 CI 全绿，禁止直接改回浮动标签。
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5

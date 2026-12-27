@@ -1,0 +1,12 @@
+# 每日备份调度示例（未安装、未启用）。时间按业务低峰调整。
+[Unit]
+Description=Run LLX Store database backup daily
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+RandomizedDelaySec=15m
+Persistent=true
+Unit=llx-store-backup.service
+
+[Install]
+WantedBy=timers.target

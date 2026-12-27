@@ -7,7 +7,7 @@ import { DomainCenter } from "./domain-center";
 import { EnterpriseCenter } from "./enterprise-center";
 import { MerchantCenter } from "./merchant-center";
 import { ProfileSettings, type AdminProfile } from "./profile-settings";
-import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { StatusBadge } from "./ui";
 import { formatDateTime, formatMoney, statusLabel } from "../lib/format";
 import {
@@ -34,6 +34,19 @@ function apiBase(): string {
   return configuredApiUrl;
 }
 const tenantSlug = process.env.NEXT_PUBLIC_TENANT_SLUG ?? "demo";
+
+// 插件市场目录代码 → 已安装插件配置表单代码。两者历史命名不一致
+// （mail-smtp→smtp、login-google→google 等），直接用目录代码拼锚点
+// 会找不到表单；点「在本页配置」必须先按此映射定位。
+const PLUGIN_CONFIG_CODES: Record<string, string> = {
+  "mail-smtp": "smtp",
+  "login-google": "google",
+  "login-qq": "qq",
+  "login-llx-id": "llx-id",
+};
+function pluginConfigCode(catalogCode: string): string {
+  return PLUGIN_CONFIG_CODES[catalogCode] ?? catalogCode;
+}
 
 const wallpaperPresets = [
   { name: "无背景（极简）", url: "" },
@@ -681,6 +694,8 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
   const [qrCallbackEvents, setQrCallbackEvents] = useState<Array<{ id: string; eventId: string; providerTradeId: string | null; amountMinor: number | null; outcome: string; reason: string | null; receivedAt: string }>>([]);
   const [qrDeviceSecret, setQrDeviceSecret] = useState<string>("");
   const [pluginQuery, setPluginQuery] = useState("");
+  const [openPluginCodes, setOpenPluginCodes] = useState<Record<string, boolean>>({});
+  const pluginHashHandledRef = useRef("");
   const [supportQuery, setSupportQuery] = useState("");
   const [supportStatus, setSupportStatus] = useState("");
   const [pageQuery, setPageQuery] = useState("");
@@ -1969,16 +1984,57 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
   }
 
 
+  // 点已安装插件的「在本页配置」：展开对应表单、滚动定位并聚焦首个
+  // 输入框。表单不在 DOM（数据未到/旧记录未补齐）时先重新加载再定位，
+  // 仍找不到则明确报错，不再点了没反应。
+  function openPluginConfig(catalogCode: string, retry = true) {
+    const code = pluginConfigCode(catalogCode);
+    setOpenPluginCodes((current) => ({ ...current, [code]: true }));
+    try {
+      window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}#plugin-config-${code}`);
+    } catch { /* 地址栏更新失败不影响展开定位 */ }
+    window.setTimeout(() => {
+      const target = document.getElementById(`plugin-config-${code}`);
+      if (target) {
+        target.scrollIntoView({ behavior: "smooth", block: "start" });
+        target.querySelector<HTMLInputElement>("input:not([type='hidden']):not([type='checkbox'])")?.focus({ preventScroll: true });
+      } else if (retry) {
+        void load().then(() => openPluginConfig(catalogCode, false));
+      } else {
+        setError("插件配置表单未加载，请刷新页面后重试。");
+      }
+    }, 80);
+  }
+
+  // 带 #plugin-config-<code> 打开/刷新本页时，数据到达后自动展开定位。
+  useEffect(() => {
+    const hash = window.location.hash.slice(1);
+    if (!hash.startsWith("plugin-config-") || pluginHashHandledRef.current === hash) return;
+    const code = hash.slice("plugin-config-".length);
+    if (!plugins.some((plugin) => plugin.code === code)) return;
+    pluginHashHandledRef.current = hash;
+    openPluginConfig(code, false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [plugins]);
+
   async function savePlugin(event: FormEvent<HTMLFormElement>, plugin: Plugin) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
-    const config: Record<string, string> = {};
+    const secret = String(form.get("secret") || "").trim();
+    if (secret && secret.length < 8) {
+      setError("密钥至少 8 位；不修改密钥请留空。");
+      return;
+    }
+    // 合并原有配置再覆盖表单字段：表单未展示的键（如自写插件
+    // manifest、Telegram syncLimit）不丢失；字段清空即保存为空。
+    const config: Record<string, unknown> = { ...(plugin.config ?? {}) };
     for (const [key, value] of form.entries()) {
-      if (key.startsWith("config_") && typeof value === "string" && value.trim()) config[key.slice(7)] = value.trim();
+      if (key.startsWith("config_") && typeof value === "string") config[key.slice(7)] = value.trim();
     }
     if (plugin.code === "smtp") config.sendPaymentSuccessEmail = form.get("config_sendPaymentSuccessEmail") === "on" ? "true" : "false";
-    const eventValues = form.getAll("notify_event").filter((v): v is string => typeof v === "string");
-    if (eventValues.length) config.events = eventValues.join(",");
+    if (plugin.code.startsWith("notify-")) {
+      config.events = form.getAll("notify_event").filter((v): v is string => typeof v === "string").join(",");
+    }
     try {
       await api(`/v1/admin/plugins/${plugin.id}`, {
         method: "PATCH",
@@ -1986,13 +2042,32 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
           name: form.get("name"),
           enabled: form.get("enabled") === "on",
           config,
-          secret: String(form.get("secret") || "").trim() || undefined,
+          secret: secret || undefined,
         }),
       });
       setMessage(`插件 ${plugin.name} 配置已保存。`);
       await load();
     } catch (saveError) {
       setError(saveError instanceof Error ? saveError.message : "保存插件配置失败");
+    }
+  }
+
+  async function installMarketPlugin(event: FormEvent<HTMLFormElement>, catalogCode: string) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    try {
+      await api("/v1/admin/next-center/plugin-installations", {
+        method: "POST",
+        body: JSON.stringify({
+          pluginCode: catalogCode,
+          permissions: String(form.get("permissions") || "").trim() || undefined,
+        }),
+      });
+      setMessage("插件已安装，请在本页填写配置并保存。");
+      await load();
+      openPluginConfig(catalogCode, false);
+    } catch (installError) {
+      setError(installError instanceof Error ? installError.message : "安装插件失败");
     }
   }
 
@@ -2069,8 +2144,9 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
         method: "POST",
         body: JSON.stringify({ manifest, secret: String(form.get("secret") ?? "").trim() || undefined }),
       });
-      setMessage(`自写插件「${manifest.name}」已安装，默认停用，请在本页下方启用配置。`);
+      setMessage(`自写插件「${manifest.name}」已安装，默认停用，请在本页配置表单填写并启用。`);
       await load();
+      openPluginConfig(String(manifest.code), false);
     } catch (installError) {
       setError(installError instanceof Error ? installError.message : "自写插件安装失败");
     }
@@ -3758,15 +3834,30 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
                 plugin.type === "GOOGLE_OIDC" || plugin.type === "LLX_ID" ? [["issuer", "Issuer 地址", ""], ["clientId", "Client ID", ""], ["redirectUri", "回调地址", "https://xqw.llxqy.me/v1/auth/oauth/callback"]] :
                 plugin.type === "QQ_LOGIN" ? [["appId", "QQ App ID", ""], ["redirectUri", "回调地址", "https://xqw.llxqy.me/v1/auth/qq/callback"]] :
                 plugin.code === "smtp" ? [["host", "SMTP 服务器", "smtp.example.com"], ["port", "端口", "465"], ["username", "发件邮箱账号", ""], ["fromName", "发件人名称", "集解"], ["fromEmail", "发件邮箱", ""], ["secure", "SSL（true/false）", "true"]] :
+                plugin.code === "payment-epay" ? [["apiBaseUrl", "易支付接口地址", "https://pay.example.com"], ["merchantId", "商户 ID（PID）", ""], ["notifyUrl", "异步回调地址", ""], ["returnUrl", "同步返回地址", ""]] :
+                plugin.code === "payment-qr" ? [["accountName", "收款账户名", ""], ["instructions", "付款说明", "付款时请备注订单号"]] :
+                plugin.code === "payment-alipay" || plugin.code === "payment-wechat" ? [["appId", "App ID", ""], ["merchantId", "商户号", ""], ["notifyUrl", "支付回调地址", ""]] :
+                plugin.code === "auto-delivery" ? [["deliveryNote", "自动发货说明", ""], ["lowStockThreshold", "卡密库存提醒阈值", "5"]] :
+                plugin.code === "logistics" ? [["provider", "物流服务商", ""], ["apiBaseUrl", "物流查询 API 地址", ""]] :
+                plugin.code === "domain-monitor" ? [["checkIntervalMinutes", "检查间隔（分钟）", "30"], ["alertEmail", "告警邮箱", ""]] :
+                plugin.code === "open-api" ? [["apiBaseUrl", "开放 API 地址", ""], ["rateLimitPerMinute", "每分钟调用上限", "120"]] :
                 plugin.type === "ST_API" ? [["apiBaseUrl", "API 地址", ""], ["botUsername", "Bot 用户名", ""]] :
-                [["apiBaseUrl", "API 地址", ""], ["username", "账号", ""]];
-              const secretLabel = plugin.code === "smtp" ? "SMTP 密码 / 授权码" : plugin.code === "telegram-shop" ? "Telegram Bot Token" : plugin.code.startsWith("notify-") && plugin.code !== "notify-admin-email" ? "群机器人 Webhook 地址" : plugin.type === "QQ_LOGIN" ? "QQ App Key" : "Client Secret / API 密钥";
+                [["apiBaseUrl", "API 地址", ""], ["username", "账号", ""], ["remark", "备注", ""]];
+              const secretLabel = plugin.code === "smtp" ? "SMTP 密码 / 授权码" : plugin.code === "telegram-shop" ? "Telegram Bot Token" : plugin.code.startsWith("notify-") && plugin.code !== "notify-admin-email" ? "群机器人 Webhook 地址" : plugin.type === "QQ_LOGIN" ? "QQ App Key" : plugin.code === "payment-epay" ? "商户密钥（KEY）" : plugin.code === "payment-qr" ? "监听设备密钥（如有）" : "Client Secret / API 密钥";
+              const configOpen = Boolean(openPluginCodes[plugin.code]);
+              const installedInMarket = Boolean(nextCenter?.pluginInstallations?.some((item: any) => pluginConfigCode(item.pluginCode) === plugin.code));
               const notifyEvents: Array<[string, string]> = [["order.created", "新订单"], ["order.paid", "订单支付成功"], ["payment.qr_proof_submitted", "扫码付款凭证待核验"], ["order.refunded", "订单退款"], ["order.partially_refunded", "部分退款"], ["order.cancelled", "订单取消"]];
               const selectedEvents = typeof cfg.events === "string" ? cfg.events.split(",") : notifyEvents.map(([code]) => code);
               return (
-                <form className="compact-form" id={`plugin-config-${plugin.code}`} key={plugin.id} onSubmit={(event) => void savePlugin(event, plugin)} style={{ borderTop: "1px solid var(--border)", paddingTop: 18, marginTop: 18 }}>
-                  <h3>{plugin.name}</h3>
-                  <p className="muted">{plugin.code} · {plugin.type} · 密钥{plugin.hasSecret ? "已保存" : "未配置"}</p>
+                <form className="compact-form" id={`plugin-config-${plugin.code}`} key={plugin.id} onSubmit={(event) => void savePlugin(event, plugin)} style={{ borderTop: "1px solid var(--border)", paddingTop: 18, marginTop: 18, ...(configOpen ? { border: "1px solid var(--accent, #2563eb)", borderRadius: 12, padding: 18, background: "rgba(37,99,235,.04)" } : {}) }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12, flexWrap: "wrap" }}>
+                    <div>
+                      <h3 style={{ margin: 0 }}>{plugin.name}</h3>
+                      <p className="muted">{plugin.code} · {plugin.type} · {installedInMarket ? "已安装" : "内置配置"} · {plugin.enabled ? "已启用" : "未启用"} · 密钥{plugin.hasSecret ? "已保存" : "未配置"}</p>
+                    </div>
+                    <button type="button" className="button button-secondary" aria-expanded={configOpen} onClick={() => setOpenPluginCodes((current) => ({ ...current, [plugin.code]: !configOpen }))}>{configOpen ? "收起配置" : "展开配置"}</button>
+                  </div>
+                  {configOpen ? (<>
                   <label>插件名称<input name="name" defaultValue={plugin.name} required /></label>
                   {fields.map(([key, label, placeholder]) => (
                     <label key={key}>{label}<input name={`config_${key}`} defaultValue={typeof cfg[key] === "string" ? String(cfg[key]) : ""} placeholder={placeholder} /></label>
@@ -3789,6 +3880,7 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
                     <button type="button" onClick={() => void downloadPlugin(plugin.code)}>下载插件包</button>
                     {cfg.custom === "true" ? <button type="button" onClick={() => void deleteCustomPlugin(plugin)}>删除自写插件</button> : null}
                   </div>
+                  </>) : <p className="muted">点「展开配置」填写参数并保存；也可以在下方插件市场点该插件的「在本页配置」直接定位到这里。</p>}
                 </form>
               );
             })}
@@ -4674,7 +4766,7 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
                 </>) : null}
                 {showFeature("plugin-market") ? (<>
                 <h2 id="plugin-market">插件市场</h2>
-                <p className="muted">插件可安装、下载插件包；也可安装自己写的插件（声明式 manifest：名称、版本、权限、事件、Webhook，服务端校验保存，不执行任意代码）。安装后在本页上方「已安装插件配置」直接填写参数，不用跳转；支付类插件在支付网关配置。</p>
+                <p className="muted">插件可安装、下载插件包；也可安装自己写的插件（声明式 manifest：名称、版本、权限、事件、Webhook，服务端校验保存，不执行任意代码）。已安装插件点「在本页配置」会展开本页上方的配置表单并定位过去，直接填写保存，不用跳转；收款方式与扫码监听设备另在支付网关页维护。</p>
                 <form className="compact-form" onSubmit={(e) => void installCustomPlugin(e)}>
                   <h3>安装自写插件</h3>
                   <label>插件包文件<input name="manifestFile" type="file" accept=".json,application/json" /></label>
@@ -4685,7 +4777,11 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
                 <div className="inline-actions">
                   <span className="status">目录 {nextCenter.pluginItems.length}</span>
                   <span className="status">已安装 {nextCenter.pluginInstallations.filter((i: any) => i.active).length}</span>
-                  <a className="button button-secondary" href="#plugins">在本页配置已安装插件</a>
+                  <button type="button" className="button button-secondary" onClick={() => {
+                    const firstInstalled = nextCenter.pluginInstallations[0];
+                    if (firstInstalled) openPluginConfig(firstInstalled.pluginCode);
+                    else document.getElementById("plugins")?.scrollIntoView({ behavior: "smooth", block: "start" });
+                  }}>在本页配置已安装插件</button>
                   <Link className="button button-secondary" href="/orders/payment-gateways">去支付网关配置</Link>
                 </div>
                 <form className="compact-form" onSubmit={(e) => e.preventDefault()}>
@@ -4702,15 +4798,14 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
                           {installed ? (
                             <div className="inline-actions">
                               <button type="button" onClick={() => void updateOperationsRecord(`/v1/admin/next-center/plugin-installations/${installed.id}`, { active: !installed.active })}>{installed.active ? "停用插件" : "启用插件"}</button>
-                              <button type="button" onClick={() => void downloadPlugin(item.code)}>下载插件包</button>
-                              <a href={`#plugin-config-${item.code}`}>在本页配置</a>
+                              <button type="button" onClick={() => void downloadPlugin(pluginConfigCode(item.code))}>下载插件包</button>
+                              <button type="button" className="button button-secondary" onClick={() => openPluginConfig(item.code)}>在本页配置</button>
                             </div>
                           ) : (
-                            <form className="compact-form" onSubmit={(e) => void createBusinessRecord(e, "/v1/admin/next-center/plugin-installations", ["pluginCode", "permissions"])}>
-                              <input name="pluginCode" type="hidden" value={item.code} />
+                            <form className="compact-form" onSubmit={(e) => void installMarketPlugin(e, item.code)}>
                               <label>授权权限（可选）<input name="permissions" placeholder="如 orders.read,notifications.send" /></label>
                               <button className="button button-primary" type="submit">安装插件</button>
-                              <button type="button" onClick={() => void downloadPlugin(item.code)}>下载插件包</button>
+                              <button type="button" onClick={() => void downloadPlugin(pluginConfigCode(item.code))}>下载插件包</button>
                             </form>
                           )}
                         </div>

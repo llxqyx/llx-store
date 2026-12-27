@@ -10,6 +10,7 @@ import { encryptSecret } from "../secret.js";
 import { resolveTenantImageUrl } from "../tenant-image-asset.js";
 import { resolveTenant } from "../tenant.js";
 import { deliverTenantWebhook } from "../webhook-delivery.js";
+import { ensureInstalledPluginConfigs } from "../plugin-catalog.js";
 
 const text = (max = 200) => z.string().trim().min(1).max(max);
 const optionalText = (max = 500) => z.string().trim().max(max).optional().transform((v) => v || undefined);
@@ -93,7 +94,12 @@ export function registerNextCenterRoutes(app: FastifyInstance, prisma: PrismaCli
   create("/v1/admin/next-center/developer-apps", z.object({ ownerEmail: z.string().email(), name: text(120), description: optionalText(500), status: z.enum(["PENDING", "APPROVED", "REJECTED", "DISABLED"]).default("PENDING") }),
     (tx, tenantId, body) => tx.developerApp.create({ data: { tenantId, ...body } }));
   create("/v1/admin/next-center/plugin-installations", z.object({ pluginCode: text(80), permissions: optionalText(500) }),
-    (tx, tenantId, body) => tx.pluginInstallation.upsert({ where: { tenantId_pluginCode: { tenantId, pluginCode: body.pluginCode } }, create: { tenantId, pluginCode: body.pluginCode, permissions: body.permissions ?? "" }, update: { active: true, permissions: body.permissions ?? "" } }));
+    async (tx, tenantId, body) => {
+      const installation = await tx.pluginInstallation.upsert({ where: { tenantId_pluginCode: { tenantId, pluginCode: body.pluginCode } }, create: { tenantId, pluginCode: body.pluginCode, permissions: body.permissions ?? "" }, update: { active: true, permissions: body.permissions ?? "" } });
+      // 安装即建配置记录，安装后点「在本页配置」能直接展开表单填写保存。
+      await ensureInstalledPluginConfigs(tx, tenantId, [{ pluginCode: body.pluginCode }]);
+      return installation;
+    });
   create("/v1/admin/next-center/referrals", z.object({ userId: text(128), code: text(40), commissionRateBps: z.number().int().min(0).max(10000).default(500) }),
     (tx, tenantId, body) => tx.referralProfile.upsert({ where: { tenantId_userId: { tenantId, userId: body.userId } }, create: { tenantId, ...body }, update: body }));
   create("/v1/admin/next-center/inventory-adjustments", z.object({ warehouseId: text(128), productId: text(128), type: z.enum(["INBOUND", "OUTBOUND", "TRANSFER", "COUNT", "ADJUSTMENT"]), quantity: z.number().int(), warningQuantity: z.number().int().min(0).default(5), reference: optionalText(160), note: optionalText(500) }),

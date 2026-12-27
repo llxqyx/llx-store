@@ -37,6 +37,7 @@ import { decryptSecret, encryptSecret } from "../secret.js";
 import { resolveTenant } from "../tenant.js";
 import { decideLoginRiskAction } from "../login-anomaly.js";
 import { ADMIN_NOTIFY_CHANNELS, ADMIN_NOTIFY_EVENTS, assertAdminWebhookUrl, sendAdminWebhook } from "../admin-notify.js";
+import { catalogCodesForPluginCode, ensureInstalledPluginConfigs } from "../plugin-catalog.js";
 import { createLoginRiskService } from "../login-risk-service.js";
 
 const planSchema = z.object({
@@ -272,6 +273,14 @@ export function registerMembershipPluginRoutes(
           create: { tenantId: tenant.id, ...item, enabled: false, config: item.config as never },
         });
       }
+      // 市场已安装插件必须都有可填写保存的配置记录：目录代码与配置
+      // 代码不一致（mail-smtp→smtp、login-google→google 等）或此前
+      // 未建记录的，在此按映射补齐，否则「在本页配置」找不到表单。
+      const installations = await tx.pluginInstallation.findMany({
+        where: { tenantId: tenant.id },
+        select: { pluginCode: true },
+      });
+      await ensureInstalledPluginConfigs(tx, tenant.id, installations);
       return tx.plugin.findMany({ where: { tenantId: tenant.id }, orderBy: { createdAt: "asc" } });
     });
     return {
@@ -337,7 +346,7 @@ export function registerMembershipPluginRoutes(
         body.config ?? existing.config,
         config,
       );
-      return tx.plugin.update({
+      const updated = await tx.plugin.update({
         where: { id: existing.id },
         data: {
           code: body.code,
@@ -348,6 +357,14 @@ export function registerMembershipPluginRoutes(
           encryptedSecret: body.secret ? encryptSecret(body.secret, config.dataEncryptionKeyring, "plugin-secret") : undefined,
         },
       });
+      // 配置表单保存的启用/停用同步到插件市场安装状态，两处显示一致。
+      if (body.enabled !== undefined) {
+        await tx.pluginInstallation.updateMany({
+          where: { tenantId: tenant.id, pluginCode: { in: catalogCodesForPluginCode(updated.code) } },
+          data: { active: body.enabled },
+        });
+      }
+      return updated;
     });
     const { encryptedSecret, ...safePlugin } = plugin;
     return { ...safePlugin, hasSecret: Boolean(encryptedSecret) };

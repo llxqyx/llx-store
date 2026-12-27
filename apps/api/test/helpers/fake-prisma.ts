@@ -74,6 +74,15 @@ const UNIQUE_CONSTRAINTS: Record<string, string[][]> = {
   passkeyCredential: [["credentialId"]],
   mfaTotpUse: [["userId", "counter"]],
   authAuditArchive: [["day", "action", "reason"]],
+  epayMerchant: [["pid"]],
+  epayChannel: [["code"]],
+  epayOrder: [["tradeNo"], ["merchantId", "outTradeNo"]],
+  epaySettle: [["settleNo"]],
+  epayMerchantGroup: [["name"]],
+  epayBlacklist: [["type", "value"]],
+  epayInviteCode: [["code"]],
+  epayDomainWhitelist: [["merchantId", "domain", "type"]],
+  epayTransfer: [["transferNo"]],
 };
 
 /** include 关系：[目标表, 外键字段, 是否在父行上] */
@@ -379,6 +388,10 @@ export function createFakePrisma(): FakePrisma {
 
   function createRow(model: string, data: FakeRow): FakeRow {
     const { ...fields } = data;
+    // 与真实 Prisma 一致：undefined 字段视为未提供，走列默认值。
+    for (const key of Object.keys(fields)) {
+      if (fields[key] === undefined) delete fields[key];
+    }
     const nested: Array<[string, any]> = [];
     for (const [key, value] of Object.entries(fields)) {
       if (value && typeof value === "object" && !(value instanceof Date) && "create" in value) {
@@ -408,6 +421,24 @@ export function createFakePrisma(): FakePrisma {
       ...(model === "refund"
         ? { status: "CREATED", stateVersion: 0, attemptCount: 0, providerRefundId: null, failureCode: null, failureMessage: null, submittedAt: null, completedAt: null, nextRetryAt: null }
         : {}),
+      ...(model === "epayMerchant"
+        ? { status: "ACTIVE", isMallInternal: false, feeBpsOverride: null, groupId: null, inviteCodeUsed: null, balanceMinor: 0, frozenMinor: 0, keyVersion: 1, keyRotatedAt: null, contactName: null, contactEmail: null, encryptedSettleAccount: null, settleAccountMasked: null, remark: null }
+        : {}),
+      ...(model === "epayChannel"
+        ? { mode: "QR_MANUAL", enabled: false, weight: 1, feeBps: 0, minAmountMinor: null, maxAmountMinor: null, dailyLimitMinor: null, qrCodeUrl: null, accountName: null, instructions: null, encryptedConfig: null, configKeys: null, sort: 0, remark: null }
+        : {}),
+      ...(model === "epayOrder"
+        ? { status: "PENDING", source: "EXTERNAL", feeMinor: 0, netMinor: 0, notifyUrl: null, returnUrl: null, param: null, clientIp: null, device: null, buyer: null, receivingCodeId: null, receivingQrCodeUrl: null, receivingAccountName: null, channelTradeNo: null, notifyStatus: "PENDING", notifyAttempts: 0, lastNotifyAt: null, paidAt: null, closedAt: null, expiresAt: null, mallTenantId: null, mallOrderId: null, mallPaymentId: null, mallSyncedAt: null }
+        : {}),
+      ...(model === "epaySettle" ? { status: "PENDING", encryptedAccount: null, accountMasked: null, remark: null, reviewedByUserId: null, reviewedAt: null, reviewNote: null, paidAt: null } : {}),
+      ...(model === "epayTransfer" ? { status: "PENDING", feeMinor: 0, encryptedAccount: null, accountMasked: null, remark: null, reviewedByUserId: null, reviewedAt: null, reviewNote: null, paidAt: null } : {}),
+      ...(model === "epayInviteCode" ? { groupId: null, maxUses: 1, usedCount: 0, enabled: true, expiresAt: null, remark: null } : {}),
+      ...(model === "epayBlacklist" ? { reason: null, enabled: true, expiresAt: null } : {}),
+      ...(model === "epayReceivingCode" ? { qrCodeUrl: null, accountName: null, enabled: true, weight: 1, dailyLimitMinor: null, sort: 0, remark: null } : {}),
+      ...(model === "epayDomainWhitelist" ? { type: "ALL", enabled: true, remark: null } : {}),
+      ...(model === "epayComplaint" ? { category: null, status: "PENDING", reply: null, handledByUserId: null, handledAt: null, ip: null } : {}),
+      ...(model === "epaySplitRecord" ? { status: "PENDING", remark: null, executedAt: null } : {}),
+      ...(model === "epayAnnouncement" ? { enabled: true, pinned: false, startsAt: null, endsAt: null } : {}),
       ...(model === "outboxEvent"
         ? { dedupeKey: null, status: "PENDING", attempts: 0 }
         : {}),

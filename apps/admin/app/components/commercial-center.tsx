@@ -175,7 +175,8 @@ export function CommercialCenter({
   locale?: SupportedLocale;
 }) {
   const tr = (key: string, vars?: Record<string, string | number>) => t(locale, key, vars);
-  const showFeature = (...names: string[]) => Boolean(feature && names.includes(feature));
+  // 菜单精简：商业中心只有一个入口，根页同时显示开通申请、套餐订阅与下级统计。
+  const showFeature = (...names: string[]) => !feature || names.includes(feature);
   const [plans, setPlans] = useState<Plan[]>([]);
   const [plansError, setPlansError] = useState<string | null>(null);
   const [stores, setStores] = useState<MyStore[]>([]);

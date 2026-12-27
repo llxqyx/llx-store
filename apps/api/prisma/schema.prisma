@@ -824,6 +824,10 @@ model Order {
   tenantCustomerId    String?
   couponId            String?
   couponCode          String?
+  // 推广员归因快照：结算时校验推广码后写入，费率按下单时保存，
+  // 之后推广员改费率/停用不影响已下单订单的佣金计算。
+  referralCode        String?
+  referralRateBps     Int?
   accessTokenHash     String?
   orderNo             String
   email               String
@@ -881,6 +885,7 @@ model Order {
   merchantSettlements MerchantSettlement[]
   merchantOrderNotes  MerchantOrderNote[]
   storageAssets       StorageAsset[]
+  epayOrders          EpayOrder[]
 
   @@unique([tenantId, orderNo])
   @@unique([tenantId, idempotencyKey])
@@ -3598,4 +3603,462 @@ model SubscriptionReminder {
 
   @@index([tenantId, createdAt])
   @@index([status, scheduledFor])
+}
+
+/// 易支付系统（总部平台级，非租户表）：商户 pid/key、通道、订单、结算与
+/// 回调日志只经 llx_platform 角色访问（见迁移 20261227080000 的 FORCE
+/// RLS 平台策略），租户业务角色 llx_app 无授权，店铺/商家后台不可见
+/// 商户密钥密文。商城订单关联只存 mallTenantId/mallOrderId 引用，
+/// 支付成功后经租户事务回写商城订单，不把易支付表变成租户表。
+enum EpayMerchantStatus {
+  ACTIVE
+  DISABLED
+}
+
+enum EpayChannelType {
+  ALIPAY
+  WXPAY
+  QQPAY
+  BANK
+}
+
+/// 通道接入方式：QR_MANUAL 码支付人工核对、MANUAL_CONFIRM 手动确认
+/// 为无上游凭据时的兜底；UPSTREAM 表示已登记上游配置但官方协议尚未
+/// 联调，下单时明确拒绝，不虚构支付宝/微信/QQ/银行官方协议。
+enum EpayChannelMode {
+  QR_MANUAL
+  MANUAL_CONFIRM
+  UPSTREAM
+}
+
+enum EpayOrderStatus {
+  PENDING
+  PAID
+  CLOSED
+  FAILED
+}
+
+enum EpayNotifyStatus {
+  NOT_REQUIRED
+  PENDING
+  SUCCESS
+  FAILED
+}
+
+enum EpaySettleStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  PAID
+}
+
+enum EpayCallbackDirection {
+  INBOUND_CHANNEL
+  OUTBOUND_MERCHANT
+  MANUAL_CONFIRM
+}
+
+enum EpayOrderSource {
+  EXTERNAL
+  MALL
+}
+
+model EpayMerchant {
+  id               String             @id @default(cuid())
+  /// 经典易支付商户号 pid（对外标识，唯一）。
+  pid              Int                @unique
+  name             String
+  /// 商户 key 仅加密存储（签名/验签需还原明文，不能只存哈希）；
+  /// 明文只在创建/重置时一次性返回，任何查询接口不回显。
+  encryptedKey     String
+  keyVersion       Int                @default(1)
+  keyRotatedAt     DateTime?
+  status           EpayMerchantStatus @default(ACTIVE)
+  /// 商城内置商户：商城订单经此商户创建易支付单（全站至多一个，
+  /// 部分唯一索引在迁移 SQL 中表达）。其订单不走外部 notify_url。
+  isMallInternal   Boolean            @default(false)
+  /// 费率覆盖（基点）：为空时用通道费率。
+  feeBpsOverride   Int?
+  balanceMinor     Int                @default(0)
+  frozenMinor      Int                @default(0)
+  groupId          String?
+  inviteCodeUsed   String?
+  contactName      String?
+  contactEmail     String?
+  /// 结算账户信息加密存储，接口只返回脱敏值。
+  encryptedSettleAccount String?
+  settleAccountMasked    String?
+  remark           String?
+  createdByUserId  String?
+  updatedByUserId  String?
+  createdAt        DateTime           @default(now())
+  updatedAt        DateTime           @updatedAt
+  group            EpayMerchantGroup? @relation(fields: [groupId], references: [id], onDelete: Restrict)
+  orders           EpayOrder[]
+  settles          EpaySettle[]
+  transfers        EpayTransfer[]
+  domainWhitelists EpayDomainWhitelist[]
+  complaints       EpayComplaint[]
+  callbackLogs     EpayCallbackLog[]
+
+  @@index([status, createdAt])
+  @@index([isMallInternal, status])
+  @@index([groupId, status])
+}
+
+model EpayChannel {
+  id              String          @id @default(cuid())
+  code            String          @unique
+  name            String
+  type            EpayChannelType
+  mode            EpayChannelMode @default(QR_MANUAL)
+  enabled         Boolean         @default(false)
+  /// 轮询权重：同类型多通道按权重加权随机选择，权重 0 不参与轮询。
+  weight          Int             @default(1)
+  feeBps          Int             @default(0)
+  minAmountMinor  Int?
+  maxAmountMinor  Int?
+  dailyLimitMinor Int?
+  /// 码支付兜底的公开收款信息（付款页展示，非密钥）。
+  qrCodeUrl       String?
+  accountName     String?
+  instructions    String?
+  /// 上游凭据/回调密钥等敏感配置 JSON 加密存储，接口不回显明文，
+  /// 只返回已配置的键名清单 configKeys。
+  encryptedConfig String?
+  configKeys      Json?
+  sort            Int             @default(0)
+  remark          String?
+  createdByUserId String?
+  updatedByUserId String?
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+  orders          EpayOrder[]
+  receivingCodes  EpayReceivingCode[]
+
+  @@index([type, enabled, weight])
+  @@index([enabled, sort])
+}
+
+model EpayOrder {
+  id              String           @id @default(cuid())
+  /// 易支付平台订单号（对外 trade_no）。
+  tradeNo         String           @unique
+  /// 商户订单号（对外 out_trade_no），同一商户内唯一。
+  outTradeNo      String
+  merchantId      String
+  pid             Int
+  type            EpayChannelType
+  channelId       String?
+  source          EpayOrderSource  @default(EXTERNAL)
+  name            String
+  moneyMinor      Int
+  feeMinor        Int              @default(0)
+  netMinor        Int              @default(0)
+  status          EpayOrderStatus  @default(PENDING)
+  notifyUrl       String?
+  returnUrl       String?
+  param           String?
+  clientIp        String?
+  device          String?
+  buyer           String?
+  receivingCodeId String?
+  receivingQrCodeUrl String?
+  receivingAccountName String?
+  channelTradeNo  String?
+  notifyStatus    EpayNotifyStatus @default(PENDING)
+  notifyAttempts  Int              @default(0)
+  lastNotifyAt    DateTime?
+  paidAt          DateTime?
+  closedAt        DateTime?
+  expiresAt       DateTime?
+  /// 商城订单关联（source=MALL）：复合外键指向 Order(tenantId,id)，
+  /// 两列同空或同非空（CHECK 在迁移 SQL 中表达）。
+  mallTenantId    String?
+  mallOrderId     String?
+  mallPaymentId   String?
+  mallSyncedAt    DateTime?
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+  merchant        EpayMerchant     @relation(fields: [merchantId], references: [id], onDelete: Restrict)
+  channel         EpayChannel?     @relation(fields: [channelId], references: [id], onDelete: Restrict)
+  receivingCode   EpayReceivingCode? @relation(fields: [receivingCodeId], references: [id], onDelete: Restrict)
+  complaints      EpayComplaint[]
+  splits          EpaySplitRecord[]
+  mallOrder       Order?           @relation(fields: [mallTenantId, mallOrderId], references: [tenantId, id], onDelete: Restrict)
+  callbackLogs    EpayCallbackLog[]
+
+  @@unique([merchantId, outTradeNo])
+  @@index([pid, status, createdAt])
+  @@index([status, createdAt])
+  @@index([channelId, status, paidAt])
+  @@index([mallTenantId, mallOrderId])
+  @@index([notifyStatus, status])
+  @@index([receivingCodeId, status, paidAt])
+}
+
+model EpaySettle {
+  id              String           @id @default(cuid())
+  settleNo        String           @unique
+  merchantId      String
+  pid             Int
+  amountMinor     Int
+  status          EpaySettleStatus @default(PENDING)
+  /// 结算账户快照加密存储，接口只返回脱敏值。
+  encryptedAccount String?
+  accountMasked   String?
+  remark          String?
+  reviewedByUserId String?
+  reviewedAt      DateTime?
+  reviewNote      String?
+  paidAt          DateTime?
+  createdByUserId String?
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+  merchant        EpayMerchant     @relation(fields: [merchantId], references: [id], onDelete: Restrict)
+
+  @@index([merchantId, status, createdAt])
+  @@index([status, createdAt])
+}
+
+/// 回调日志：入站通道回调、出站商户通知、人工确认均落日志。
+/// detail 只写白名单字段，绝不记录商户 key、通道密钥或完整签名。
+model EpayCallbackLog {
+  id             String                @id @default(cuid())
+  orderId        String?
+  merchantId     String?
+  channelId      String?
+  direction      EpayCallbackDirection
+  event          String
+  signatureValid Boolean?
+  status         String
+  httpStatus     Int?
+  responseBody   String?
+  payloadHash    String?
+  detail         Json?
+  ip             String?
+  createdAt      DateTime              @default(now())
+  order          EpayOrder?            @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  merchant       EpayMerchant?         @relation(fields: [merchantId], references: [id], onDelete: Restrict)
+
+  @@index([orderId, createdAt])
+  @@index([merchantId, createdAt])
+  @@index([direction, status, createdAt])
+}
+
+/// 以下为易支付运营扩展（参考同类易支付系统的通用功能自研）：
+/// 商户分组费率、风控黑名单、收款码轮询、邀请码注册、域名白名单、
+/// 投诉、分账、转账/代付、公告。与核心五表同为总部平台表，
+/// 只经 llx_platform 访问；配置类表可删，财务类记录不物理删除。
+enum EpayBlacklistType {
+  IP
+  MERCHANT_PID
+  BUYER
+  DOMAIN
+}
+
+enum EpayDomainWhitelistType {
+  NOTIFY
+  RETURN
+  ALL
+}
+
+enum EpayComplaintStatus {
+  PENDING
+  PROCESSING
+  RESOLVED
+  REJECTED
+}
+
+enum EpaySplitStatus {
+  PENDING
+  EXECUTED
+  CANCELLED
+}
+
+enum EpayTransferStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  PAID
+  FAILED
+}
+
+/// 商户分组：组内统一费率（商户单独费率覆盖优先于分组，分组优先于通道）。
+model EpayMerchantGroup {
+  id              String         @id @default(cuid())
+  name            String         @unique
+  feeBps          Int            @default(0)
+  remark          String?
+  createdByUserId String?
+  updatedByUserId String?
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+  merchants       EpayMerchant[]
+  inviteCodes     EpayInviteCode[]
+
+  @@index([createdAt])
+}
+
+/// 风控黑名单：按 IP / 商户 pid / 付款人标识 / 回调域名拦截下单。
+model EpayBlacklist {
+  id              String            @id @default(cuid())
+  type            EpayBlacklistType
+  value           String
+  reason          String?
+  enabled         Boolean           @default(true)
+  expiresAt       DateTime?
+  createdByUserId String?
+  createdAt       DateTime          @default(now())
+  updatedAt       DateTime          @updatedAt
+
+  @@unique([type, value])
+  @@index([type, enabled])
+}
+
+/// 收款码列表：挂在通道下多码轮询（权重/日限额），下单时快照到订单，
+/// 码后续停用/更换不影响已创建订单的付款页展示。
+model EpayReceivingCode {
+  id              String       @id @default(cuid())
+  channelId       String
+  name            String
+  qrCodeUrl       String?
+  accountName     String?
+  enabled         Boolean      @default(true)
+  weight          Int          @default(1)
+  dailyLimitMinor Int?
+  sort            Int          @default(0)
+  remark          String?
+  createdByUserId String?
+  updatedByUserId String?
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+  channel         EpayChannel  @relation(fields: [channelId], references: [id], onDelete: Restrict)
+  orders          EpayOrder[]
+
+  @@index([channelId, enabled, weight])
+}
+
+/// 邀请码：凭码自助注册易支付商户（可绑定分组、限次、限期）。
+model EpayInviteCode {
+  id              String             @id @default(cuid())
+  code            String             @unique
+  groupId         String?
+  maxUses         Int                @default(1)
+  usedCount       Int                @default(0)
+  enabled         Boolean            @default(true)
+  expiresAt       DateTime?
+  remark          String?
+  createdByUserId String?
+  createdAt       DateTime           @default(now())
+  updatedAt       DateTime           @updatedAt
+  group           EpayMerchantGroup? @relation(fields: [groupId], references: [id], onDelete: Restrict)
+
+  @@index([enabled, expiresAt])
+}
+
+/// 域名白名单：商户配置后，notify/return 域名必须在白名单内才可下单
+/// （未配置任何白名单时不限制，与经典易支付默认行为一致）。
+model EpayDomainWhitelist {
+  id              String                  @id @default(cuid())
+  merchantId      String
+  domain          String
+  type            EpayDomainWhitelistType @default(ALL)
+  enabled         Boolean                 @default(true)
+  remark          String?
+  createdByUserId String?
+  createdAt       DateTime                @default(now())
+  updatedAt       DateTime                @updatedAt
+  merchant        EpayMerchant            @relation(fields: [merchantId], references: [id], onDelete: Restrict)
+
+  @@unique([merchantId, domain, type])
+  @@index([merchantId, enabled])
+}
+
+/// 投诉：付款人凭 trade_no + out_trade_no 提交，总部处理并回复。
+model EpayComplaint {
+  id              String              @id @default(cuid())
+  orderId         String
+  merchantId      String
+  category        String?
+  contact         String
+  content         String
+  status          EpayComplaintStatus @default(PENDING)
+  reply           String?
+  handledByUserId String?
+  handledAt       DateTime?
+  ip              String?
+  createdAt       DateTime            @default(now())
+  updatedAt       DateTime            @updatedAt
+  order           EpayOrder           @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  merchant        EpayMerchant        @relation(fields: [merchantId], references: [id], onDelete: Restrict)
+
+  @@index([status, createdAt])
+  @@index([merchantId, status, createdAt])
+  @@index([orderId, createdAt])
+}
+
+/// 分账记录：已支付订单的净额分给接收商户，执行时在平台事务内
+/// 扣减来源商户可用余额并入账接收商户，不重复执行。
+model EpaySplitRecord {
+  id                 String          @id @default(cuid())
+  orderId            String
+  sourceMerchantId   String
+  receiverMerchantId String
+  receiverPid        Int
+  amountMinor        Int
+  status             EpaySplitStatus @default(PENDING)
+  remark             String?
+  executedAt         DateTime?
+  createdByUserId    String?
+  createdAt          DateTime        @default(now())
+  updatedAt          DateTime        @updatedAt
+  order              EpayOrder       @relation(fields: [orderId], references: [id], onDelete: Restrict)
+
+  @@index([orderId, status])
+  @@index([sourceMerchantId, status, createdAt])
+  @@index([receiverMerchantId, status, createdAt])
+}
+
+/// 转账/代付记录：创建冻结商户余额，审核通过后标记打款扣减，
+/// 驳回/失败解冻。账户信息加密存储，接口只返回脱敏值。
+model EpayTransfer {
+  id               String             @id @default(cuid())
+  transferNo       String             @unique
+  merchantId       String
+  pid              Int
+  amountMinor      Int
+  feeMinor         Int                @default(0)
+  status           EpayTransferStatus @default(PENDING)
+  encryptedAccount String?
+  accountMasked    String?
+  remark           String?
+  reviewedByUserId String?
+  reviewedAt       DateTime?
+  reviewNote       String?
+  paidAt           DateTime?
+  createdByUserId  String?
+  createdAt        DateTime           @default(now())
+  updatedAt        DateTime           @updatedAt
+  merchant         EpayMerchant       @relation(fields: [merchantId], references: [id], onDelete: Restrict)
+
+  @@index([merchantId, status, createdAt])
+  @@index([status, createdAt])
+}
+
+/// 公告：总部发布，公开接口只返回启用且在有效期内的公告。
+model EpayAnnouncement {
+  id              String    @id @default(cuid())
+  title           String
+  content         String
+  enabled         Boolean   @default(true)
+  pinned          Boolean   @default(false)
+  startsAt        DateTime?
+  endsAt          DateTime?
+  createdByUserId String?
+  updatedByUserId String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  @@index([enabled, pinned, createdAt])
 }

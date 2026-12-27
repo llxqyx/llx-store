@@ -21,7 +21,9 @@
  * - llx_app 关键限权表不得被放大（DomainEvent / MfaTotpUse /
  *   SubscriptionReminder / StoreSubscription / StorePlan，含
  *   StoreSubscription 生命周期列的列级 UPDATE）；
- * - llx_platform 在 public 下任何表无 DELETE，且对 User 无表级 SELECT
+ * - llx_platform 在 public 下仅配置类表可 DELETE（任务死信/告警与
+ *   易支付分组/黑名单/收款码/邀请码/域名白名单/公告，与 db-init
+ *   平台清单一致），其余表无 DELETE，且对 User 无表级 SELECT
  *   （仅 id/email 列级授权）；
  * - 扩展面（启动门禁与运行时周期监控共用同一判定）：PUBLIC 对业务表
  *   的写/危险权限与对含 tenantId 表的 SELECT、PUBLIC 的模式/数据库
@@ -190,6 +192,22 @@ const APP_FORBIDDEN_SPECIAL: Record<string, string> = {
   "StorePlan:DELETE": "StorePlan 更新走 llx_platform，llx_app 不得 DELETE",
 };
 
+/**
+ * llx_platform 允许 DELETE 的配置类表（与 scripts/db-init.sql 平台
+ * 清单及易支付迁移 20261227080000 一致）：任务死信/告警可清理，
+ * 易支付配置可删除；商户/通道/订单/结算等财务与审计记录不在此列。
+ */
+const PLATFORM_DELETE_ALLOWED: ReadonlySet<string> = new Set([
+  "JobDeadLetter",
+  "JobAlert",
+  "EpayMerchantGroup",
+  "EpayBlacklist",
+  "EpayReceivingCode",
+  "EpayInviteCode",
+  "EpayDomainWhitelist",
+  "EpayAnnouncement",
+]);
+
 /** 纯判定：返回全部违规项，空数组表示通过。便于单元测试与报告引用。 */
 export function evaluateDatabaseRoleGate(
   snapshot: DatabaseRoleSnapshot,
@@ -274,9 +292,12 @@ export function evaluateDatabaseRoleGate(
   }
 
   if (expectedRole === "llx_platform" || expectedRole === "llx_monitor") {
-    if (snapshot.deleteOnTables.length > 0) {
+    const forbiddenDelete = expectedRole === "llx_platform"
+      ? snapshot.deleteOnTables.filter((table) => !PLATFORM_DELETE_ALLOWED.has(table))
+      : snapshot.deleteOnTables;
+    if (forbiddenDelete.length > 0) {
       violations.push(
-        `${expectedRole} 对以下表有 DELETE（该角色应无任何 DELETE）：${snapshot.deleteOnTables.join(", ")}`,
+        `${expectedRole} 对以下表有 DELETE（仅配置类表允许删除）：${forbiddenDelete.join(", ")}`,
       );
     }
   }

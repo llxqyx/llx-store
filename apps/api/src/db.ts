@@ -13,19 +13,35 @@ export function createPrismaClient(databaseUrl: string): PrismaClient {
  * Runs tenant-owned queries in one transaction and sets the PostgreSQL
  * transaction-local tenant context used by Row-Level Security policies.
  */
+export interface TenantTransactionOptions {
+  /** 等待连接池分配连接的最长时间（毫秒）。 */
+  maxWait?: number;
+  /** 事务最长执行时间（毫秒）。Prisma 默认 5 秒，结算等长事务需显式放宽。 */
+  timeout?: number;
+}
+
 export async function withTenantTransaction<T>(
   prisma: PrismaClient,
   tenantId: string,
   callback: (tx: TenantTransactionClient) => Promise<T>,
   userId?: string,
+  options?: TenantTransactionOptions,
 ): Promise<T> {
-  return prisma.$transaction(async (tx) => {
-    await tx.$executeRaw`SELECT set_config('app.current_tenant_id', ${tenantId}, true)`;
-    if (userId) {
-      await tx.$executeRaw`SELECT set_config('app.current_user_id', ${userId}, true)`;
-    }
-    return callback(tx);
-  });
+  return prisma.$transaction(
+    async (tx) => {
+      await tx.$executeRaw`SELECT set_config('app.current_tenant_id', ${tenantId}, true)`;
+      if (userId) {
+        await tx.$executeRaw`SELECT set_config('app.current_user_id', ${userId}, true)`;
+      }
+      return callback(tx);
+    },
+    options
+      ? {
+          maxWait: options.maxWait ?? 5_000,
+          timeout: options.timeout ?? 5_000,
+        }
+      : undefined,
+  );
 }
 
 /**

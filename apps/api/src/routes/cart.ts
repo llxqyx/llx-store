@@ -19,6 +19,7 @@ import { calculateCommercePricing } from "../commerce-pricing.js";
 import { adjustPoints } from "../points-service.js";
 import { convertMinor } from "../currency-service.js";
 import { campaignDiscount, isCampaignActive } from "../campaign-service.js";
+import { isValidReferralCode, normalizeReferralCode } from "../referral-service.js";
 
 const CART_COOKIE = "llx_cart";
 const addItemSchema = z.object({
@@ -28,33 +29,66 @@ const addItemSchema = z.object({
 });
 const updateItemSchema = z.object({ quantity: z.number().int().min(0).max(10_000) });
 const couponSchema = z.object({ code: z.string().trim().min(1).max(80) });
+/** 空字符串按未填写处理，避免可选字段传 "" 时整单校验失败。 */
+const optionalText = (max: number) =>
+  z
+    .string()
+    .trim()
+    .max(max)
+    .optional()
+    .transform((value) => value || undefined);
+
 const addressSchema = z.object({
   recipientName: z.string().trim().min(1).max(80),
   phone: z.string().trim().min(3).max(40),
   country: z.string().trim().toUpperCase().length(2).default("CN"),
   province: z.string().trim().min(1).max(80),
   city: z.string().trim().min(1).max(80),
-  district: z.string().trim().max(80).optional(),
+  district: optionalText(80),
   addressLine: z.string().trim().min(1).max(300),
-  postalCode: z.string().trim().max(20).optional(),
+  postalCode: optionalText(20),
   isDefault: z.boolean().default(false),
 });
-const checkoutSchema = z.object({
-  email: z.string().trim().toLowerCase().email().max(254).optional(),
-  addressId: z.string().min(1).max(128).optional(),
+export const checkoutSchema = z.object({
+  email: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .max(254)
+    .optional()
+    .transform((value) => value || undefined)
+    .pipe(z.string().email().max(254).optional()),
+  addressId: optionalText(128),
   address: addressSchema.optional(),
   invoice: z
     .object({
       type: z.enum(["PERSONAL", "COMPANY"]),
       title: z.string().trim().min(1).max(200),
-      taxId: z.string().trim().min(5).max(40).optional(),
+      taxId: z
+        .string()
+        .trim()
+        .max(40)
+        .optional()
+        .transform((value) => value || undefined)
+        .pipe(z.string().min(5).max(40).optional()),
       email: z.string().trim().toLowerCase().email().max(254).optional(),
     })
     .optional(),
   usePoints: z.number().int().nonnegative().default(0),
-  currency: z.string().trim().length(3).optional(),
+  referralCode: optionalText(40),
+  currency: z
+    .string()
+    .trim()
+    .toUpperCase()
+    .max(3)
+    .optional()
+    .transform((value) => value || undefined)
+    .pipe(z.string().length(3).optional()),
   locale: z.string().trim().max(20).default("zh-CN"),
 });
+
+/** 不限库存的哨兵值：后台库存留空时落库为该值，结算不预留库存。 */
+export const UNLIMITED_STOCK = 999_999_999;
 
 const cartInclude = {
   coupon: true,
@@ -91,11 +125,14 @@ function serializeCart(cart: CartWithItems | null, currency = "CNY") {
 
   const items = cart.items.map((item) => {
     const unitPriceMinor = item.variant?.priceMinor ?? item.product.priceMinor;
+    const effectiveStock = item.variant?.stock ?? item.product.stock;
     const availableStock =
-      item.product.kind === "SERVICE" || item.product.kind === "MEMBERSHIP"
+      item.product.kind === "SERVICE" ||
+      item.product.kind === "MEMBERSHIP" ||
+      effectiveStock >= UNLIMITED_STOCK
         ? null
         : Math.max(
-            (item.variant?.stock ?? item.product.stock) -
+            effectiveStock -
               (item.variant?.reservedStock ?? item.product.reservedStock),
             0,
           );
@@ -511,11 +548,15 @@ export function registerCartRoutes(
           address: body.address,
           items: cart.items.map((item) => [item.productId, item.variantId, item.quantity]),
           couponId: cart.couponId,
+          referralCode: body.referralCode ? normalizeReferralCode(body.referralCode) : undefined,
           invoice: body.invoice,
         }),
       )
       .digest("hex");
 
+    // 结算事务包含计价、活动、库存预留与建单多步查询，Prisma 默认
+    // 5 秒事务超时在数据库繁忙时会整单失败，前台表现为结算 502/500。
+    // 事务放宽到 20 秒、连接池等待 10 秒；前台超时重试复用幂等键。
     const result = await withTenantTransaction(prisma, tenant.id, async (tx) => {
       const existing = await tx.order.findUnique({
         where: { tenantId_idempotencyKey: { tenantId: tenant.id, idempotencyKey } },
@@ -548,6 +589,26 @@ export function registerCartRoutes(
       });
       if (!currentCart || currentCart.status !== "ACTIVE" || currentCart.items.length === 0) {
         throw badRequest("购物车已失效或为空");
+      }
+
+      // 推广码：可选填写，填了必须有效且启用；推广员不能用自己的码自购计佣。
+      let referral: { code: string; commissionRateBps: number } | null = null;
+      if (body.referralCode) {
+        const code = normalizeReferralCode(body.referralCode);
+        if (!isValidReferralCode(code)) throw badRequest("推广码格式不正确");
+        const profile = await tx.referralProfile.findUnique({
+          where: { tenantId_code: { tenantId: tenant.id, code } },
+        });
+        if (!profile || !profile.active) throw badRequest("推广码不存在或已停用");
+        if (auth && profile.userId === auth.user.id) throw badRequest("不能使用自己的推广码下单");
+        const promoter = await tx.user.findUnique({
+          where: { id: profile.userId },
+          select: { email: true },
+        });
+        if (promoter && promoter.email.toLowerCase() === email.toLowerCase()) {
+          throw badRequest("不能使用自己的推广码下单");
+        }
+        referral = { code: profile.code, commissionRateBps: profile.commissionRateBps };
       }
 
       let shippingAddress: Prisma.InputJsonValue | undefined = body.address as
@@ -678,6 +739,8 @@ export function registerCartRoutes(
           throw badRequest(`商品规格已下架：${item.variant.sku}`);
         }
         if (item.product.kind === "SERVICE" || item.product.kind === "MEMBERSHIP") continue;
+        // 不限库存不做预留，避免哨兵库存被预留数长期侵蚀。
+        if ((item.variant?.stock ?? item.product.stock) >= UNLIMITED_STOCK) continue;
 
         const reserved = item.variant
           ? await tx.$executeRaw`
@@ -732,6 +795,8 @@ export function registerCartRoutes(
           tenantCustomerId,
           couponId: currentCart.couponId,
           couponCode: currentCart.coupon?.code,
+          referralCode: referral?.code,
+          referralRateBps: referral?.commissionRateBps,
           orderNo: createOrderNo(),
           email,
           shippingAddress,
@@ -839,7 +904,7 @@ export function registerCartRoutes(
       });
 
       return { order: { ...order, accessToken }, created: true };
-    });
+    }, undefined, { maxWait: 10_000, timeout: 20_000 });
 
     return reply.code(result.created ? 201 : 200).send(result.order);
   });

@@ -1,39 +1,40 @@
-// 后台各功能独立路由：左侧菜单每一项对应一个 /<section>/<feature> 页面，
-// 只渲染该功能，不再把多个功能堆在同一长页里用锚点跳转。
-// section 根路径（如 /platform）为该模块的功能索引页；
-// 单功能模块（客服、系统任务、企业经营、域名、个人设置）直接用根路径。
+// 后台路由清单（菜单精简后）：只保留合并后的页面，重复功能已并入同一页，
+// 旧子路由不再单独存在：
+// - 商品管理含批量导入与商品库选品；支付管理含网关与监听设备；
+// - 营销活动含拼团/砍价/抽奖；结算含运费税费发票；
+// - 系统设置含品牌域名、文件存储、语言币种；
+// - 采购与供应商含供应商列表；客服工单与售后为唯一售后入口；
+// - 财务流水与审批含资金账户与审批导出；仓库库存含仓库管理；
+// - 开放平台含开发者应用；插件含安装与配置；
+// - 商业中心根页含开通申请、套餐订阅与下级统计；
+// - 经营数据（/analytics）含企业经营与总部分析。
 export const ADMIN_FEATURES = {
-  products: ["product-list", "categories", "product-import", "coupons"],
-  orders: ["order-list", "qr-payments", "payment-gateways", "qr-listener-devices"],
-  fulfillment: ["fulfillment-queue", "inventory", "suppliers"],
+  products: ["product-list", "categories", "coupons"],
+  orders: ["order-list", "qr-payments"],
+  fulfillment: ["fulfillment-queue", "inventory"],
   customers: ["registered-users", "members", "engagement"],
-  marketing: ["campaigns", "interactive"],
-  finance: ["settlement", "commerce-rules"],
-  plugins: ["membership", "plugins", "localization"],
-  settings: ["general", "brand", "catalog", "storage"],
+  marketing: ["campaigns"],
+  finance: ["settlement"],
+  plugins: ["membership"],
+  settings: ["general"],
   platform: [
     "central-queue",
     "tenants",
-    "hq-analytics",
     "procurement",
-    "after-sales",
-    "fund-accounts",
     "crm",
-    "organization",
     "brands",
     "warehouse-stock",
-    "developer",
     "plugin-market",
-    "finance-approvals",
     "referrals",
     "merchant-review",
     "content-ads",
     "finance-ledger",
-    "warehouses",
     "open-platform",
     "messages",
   ],
-  commercial: ["applications", "subscriptions", "descendants"],
+  commercial: [],
+  // 易支付分区：根路径 /epay 为概览统计，其余功能各自独立路由。
+  epay: ["merchants", "channels", "orders", "settlements", "callbacks", "docs"],
 } as const;
 
 export type AdminFeatureSection = keyof typeof ADMIN_FEATURES;

@@ -288,7 +288,7 @@ BEGIN
              WHEN 'DeveloperApp' THEN 'SELECT, INSERT, UPDATE'
              WHEN 'WebhookDelivery' THEN 'SELECT, INSERT, UPDATE'
              WHEN 'PluginInstallation' THEN 'SELECT, INSERT, UPDATE'
-             WHEN 'ReferralProfile' THEN 'SELECT, INSERT, UPDATE'
+             WHEN 'ReferralProfile' THEN 'SELECT, INSERT, UPDATE, DELETE' -- 推广员无归因订单时可删除
              WHEN 'BrowseHistory' THEN 'SELECT, INSERT, UPDATE'
              WHEN 'FinanceApproval' THEN 'SELECT, INSERT, UPDATE'
              WHEN 'PurchaseOrder' THEN 'SELECT, INSERT, UPDATE'
@@ -310,6 +310,8 @@ BEGIN
     WHERE n.nspname = 'public'
       AND c.relkind IN ('r', 'p')
       AND c.relname <> '_prisma_migrations'
+      -- 易支付为总部平台表：llx_app 零授权（商户 key/通道配置店铺不可见）
+      AND c.relname NOT LIKE 'Epay%'
   LOOP
     EXECUTE format(
       'GRANT %s ON TABLE public.%I TO llx_app',
@@ -418,7 +420,24 @@ BEGIN
         ('Tenant', 'SELECT, INSERT, UPDATE'),
         ('TenantDomain', 'SELECT, INSERT, UPDATE'),
         ('StorePlan', 'SELECT, INSERT, UPDATE'),
-        ('PlatformAuditLog', 'SELECT, INSERT')
+        ('PlatformAuditLog', 'SELECT, INSERT'),
+        -- 易支付平台表（迁移 20261227080000）：财务/审计表不授 DELETE，
+        -- 配置类表（分组/黑名单/收款码/邀请码/白名单/公告）可删除，
+        -- 与 db-role-gate 的 PLATFORM_DELETE_ALLOWED 一致。
+        ('EpayMerchant', 'SELECT, INSERT, UPDATE'),
+        ('EpayChannel', 'SELECT, INSERT, UPDATE'),
+        ('EpayOrder', 'SELECT, INSERT, UPDATE'),
+        ('EpaySettle', 'SELECT, INSERT, UPDATE'),
+        ('EpayCallbackLog', 'SELECT, INSERT, UPDATE'),
+        ('EpayComplaint', 'SELECT, INSERT, UPDATE'),
+        ('EpaySplitRecord', 'SELECT, INSERT, UPDATE'),
+        ('EpayTransfer', 'SELECT, INSERT, UPDATE'),
+        ('EpayMerchantGroup', 'SELECT, INSERT, UPDATE, DELETE'),
+        ('EpayBlacklist', 'SELECT, INSERT, UPDATE, DELETE'),
+        ('EpayReceivingCode', 'SELECT, INSERT, UPDATE, DELETE'),
+        ('EpayInviteCode', 'SELECT, INSERT, UPDATE, DELETE'),
+        ('EpayDomainWhitelist', 'SELECT, INSERT, UPDATE, DELETE'),
+        ('EpayAnnouncement', 'SELECT, INSERT, UPDATE, DELETE')
       ) AS g(relname, privileges)
       WHERE to_regclass('public."' || g.relname || '"') IS NOT NULL
     LOOP

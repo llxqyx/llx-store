@@ -5,8 +5,10 @@ import { usePathname, useRouter } from "next/navigation";
 import { CommercialCenter } from "./commercial-center";
 import { DomainCenter } from "./domain-center";
 import { EnterpriseCenter } from "./enterprise-center";
+import { EpayCenter } from "./epay-center";
 import { MerchantCenter } from "./merchant-center";
 import { PlatformUsers } from "./platform-users";
+import { PlatformOps } from "./platform-ops";
 import { ProfileSettings, type AdminProfile } from "./profile-settings";
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { StatusBadge } from "./ui";
@@ -394,7 +396,7 @@ async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
 export type AdminSection =
   | "overview" | "products" | "orders" | "fulfillment" | "customers"
   | "marketing" | "support" | "finance" | "plugins" | "settings"
-  | "system" | "platform" | "enterprise" | "domains" | "commercial" | "profile";
+  | "system" | "platform" | "enterprise" | "domains" | "commercial" | "profile" | "epay";
 
 // 左侧分组菜单：按总部管理视角分组，每一项对应一个独立路由页面
 // （如 /platform/merchant-review），只显示该功能，不再堆在同一长页里用锚点跳转。
@@ -403,93 +405,77 @@ export type AdminSection =
 interface AdminNavItem { id: string; label: string; href: string; icon: string; note?: string }
 interface AdminNavGroup { id: string; label: string; icon: string; items: AdminNavItem[] }
 const adminNavGroups: AdminNavGroup[] = [
+  // 菜单精简原则：只留有用且功能完整的入口；重复功能合并到同一页
+  // （支付=码支付+网关+监听设备，财务=流水+资金账户+审批，
+  // 仓库=库存调拨+仓库管理，开放平台=密钥+Webhook+开发者应用，
+  // 系统设置=品牌域名+存储+语言币种，营销活动含拼团砍价抽奖，
+  // 商品管理含批量导入与商品库选品，采购含供应商，客服含售后，
+  // 经营数据含企业经营与总部分析，商业中心含申请/订阅/下级统计）。
+  // 商家与分站严格分离：分站 = 独立租户 + 域名 + 套餐 + 独立后台；
+  // 商家 = 平台店铺内入驻经营，无独立域名/套餐/后台。
   { id: "workbench", label: "工作台", icon: "home", items: [
     { id: "overview", label: "首页概览", href: "/", icon: "home" },
-    { id: "enterprise", label: "企业经营中心", href: "/enterprise", icon: "building" },
-    { id: "platform", label: "平台管理总览", href: "/platform", icon: "grid" },
+    { id: "analytics", label: "经营数据", href: "/analytics", icon: "chart", note: "报表 · 企业经营 · 导出" },
   ]},
-  // 商家与分站严格分离：分站 = 独立租户 + 域名 + 套餐 + 独立后台，
-  // 其开通申请、套餐订阅、域名都归分站组；商家 = 平台店铺内入驻经营，
-  // 无独立域名/套餐/后台，商家组只放商家管理（入驻/佣金/结算），供应商/采购归库存、
-  // 推广员归营销，不再混入商家组。
-  { id: "branches", label: "分站", icon: "store", items: [
+  { id: "branches", label: "分站与商家", icon: "store", items: [
     { id: "tenants", label: "分站管理", href: "/platform/tenants", icon: "store", note: "独立租户 · 独立后台" },
-    { id: "applications", label: "分站开通申请", href: "/commercial/applications", icon: "receipt", note: "付款确认后开通分站" },
-    { id: "subscriptions", label: "分站套餐订阅", href: "/commercial/subscriptions", icon: "layers" },
-    { id: "commercial", label: "商业中心（总部）", href: "/commercial", icon: "briefcase", note: "分站套餐 / 订阅 / 申请" },
+    { id: "commercial", label: "套餐订阅与开通申请", href: "/commercial", icon: "briefcase", note: "套餐 · 申请 · 下级统计" },
     { id: "domains", label: "分站域名管理", href: "/domains", icon: "globe" },
-    { id: "store-domains", label: "本站域名设置", href: "/settings/brand", icon: "globe", note: "系统设置 · 域名" },
-    { id: "descendants", label: "下级分站统计", href: "/commercial/descendants", icon: "layers", note: "商业中心 · 只读统计" },
-    { id: "central-queue", label: "总部履约队列", href: "/platform/central-queue", icon: "truck" },
-    { id: "brand", label: "本站品牌设置", href: "/settings/brand", icon: "gear" },
-  ]},
-  { id: "merchants", label: "商家（平台内）", icon: "briefcase", items: [
     { id: "merchant-review", label: "商家管理", href: "/platform/merchant-review", icon: "shield", note: "入驻审核 · 佣金 · 结算提现" },
   ]},
   { id: "products", label: "商品", icon: "box", items: [
-    { id: "products", label: "商品管理", href: "/products/product-list", icon: "box" },
+    { id: "products", label: "商品管理", href: "/products/product-list", icon: "box", note: "含批量导入 · 商品库选品" },
     { id: "categories", label: "商品分类", href: "/products/categories", icon: "layers" },
-    { id: "product-import", label: "批量导入商品", href: "/products/product-import", icon: "receipt" },
-    { id: "catalog", label: "商品库选品", href: "/settings/catalog", icon: "grid", note: "系统设置 · 商品库" },
     { id: "brands", label: "品牌管理", href: "/platform/brands", icon: "store" },
   ]},
   { id: "orders", label: "订单", icon: "receipt", items: [
     { id: "orders", label: "订单管理", href: "/orders/order-list", icon: "receipt" },
     { id: "fulfillment", label: "履约发货", href: "/fulfillment/fulfillment-queue", icon: "truck" },
-    { id: "qr-payments", label: "支付管理", href: "/orders/qr-payments", icon: "wallet" },
+    { id: "central-queue", label: "总部履约队列", href: "/platform/central-queue", icon: "truck" },
     { id: "support", label: "客服工单与售后", href: "/support", icon: "message" },
-    { id: "after-sales", label: "完整售后管理", href: "/platform/after-sales", icon: "shield" },
   ]},
   { id: "inventory", label: "库存", icon: "layers", items: [
-    { id: "inventory", label: "卡密库存", href: "/fulfillment/inventory", icon: "layers", note: "履约页 · 卡密库存" },
-    { id: "warehouse-stock", label: "仓库库存与调拨", href: "/platform/warehouse-stock", icon: "box" },
-    { id: "warehouses", label: "仓库管理", href: "/platform/warehouses", icon: "building" },
-    { id: "suppliers", label: "供应商", href: "/fulfillment/suppliers", icon: "truck", note: "履约页 · 供应商" },
+    { id: "inventory", label: "卡密库存", href: "/fulfillment/inventory", icon: "layers" },
+    { id: "warehouse-stock", label: "仓库库存与调拨", href: "/platform/warehouse-stock", icon: "box", note: "含仓库管理" },
     { id: "procurement", label: "采购与供应商", href: "/platform/procurement", icon: "box" },
   ]},
   { id: "finance", label: "财务", icon: "wallet", items: [
-    { id: "finance", label: "财务管理", href: "/finance/settlement", icon: "wallet" },
-    { id: "payment-gateways", label: "支付网关", href: "/orders/payment-gateways", icon: "plug", note: "订单页 · 支付配置" },
-    { id: "qr-listener-devices", label: "扫码监听设备", href: "/orders/qr-listener-devices", icon: "plug" },
-    { id: "finance-ledger", label: "财务流水", href: "/platform/finance-ledger", icon: "receipt" },
-    { id: "fund-accounts", label: "资金账户与分账", href: "/platform/fund-accounts", icon: "money" },
-    { id: "finance-approvals", label: "财务审批与导出", href: "/platform/finance-approvals", icon: "shield" },
-    { id: "commerce-rules", label: "运费、税费与发票", href: "/finance/commerce-rules", icon: "receipt" },
+    { id: "qr-payments", label: "支付管理", href: "/orders/qr-payments", icon: "wallet", note: "码支付 · 网关 · 监听设备" },
+    { id: "finance", label: "结算与交易规则", href: "/finance/settlement", icon: "wallet", note: "分销结算 · 运费税费发票" },
+    { id: "finance-ledger", label: "财务流水与审批", href: "/platform/finance-ledger", icon: "receipt", note: "流水 · 资金账户 · 审批导出" },
   ]},
-  { id: "users", label: "用户权限", icon: "users", items: [
+  // 易支付（聚合支付）独立分区：平台对外收款的商户、通道、订单与结算，
+  // 与店铺财务、平台内商家结算分开管理，仅总部后台可见。
+  { id: "epay", label: "易支付", icon: "wallet", items: [
+    { id: "epay-overview", label: "易支付概览", href: "/epay", icon: "chart" },
+    { id: "epay-merchants", label: "商户管理", href: "/epay/merchants", icon: "briefcase", note: "pid / key · 费率 · 冻结" },
+    { id: "epay-channels", label: "通道管理", href: "/epay/channels", icon: "plug", note: "支付宝 / 微信 / QQ / 银行卡" },
+    { id: "epay-orders", label: "支付订单", href: "/epay/orders", icon: "receipt" },
+    { id: "epay-settlements", label: "结算管理", href: "/epay/settlements", icon: "money", note: "审核 · 打款" },
+    { id: "epay-callbacks", label: "回调日志", href: "/epay/callbacks", icon: "bell" },
+    { id: "epay-docs", label: "接口文档", href: "/epay/docs", icon: "message", note: "submit / mapi · 签名" },
+  ]},
+  { id: "users", label: "用户", icon: "users", items: [
     { id: "registered-users", label: "已注册用户", href: "/customers/registered-users", icon: "users", note: "搜索 · 角色 · 冻结恢复" },
     { id: "customers", label: "店铺成员与权限", href: "/customers/members", icon: "users" },
-    { id: "organization", label: "组织、部门与岗位", href: "/platform/organization", icon: "building" },
+    { id: "crm", label: "客户关系管理", href: "/platform/crm", icon: "users" },
     { id: "engagement", label: "评价与积分", href: "/customers/engagement", icon: "message" },
-    { id: "profile", label: "个人设置", href: "/profile", icon: "users", note: "名字 / 头像 / 通知 / 密码" },
   ]},
   { id: "marketing", label: "营销", icon: "megaphone", items: [
-    { id: "marketing", label: "营销活动与秒杀", href: "/marketing/campaigns", icon: "megaphone" },
-    { id: "interactive", label: "拼团、砍价与抽奖", href: "/marketing/interactive", icon: "gift" },
-    { id: "coupons", label: "优惠券", href: "/products/coupons", icon: "receipt", note: "商品页 · 优惠券" },
+    { id: "marketing", label: "营销活动", href: "/marketing/campaigns", icon: "megaphone", note: "秒杀 · 拼团 · 砍价 · 抽奖" },
+    { id: "coupons", label: "优惠券", href: "/products/coupons", icon: "receipt" },
     { id: "referrals", label: "推广员", href: "/platform/referrals", icon: "users" },
-    { id: "membership", label: "会员计划", href: "/plugins/membership", icon: "users", note: "插件页 · 会员计划" },
-  ]},
-  { id: "data", label: "数据", icon: "chart", items: [
-    { id: "analytics", label: "数据分析报表", href: "/analytics", icon: "chart", note: "首页 · 数据分析" },
-    { id: "hq-analytics", label: "总部经营分析", href: "/platform/hq-analytics", icon: "chart" },
-    { id: "crm", label: "客户关系管理", href: "/platform/crm", icon: "users" },
+    { id: "membership", label: "会员计划", href: "/plugins/membership", icon: "users" },
   ]},
   { id: "content", label: "内容", icon: "message", items: [
     { id: "content-ads", label: "内容与广告", href: "/platform/content-ads", icon: "megaphone" },
     { id: "messages", label: "站内消息", href: "/platform/messages", icon: "message" },
-    { id: "storage", label: "图片与数字文件", href: "/settings/storage", icon: "box", note: "系统设置 · 存储" },
-  ]},
-  { id: "security", label: "安全", icon: "shield", items: [
-    { id: "security", label: "任务告警与通知", href: "/system", icon: "shield", note: "系统任务 · 告警" },
-    { id: "open-platform", label: "开放平台与密钥", href: "/platform/open-platform", icon: "plug" },
   ]},
   { id: "system", label: "系统", icon: "gear", items: [
-    { id: "settings", label: "系统设置", href: "/settings", icon: "gear" },
-    { id: "plugin-market", label: "插件市场", href: "/platform/plugin-market", icon: "grid" },
-    { id: "developer", label: "开发者与开放平台", href: "/platform/developer", icon: "grid" },
-    { id: "localization", label: "多语言、多币种", href: "/plugins/localization", icon: "globe" },
-    { id: "system", label: "系统任务", href: "/system", icon: "gear" },
+    { id: "settings", label: "系统设置", href: "/settings", icon: "gear", note: "品牌域名 · 存储 · 语言币种" },
+    { id: "plugin-market", label: "插件", href: "/platform/plugin-market", icon: "grid", note: "安装 · 配置" },
+    { id: "open-platform", label: "开放平台", href: "/platform/open-platform", icon: "plug", note: "API Key · Webhook · 开发者" },
+    { id: "system", label: "系统任务与告警", href: "/system", icon: "shield" },
   ]},
 ];
 const adminNavFlat: Array<AdminNavItem & { groupLabel: string; groupId: string }> = adminNavGroups.flatMap((group) =>
@@ -498,20 +484,14 @@ const adminNavFlat: Array<AdminNavItem & { groupLabel: string; groupId: string }
 // 主/分店后台菜单分离：总部后台看全部；分站后台隐藏总部专属菜单，
 // 其余按套餐功能开关显示（基础版核心经营，专业版增长功能，企业版全开）。
 // 菜单隐藏只是界面分离，接口权限仍以后端校验为准。
-const HQ_ONLY_NAV = new Set(["registered-users", "platform", "tenants", "applications", "subscriptions", "commercial", "central-queue", "hq-analytics"]);
+const HQ_ONLY_NAV = new Set(["registered-users", "tenants", "commercial", "central-queue", "epay-overview", "epay-merchants", "epay-channels", "epay-orders", "epay-settlements", "epay-callbacks", "epay-docs"]);
 const NAV_FEATURE: Record<string, string> = {
   domains: "customDomain",
-  descendants: "subtreeStats",
   "merchant-review": "merchants",
   "warehouse-stock": "warehouse",
-  warehouses: "warehouse",
-  suppliers: "procurement",
   procurement: "procurement",
   "finance-ledger": "financeLedger",
-  "fund-accounts": "financeLedger",
-  "finance-approvals": "financeLedger",
   marketing: "marketing",
-  interactive: "marketing",
   coupons: "marketing",
   referrals: "marketing",
   membership: "marketing",
@@ -519,11 +499,7 @@ const NAV_FEATURE: Record<string, string> = {
   "content-ads": "contentAds",
   messages: "contentAds",
   "open-platform": "apiAccess",
-  developer: "apiAccess",
-  plugins: "plugins",
   "plugin-market": "plugins",
-  localization: "localization",
-  enterprise: "enterpriseCenter",
 };
 function visibleNavGroups(me: AdminMe | null): AdminNavGroup[] {
   if (!me || me.consoleType !== "branch") return adminNavGroups;
@@ -801,7 +777,7 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
         setProducts(productResult.items);
         setCardKeySummary(summaryResult.items);
       });
-      add(section === "fulfillment" && permissions.includes("orders.read"), async () => {
+      add((section === "fulfillment" || (section === "platform" && feature === "procurement")) && permissions.includes("orders.read"), async () => {
         const [taskResult, shipmentResult, supplierResult] = await Promise.all([
           api<{ items: FulfillmentTask[] }>("/v1/admin/fulfillment-tasks"),
           api<{ items: Shipment[] }>("/v1/admin/shipments"),
@@ -903,7 +879,7 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
         setNextCenter(await api("/v1/admin/next-center"));
         setOperationsCenter(await api("/v1/admin/operations-center"));
       });
-      add(section === "enterprise" && permissions.includes("settings.manage"), async () => {
+      add((section === "enterprise" || (section === "overview" && feature === "analytics")) && permissions.includes("settings.manage"), async () => {
         const month = new Date().toISOString().slice(0, 7);
         const [enterprise, replenishment, suppliers, lifecycle, bi, reconciliation, monthly] = await Promise.all([
           api("/v1/admin/enterprise-center"), api("/v1/admin/enterprise-center/replenishment"),
@@ -3193,8 +3169,9 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
         </div>
       ) : null}
 
-      {section === "enterprise" ? <EnterpriseCenter data={enterpriseCenter} locale={locale} onAction={(path) => void runEnterpriseAction(path)} onCreate={(event, path, fields, numeric) => void createBusinessRecord(event, path, fields, numeric)} /> : null}
+      {section === "enterprise" || (section === "overview" && feature === "analytics") ? <EnterpriseCenter data={enterpriseCenter} locale={locale} onAction={(path) => void runEnterpriseAction(path)} onCreate={(event, path, fields, numeric) => void createBusinessRecord(event, path, fields, numeric)} /> : null}
       {section === "domains" ? <DomainCenter request={api} locale={locale} /> : null}
+      {section === "epay" ? <EpayCenter request={api} feature={feature} /> : null}
       {section === "platform" && feature === "merchant-review" && (permissions.includes("settings.manage") || platformPermissions.length > 0) ? <MerchantCenter request={api} locale={locale} /> : null}
       {section === "customers" && feature === "registered-users" ? (
         platformPermissions.includes("platform.users.read") ? (
@@ -3207,6 +3184,9 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
           <section className="card"><h2>已注册用户</h2><p className="muted">只有总部管理员可以查看和管理全站注册用户。</p></section>
         )
       ) : null}
+      {section === "platform" && feature === "referrals" && permissions.includes("settings.manage") ? <PlatformOps request={api} feature="referrals" /> : null}
+      {section === "platform" && feature === "warehouse-stock" && permissions.includes("settings.manage") ? <PlatformOps request={api} feature="warehouse-stock" /> : null}
+      {section === "platform" && feature === "finance-ledger" && permissions.includes("settings.manage") ? <PlatformOps request={api} feature="finance-approvals" /> : null}
       {section === "commercial" && me.tenant ? <CommercialCenter request={api} locale={locale} feature={feature} currentTenantSlug={me.tenant.slug} currentTenantName={me.tenant.name} /> : null}
       {section === "profile" ? (
         <ProfileSettings
@@ -3369,7 +3349,7 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
         ) : null}
 
 
-        {section === "products" && permissions.includes("products.manage") && showFeature("product-import") ? (
+        {section === "products" && permissions.includes("products.manage") && showFeature("product-import", "product-list") ? (
           <section className="card">
             <h2 id="product-import">{tr("products.import")}</h2>
             <p className="muted">{tr("products.importHint")}</p>
@@ -3634,7 +3614,7 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
                 ))}
               </ul>
             )}
-            {showFeature("payment-gateways") ? (<>
+            {showFeature("payment-gateways", "qr-payments") ? (<>
             <h2 id="payment-gateways">{tr("payment.gateways")}</h2>
             <div className="stack">
               {paymentProviders.map((provider) => {
@@ -3778,7 +3758,7 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
           </section>
         ) : null}
 
-        {section === "fulfillment" && permissions.includes("orders.read") && showFeature("suppliers") ? (
+        {((section === "fulfillment" && showFeature("suppliers")) || (section === "platform" && showFeature("procurement"))) && permissions.includes("orders.read") && suppliers.length ? (
           <section className="card" id="suppliers">
             <h2>供应商</h2>
             <ul className="list">
@@ -3904,22 +3884,22 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
         {section === "settings" && showFeature("general") ? (
           <section className="card">
             <h2 id="settings">系统设置</h2>
-            <p className="muted">品牌域名、交易规则、语言币种、客服售后、插件支付、文件存储、系统任务、账号权限与商品库统一在此查看状态，并进入对应页面修改。</p>
+            <p className="muted">品牌域名、文件存储、语言币种在本页直接修改；交易规则在结算页，插件与支付各有独立页。</p>
             <ul className="list">
-              <li><div><strong>店铺与品牌</strong><small>{brandInfo ? `${brandInfo.brand?.brandName ?? brandInfo.tenant.name}（${brandInfo.tenant.slug}）· 模板 ${brandInfo.brand?.template ?? "simple"} · 域名 ${brandInfo.domains.length} 个` : "加载中…"}</small></div><Link className="button button-secondary" href="/settings/brand">品牌与域名设置</Link></li>
-              <li><div><strong>交易规则</strong><small>{commerce?.settings ? `运费${commerce.settings.shippingEnabled ? "启用" : "停用"} · 默认运费 ¥${(commerce.settings.defaultShippingMinor / 100).toFixed(2)} · 税费${commerce.settings.taxEnabled ? `启用 ${(commerce.settings.taxRateBps / 100).toFixed(2)}%` : "停用"} · 发票${commerce.settings.invoiceEnabled ? "允许" : "不允许"}` : "尚未保存交易规则"}</small></div><Link className="button button-secondary" href="/finance/commerce-rules">运费税费发票</Link></li>
-              <li><div><strong>语言与币种</strong><small>{localization?.settings ? `默认 ${localization.settings.defaultLocale} · 基础币种 ${localization.settings.baseCurrency} · 汇率 ${localization.rates.length} 条` : "使用默认语言币种"}</small></div><Link className="button button-secondary" href="/plugins/localization">多语言多币种</Link></li>
+              <li><div><strong>店铺与品牌</strong><small>{brandInfo ? `${brandInfo.brand?.brandName ?? brandInfo.tenant.name}（${brandInfo.tenant.slug}）· 模板 ${brandInfo.brand?.template ?? "simple"} · 域名 ${brandInfo.domains.length} 个` : "加载中…"}</small></div><Link className="button button-secondary" href="/settings#brand">品牌与域名设置</Link></li>
+              <li><div><strong>交易规则</strong><small>{commerce?.settings ? `运费${commerce.settings.shippingEnabled ? "启用" : "停用"} · 默认运费 ¥${(commerce.settings.defaultShippingMinor / 100).toFixed(2)} · 税费${commerce.settings.taxEnabled ? `启用 ${(commerce.settings.taxRateBps / 100).toFixed(2)}%` : "停用"} · 发票${commerce.settings.invoiceEnabled ? "允许" : "不允许"}` : "尚未保存交易规则"}</small></div><Link className="button button-secondary" href="/finance/settlement">运费税费发票</Link></li>
+              <li><div><strong>语言与币种</strong><small>{localization?.settings ? `默认 ${localization.settings.defaultLocale} · 基础币种 ${localization.settings.baseCurrency} · 汇率 ${localization.rates.length} 条` : "使用默认语言币种"}</small></div><Link className="button button-secondary" href="/settings#localization">多语言多币种</Link></li>
               <li><div><strong>客服与售后</strong><small>{support ? `工单 ${support.tickets.length}（待处理 ${support.tickets.filter((t) => ["OPEN", "WAITING_SUPPORT"].includes(t.status)).length}）· 售后 ${support.afterSales.length}（待审 ${support.afterSales.filter((a) => a.status === "PENDING").length}）` : "加载中…"}</small></div><Link className="button button-secondary" href="/support">客服售后处理</Link></li>
-              <li><div><strong>插件与支付</strong><small>插件安装与参数、登录与邮件都在插件市场同一页配置；支付方式与扫码监听设备在支付网关配置。</small></div><span className="inline-actions"><Link className="button button-secondary" href="/platform/plugin-market">插件市场</Link><Link className="button button-secondary" href="/orders/payment-gateways">支付网关</Link></span></li>
-              <li><div><strong>文件存储</strong><small>商品图片公开访问，数字文件私有签名下载；已上传 {storageAssets.length} 个文件。</small></div><Link className="button button-secondary" href="/settings/storage">图片与数字文件</Link></li>
+              <li><div><strong>插件与支付</strong><small>插件安装与参数、登录与邮件都在插件页配置；支付方式与扫码监听设备在支付管理页配置。</small></div><span className="inline-actions"><Link className="button button-secondary" href="/platform/plugin-market">插件</Link><Link className="button button-secondary" href="/orders/qr-payments">支付管理</Link></span></li>
+              <li><div><strong>文件存储</strong><small>商品图片公开访问，数字文件私有签名下载；已上传 {storageAssets.length} 个文件。</small></div><Link className="button button-secondary" href="/settings#storage">图片与数字文件</Link></li>
               <li><div><strong>系统任务与告警</strong><small>{jobs ? `Outbox ${jobs.outbox.length} · 死信 ${jobs.deadLetters.filter((d) => d.status === "OPEN").length} · 未处理告警 ${jobs.alerts.filter((a) => a.status === "OPEN").length} · 通知 ${jobs.notifications.length}` : "加载中…"}</small></div><Link className="button button-secondary" href="/system">系统任务</Link></li>
               <li><div><strong>账号与权限</strong><small>个人名字头像、通知偏好与密码在个人设置；成员角色在店铺成员与权限。</small></div><span className="inline-actions"><Link className="button button-secondary" href="/profile">个人设置</Link><Link className="button button-secondary" href="/customers/members">成员权限</Link></span></li>
-              <li><div><strong>商品库选品</strong><small>中央商品库 {catalog.length} 个商品可选品上架。</small></div><Link className="button button-secondary" href="/settings/catalog">商品库选品</Link></li>
+              <li><div><strong>商品库选品</strong><small>中央商品库 {catalog.length} 个商品可选品上架。</small></div><Link className="button button-secondary" href="/products/product-list#catalog">商品库选品</Link></li>
             </ul>
           </section>
         ) : null}
 
-        {section === "settings" && brandInfo && showFeature("brand") ? (
+        {section === "settings" && brandInfo && showFeature("brand", "general") ? (
           <section className="card">
             <h2 id="brand">店铺与品牌设置</h2>
             <p className="muted">当前店铺：{brandInfo.tenant.name}（{brandInfo.tenant.slug}）· 模式 {brandInfo.tenant.mode === "INDEPENDENT" ? "独立分站" : brandInfo.tenant.mode === "RESELLER" ? "分销分站" : "品牌分站"}</p>
@@ -4006,7 +3986,7 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
           </section>
         ) : null}
 
-        {section === "settings" && catalog.length && showFeature("catalog") ? (
+        {section === "products" && catalog.length && showFeature("catalog", "product-list") ? (
           <section className="card">
             <h2 id="catalog">商品库选品</h2>
             <ul className="list">
@@ -4056,7 +4036,7 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
 
 
 
-        {section === "marketing" && interactiveInfo && showFeature("interactive") ? (
+        {section === "marketing" && interactiveInfo && showFeature("interactive", "campaigns") ? (
           <section className="card">
             <h2 id="interactive">拼团、砍价与抽奖</h2>
             <h3>拼团</h3>
@@ -4170,7 +4150,7 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
           </section>
         ) : null}
 
-        {section === "plugins" && localization && showFeature("localization") ? (
+        {((section === "plugins" && showFeature("localization")) || (section === "settings" && showFeature("general"))) && localization ? (
           <section className="card">
             <h2 id="localization">多语言、多币种与汇率</h2>
             <form className="compact-form" onSubmit={saveLocalizationSettings}>
@@ -4338,7 +4318,7 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
           </section>
         ) : null}
 
-        {section === "finance" && commerce && showFeature("commerce-rules") ? (
+        {section === "finance" && commerce && showFeature("commerce-rules", "settlement") ? (
           <section className="card">
             <h2 id="commerce-rules">运费、税费与发票规则</h2>
             <form className="compact-form" onSubmit={saveCommerceSettings}>
@@ -4387,7 +4367,7 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
           </section>
         ) : null}
 
-        {section === "settings" && showFeature("storage") ? (
+        {section === "settings" && showFeature("storage", "general") ? (
         <section className="card">
           <h2 id="storage">图片与数字文件存储</h2>
           <p className="muted">图片默认公开访问；数字文件默认私有，购买后通过限时签名链接下载。</p>
@@ -4510,7 +4490,7 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
           </section>
         ) : null}
 
-        {section === "platform" && feature && feature !== "merchant-review" && (platformPermissions.includes("platform.tenants.read") || permissions.includes("settings.manage")) ? (
+        {section === "platform" && feature && feature !== "merchant-review" && feature !== "referrals" && (platformPermissions.includes("platform.tenants.read") || permissions.includes("settings.manage")) ? (
           <section className="card">
             {showFeature("central-queue") ? (<>
             <h2 id="central-queue">总部履约队列</h2>
@@ -4558,32 +4538,6 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
             </>) : null}
             {operationsCenter ? (
               <>
-                {showFeature("hq-analytics") ? (<>
-                <h2 id="hq-analytics">总部经营分析</h2>
-                <div className="stats-grid">
-                  <div><small>订单</small><strong>{operationsCenter.summary.orderCount}</strong></div>
-                  <div><small>已支付订单</small><strong>{operationsCenter.summary.paidOrderCount}</strong></div>
-                  <div><small>销售额</small><strong>¥{(operationsCenter.summary.salesMinor / 100).toFixed(2)}</strong></div>
-                  <div><small>退款</small><strong>¥{(operationsCenter.summary.refundMinor / 100).toFixed(2)}</strong></div>
-                  <div><small>退款率</small><strong>{((operationsCenter.summary.refundRate ?? 0) * 100).toFixed(1)}%</strong></div>
-                  <div><small>客户 / 复购</small><strong>{operationsCenter.summary.customerCount} / {operationsCenter.summary.repeatCustomerCount}</strong></div>
-                  <div><small>采购成本</small><strong>¥{((operationsCenter.summary.purchaseCostMinor ?? 0) / 100).toFixed(2)}</strong></div>
-                  <div><small>供应商已付</small><strong>¥{((operationsCenter.summary.supplierPaidMinor ?? 0) / 100).toFixed(2)}</strong></div>
-                  <div><small>低库存</small><strong>{operationsCenter.summary.lowStockCount}</strong></div>
-                  <div><small>待处理售后</small><strong>{operationsCenter.summary.afterSalesPending}</strong></div>
-                  <div><small>分站总数 / 正常</small><strong>{tenants.length} / {tenants.filter((x) => x.status === "ACTIVE").length}</strong></div>
-                  <div><small>商家申请待审</small><strong>{businessCenter?.merchantApplications?.filter((x: any) => x.status === "PENDING").length ?? "-"}</strong></div>
-                </div>
-                <h3>消费客户排行</h3>
-                {operationsCenter.topCustomers.length ? <ul className="list">{operationsCenter.topCustomers.slice(0, 10).map((item: any) => <li key={item.email}><div><strong>{item.email}</strong><small>订单 {item.orders}</small></div><span className="status">¥{(item.amountMinor / 100).toFixed(2)}</span></li>)}</ul> : <p className="muted">暂无已支付客户数据。</p>}
-                <div className="inline-actions">
-                  <Link className="button button-secondary" href="/analytics">数据分析报表</Link>
-                  <Link className="button button-secondary" href="/platform/tenants">分站管理</Link>
-                  <Link className="button button-secondary" href="/platform/crm">客户关系</Link>
-                  <Link className="button button-secondary" href="/enterprise">企业经营中心</Link>
-                  <Link className="button button-secondary" href="/support">客服售后</Link>
-                </div>
-                </>) : null}
                 {showFeature("procurement") ? (<>
                 <h2 id="procurement">采购与供应商</h2>
                 <form className="compact-form" onSubmit={(event) => void createBusinessRecord(event, "/v1/admin/operations-center/purchase-orders", ["supplierName", "productName", "quantity", "unitCostMinor", "note"], ["quantity", "unitCostMinor"])}>
@@ -4610,21 +4564,7 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
                   <button className="button button-primary">保存评价</button>
                 </form>
                 </>) : null}
-                {showFeature("after-sales") ? (<>
-                <h2 id="after-sales">完整售后管理</h2>
-                <form className="compact-form" onSubmit={(event) => void createBusinessRecord(event, "/v1/admin/operations-center/after-sales", ["orderNo", "customerEmail", "type", "reason", "amountMinor", "evidenceUrl", "trackingNumber"], ["amountMinor"])}>
-                  <label>订单号<input name="orderNo" required /></label>
-                  <label>客户邮箱<input name="customerEmail" type="email" required /></label>
-                  <label>{tr("common.type")}<select name="type"><option value="REFUND">退款</option><option value="RETURN">退货</option><option value="EXCHANGE">换货</option><option value="REPAIR">维修</option><option value="COMPLAINT">投诉</option></select></label>
-                  <label>原因<input name="reason" required /></label>
-                  <label>金额（元）<input name="amountMinor" type="number" min="0" step="0.01" defaultValue="0" /></label>
-                  <label>凭证链接<input name="evidenceUrl" type="url" /></label>
-                  <label>退货物流单号<input name="trackingNumber" /></label>
-                  <button className="button button-primary">创建售后记录</button>
-                </form>
-                <ul className="list">{operationsCenter.afterSalesCases.map((item: any) => <li key={item.id}><div><strong>{item.orderNo} · {item.type}</strong><small>{item.customerEmail} · {item.reason} · ¥{(item.amountMinor / 100).toFixed(2)}</small><div className="inline-actions"><button onClick={() => void updateOperationsRecord(`/v1/admin/operations-center/after-sales/${item.id}`, { status: "PROCESSING" })}>处理中</button><button onClick={() => void updateOperationsRecord(`/v1/admin/operations-center/after-sales/${item.id}`, { status: "ARBITRATION" })}>总部仲裁</button><button onClick={() => void updateOperationsRecord(`/v1/admin/operations-center/after-sales/${item.id}`, { status: "COMPLETED" })}>完成</button></div></div><span className="status">{item.status}</span></li>)}</ul>
-                </>) : null}
-                {showFeature("fund-accounts") ? (<>
+                {showFeature("fund-accounts", "finance-ledger") ? (<>
                 <h2 id="fund-accounts">资金账户与自动分账核算</h2>
                 <form className="compact-form" onSubmit={(event) => void createBusinessRecord(event, "/v1/admin/operations-center/fund-accounts", ["ownerType", "ownerName", "balanceMinor", "frozenMinor"], ["balanceMinor", "frozenMinor"])}>
                   <label>账户类型<select name="ownerType"><option value="PLATFORM">平台</option><option value="BRANCH">分站</option><option value="MERCHANT">商家（平台内）</option><option value="SUPPLIER">供应商</option></select></label>
@@ -4672,17 +4612,6 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
             ) : null}
             {nextCenter ? (
               <>
-                {showFeature("organization") ? (<>
-                <h2 id="organization">组织、部门与岗位</h2>
-                <form className="compact-form" onSubmit={(event) => void createBusinessRecord(event, "/v1/admin/next-center/organization-units", ["name", "type", "managerEmail", "permissions"])}>
-                  <label>{tr("common.name")}<input name="name" required /></label>
-                  <label>{tr("common.type")}<select name="type"><option value="DEPARTMENT">部门</option><option value="POSITION">岗位</option><option value="ROLE">角色</option></select></label>
-                  <label>负责人邮箱<input name="managerEmail" type="email" /></label>
-                  <label>权限<input name="permissions" placeholder="products.manage,orders.read" /></label>
-                  <button className="button button-primary">保存组织</button>
-                </form>
-                <ul className="list">{nextCenter.organizationUnits.map((item: any) => <li key={item.id}><div><strong>{item.name}</strong><small>{item.type} · {item.managerEmail ?? ""} · {item.permissions}</small></div><span className="status">{item.active ? "启用" : "停用"}</span></li>)}</ul>
-                </>) : null}
                 {showFeature("brands") ? (<>
                 <h2 id="brands">品牌管理</h2>
                 <div className="stats-grid"><div><small>品牌总数</small><strong>{nextCenter.brands.length}</strong></div></div>
@@ -4748,7 +4677,7 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
                 </form>
                 <ul className="list">{businessCenter.financeLedger.map((item: any) => <li key={item.id}><div><strong>{item.category}</strong><small>{item.type} · {item.reference ?? ""} · {item.note ?? ""}</small></div><span className="status">¥{(item.amountMinor / 100).toFixed(2)}</span></li>)}</ul>
                 </>) : null}
-                {showFeature("warehouses") ? (<>
+                {showFeature("warehouses", "warehouse-stock") ? (<>
                 <h2 id="warehouses">仓库管理</h2>
                 <form className="compact-form" onSubmit={(event) => void createBusinessRecord(event, "/v1/admin/business-center/warehouses", ["name", "address", "manager"])}>
                   <label>仓库名称<input name="name" required /></label>
@@ -4795,7 +4724,7 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
                     if (firstInstalled) openPluginConfig(firstInstalled.pluginCode);
                     else document.getElementById("plugins")?.scrollIntoView({ behavior: "smooth", block: "start" });
                   }}>在本页配置已安装插件</button>
-                  <Link className="button button-secondary" href="/orders/payment-gateways">去支付网关配置</Link>
+                  <Link className="button button-secondary" href="/orders/qr-payments">去支付网关配置</Link>
                 </div>
                 <form className="compact-form" onSubmit={(e) => e.preventDefault()}>
                   <label>搜索插件<input value={pluginQuery} onChange={(e) => setPluginQuery(e.target.value)} placeholder="名称、分类、说明" /></label>
@@ -4828,7 +4757,7 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
                   })}
                 </ul>
                 </>) : null}
-                {showFeature("developer") ? (<>
+                {showFeature("developer", "open-platform") ? (<>
                 <h2 id="developer">开发者与开放平台</h2>
                 <p className="muted">开放接口需 API Key（请求头 x-api-key）与对应权限：GET /v1/open/products（products.read）、GET /v1/open/orders（orders.read）、GET /v1/open/inventory（inventory.read）。密钥与 Webhook 在开放平台页管理。</p>
                 <div className="inline-actions">

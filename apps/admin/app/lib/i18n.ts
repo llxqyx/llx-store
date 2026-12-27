@@ -134,6 +134,7 @@ ROWS.push(
   ["navGroup.orders", "订单", "訂單", "Orders", "注文", "주문"],
   ["navGroup.inventory", "库存", "庫存", "Inventory", "在庫", "재고"],
   ["navGroup.finance", "财务", "財務", "Finance", "財務", "재무"],
+  ["navGroup.epay", "易支付", "易支付", "Epay", "易支付", "Epay"],
   ["navGroup.plans", "套餐订阅", "套餐訂閱", "Plans & subscriptions", "プランとサブスクリプション", "요금제 및 구독"],
   ["navGroup.domains", "域名", "網域", "Domains", "ドメイン", "도메인"],
   ["navGroup.users", "用户权限", "使用者權限", "Users & permissions", "ユーザーと権限", "사용자 및 권한"],
@@ -174,6 +175,13 @@ ROWS.push(
   ["nav.fund-accounts", "资金账户与分账", "資金帳戶與分帳", "Fund accounts & splits", "資金口座と分配", "자금 계정 및 분배"],
   ["nav.finance-approvals", "财务审批与导出", "財務審批與匯出", "Finance approvals & export", "財務承認とエクスポート", "재무 승인 및 내보내기"],
   ["nav.commerce-rules", "运费、税费与发票", "運費、稅費與發票", "Shipping, tax & invoices", "送料・税金・請求書", "배송비·세금·청구서"],
+  ["nav.epay-overview", "易支付概览", "易支付概覽", "Epay overview", "易支付概要", "Epay 개요"],
+  ["nav.epay-merchants", "商户管理", "商戶管理", "Epay merchants", "加盟店管理", "가맹점 관리"],
+  ["nav.epay-channels", "通道管理", "通道管理", "Payment channels", "決済チャネル管理", "결제 채널 관리"],
+  ["nav.epay-orders", "支付订单", "支付訂單", "Payment orders", "決済注文", "결제 주문"],
+  ["nav.epay-settlements", "结算管理", "結算管理", "Settlements", "精算管理", "정산 관리"],
+  ["nav.epay-callbacks", "回调日志", "回調日誌", "Callback logs", "コールバックログ", "콜백 로그"],
+  ["nav.epay-docs", "接口文档", "接口文件", "API documentation", "API ドキュメント", "API 문서"],
   ["nav.commercial", "商业中心（总部）", "商業中心（總部）", "Commercial center (HQ)", "商業センター（本部）", "상업 센터(본사)"],
   ["nav.applications", "分站开通申请", "分站開通申請", "Branch opening applications", "支店開設申請", "지점 개설 신청"],
   ["nav.subscriptions", "分站套餐订阅", "分站套餐訂閱", "Branch plan subscriptions", "支店プラン購読", "지점 요금제 구독"],
@@ -217,6 +225,10 @@ ROWS.push(
   ["navNote.analytics", "首页 · 数据分析", "首頁 · 資料分析", "Home · Analytics", "ホーム · 分析", "홈 · 분석"],
   ["navNote.storage", "系统设置 · 存储", "系統設定 · 儲存", "Settings · Storage", "設定 · ストレージ", "설정 · 스토리지"],
   ["navNote.security", "系统任务 · 告警", "系統任務 · 告警", "System jobs · Alerts", "システムジョブ · アラート", "시스템 작업 · 알림"],
+  ["navNote.epay-merchants", "pid / key · 费率 · 冻结", "pid / key · 費率 · 凍結", "pid / key · rates · freeze", "pid / key・手数料・凍結", "pid / key · 수수료 · 동결"],
+  ["navNote.epay-channels", "支付宝 / 微信 / QQ / 银行卡", "支付寶 / 微信 / QQ / 銀行卡", "Alipay / WeChat / QQ / bank card", "Alipay / WeChat / QQ / 銀行カード", "Alipay / WeChat / QQ / 은행카드"],
+  ["navNote.epay-settlements", "审核 · 打款", "審核 · 打款", "Review · payout", "審査・送金", "심사 · 지급"],
+  ["navNote.epay-docs", "submit / mapi · 签名", "submit / mapi · 簽名", "submit / mapi · signing", "submit / mapi・署名", "submit / mapi · 서명"],
 );
 
 ROWS.push(

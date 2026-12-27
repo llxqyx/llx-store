@@ -40,7 +40,9 @@ import { registerForbiddenWordRoutes } from "./routes/forbidden-words.js";
 import { registerDomainMonitorRoutes } from "./routes/domain-monitor.js";
 import { registerCommercialCenterRoutes } from "./routes/commercial-center.js";
 import { registerProfileRoutes } from "./routes/profile.js";
+import { registerEpayRoutes } from "./routes/epay.js";
 import { registerPlatformUserRoutes } from "./routes/platform-users.js";
+import type { OutboundHttpClient } from "./outbound-http.js";
 import { requireUser } from "./auth.js";
 import { sendEmail } from "./notification-service.js";
 import { buildAuthEmail } from "./auth-email.js";
@@ -59,6 +61,8 @@ export interface BuildAppOptions {
   checkDatabase?: () => Promise<void>;
   checkRedisConnection?: () => Promise<void>;
   sendAuthEmail?: (input: AuthEmailInput) => Promise<void>;
+  /** 易支付商户通知出站客户端（测试注入；生产默认 SSRF 安全客户端）。 */
+  epayOutbound?: OutboundHttpClient;
 }
 
 const createOrderSchema = z.object({
@@ -181,6 +185,14 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     if (prismaCode === "P2025") {
       return reply.code(404).send({
         error: { code: "NOT_FOUND", message: "资源不存在" },
+      });
+    }
+    // 连接池等待超时 / 事务超时属于暂时不可用：返回可重试的 503，
+    // 前台结算据此用同一幂等键自动重试，而不是显示成网关 502。
+    if (prismaCode === "P2024" || prismaCode === "P2028") {
+      req.log.warn({ err: error }, "database temporarily unavailable");
+      return reply.code(503).send({
+        error: { code: "DATABASE_BUSY", message: "服务繁忙，请稍后重试" },
       });
     }
 
@@ -537,6 +549,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
   registerAdminRoutes(app, prisma, config);
   registerAdminCatalogRoutes(app, prisma, config);
   registerProfileRoutes(app, prisma, config);
+  registerEpayRoutes(app, prisma, platformPrisma, config, { outbound: options.epayOutbound });
   registerPlatformUserRoutes(app, prisma, platformPrisma);
 
   return app;

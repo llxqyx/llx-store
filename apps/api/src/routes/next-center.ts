@@ -5,7 +5,12 @@ import { z } from "zod";
 import { assertCsrf, requireTenantPermission, requireUser, writeTenantAudit } from "../auth.js";
 import type { ApiConfig } from "../config.js";
 import { withTenantTransaction } from "../db.js";
-import { AppError, notFound } from "../errors.js";
+import { AppError, badRequest, conflict, notFound } from "../errors.js";
+import {
+  isValidReferralCode,
+  normalizeReferralCode,
+  summarizeReferralOrders,
+} from "../referral-service.js";
 import { encryptSecret } from "../secret.js";
 import { resolveTenantImageUrl } from "../tenant-image-asset.js";
 import { resolveTenant } from "../tenant.js";
@@ -63,7 +68,54 @@ export function registerNextCenterRoutes(app: FastifyInstance, prisma: PrismaCli
       await tx.referralProfile.findMany({ where: { tenantId: tenant.id }, orderBy: { totalAmountMinor: "desc" }, take: 100 }),
       await tx.financeApproval.findMany({ where: { tenantId: tenant.id }, orderBy: { createdAt: "desc" }, take: 100 }),
     ]);
-    return { organizationUnits, brands, warehouseStocks, inventoryMovements, developerApps, apiUsageLogs, webhookDeliveries, pluginItems, pluginInstallations, referrals, financeApprovals };
+    // 仓库库存/推广员页需要名称与统计：一次带回仓库、商品简表，
+    // 库存行补仓库名/商品名，推广员补账号邮箱与已支付订单佣金统计。
+    const enriched = await withTenantTransaction(prisma, tenant.id, async (tx) => {
+      const [warehouses, products] = await Promise.all([
+        tx.warehouse.findMany({ where: { tenantId: tenant.id }, orderBy: { createdAt: "asc" }, take: 100 }),
+        tx.product.findMany({
+          where: { tenantId: tenant.id },
+          orderBy: { updatedAt: "desc" },
+          take: 300,
+          select: { id: true, name: true, sku: true, stock: true, status: true },
+        }),
+      ]);
+      const warehouseName = new Map(warehouses.map((w) => [w.id, w.name]));
+      const productName = new Map(products.map((p) => [p.id, p.name]));
+      const stocks = warehouseStocks.map((s) => ({
+        ...s,
+        warehouseName: warehouseName.get(s.warehouseId) ?? s.warehouseId,
+        productName: productName.get(s.productId) ?? s.productId,
+        lowStock: s.quantity <= s.warningQuantity,
+      }));
+      const referralRows = [];
+      for (const profile of referrals) {
+        const [user, orders] = await Promise.all([
+          tx.user.findUnique({ where: { id: profile.userId }, select: { email: true, displayName: true } }),
+          tx.order.findMany({
+            where: { tenantId: tenant.id, referralCode: profile.code },
+            select: { status: true, totalMinor: true, referralRateBps: true },
+            take: 5000,
+          }),
+        ]);
+        referralRows.push({
+          ...profile,
+          email: user?.email ?? null,
+          displayName: user?.displayName ?? null,
+          ...summarizeReferralOrders(orders),
+          attributedOrders: orders.length,
+        });
+      }
+      return { warehouses, products, stocks, referralRows };
+    });
+    return {
+      organizationUnits, brands, inventoryMovements, developerApps, apiUsageLogs,
+      webhookDeliveries, pluginItems, pluginInstallations, financeApprovals,
+      warehouseStocks: enriched.stocks,
+      warehouses: enriched.warehouses,
+      products: enriched.products,
+      referrals: enriched.referralRows,
+    };
   });
 
   const create = (path: string, schema: z.ZodTypeAny, handler: (tx: any, tenantId: string, body: any, userId: string) => Promise<any>) => {
@@ -100,15 +152,87 @@ export function registerNextCenterRoutes(app: FastifyInstance, prisma: PrismaCli
       await ensureInstalledPluginConfigs(tx, tenantId, [{ pluginCode: body.pluginCode }]);
       return installation;
     });
-  create("/v1/admin/next-center/referrals", z.object({ userId: text(128), code: text(40), commissionRateBps: z.number().int().min(0).max(10000).default(500) }),
-    (tx, tenantId, body) => tx.referralProfile.upsert({ where: { tenantId_userId: { tenantId, userId: body.userId } }, create: { tenantId, ...body }, update: body }));
+  // 推广员：按已注册用户邮箱开通（不让管理员填内部 userId），
+  // 推广码不填自动生成；同一用户在本店只能有一个推广码。
+  create("/v1/admin/next-center/referrals", z.object({
+    email: z.string().trim().toLowerCase().email().max(254),
+    code: z.string().trim().max(40).optional(),
+    commissionRateBps: z.number().int().min(0).max(10000).default(500),
+  }), async (tx, tenantId, body) => {
+    const user = await tx.user.findUnique({ where: { email: body.email }, select: { id: true } });
+    if (!user) throw notFound("该邮箱尚未注册，请先让对方注册账号再开通推广员");
+    const existing = await tx.referralProfile.findUnique({ where: { tenantId_userId: { tenantId, userId: user.id } } });
+    if (existing) throw conflict(`该用户已是推广员（推广码 ${existing.code}），可在列表中修改`);
+    let code = body.code ? normalizeReferralCode(body.code) : "";
+    if (code && !isValidReferralCode(code)) throw badRequest("推广码只能用 3-40 位字母、数字、- 或 _");
+    if (!code) {
+      for (let attempt = 0; attempt < 10 && !code; attempt += 1) {
+        const candidate = `LLX${randomBytes(3).toString("hex").toUpperCase()}`;
+        if (!await tx.referralProfile.findUnique({ where: { tenantId_code: { tenantId, code: candidate } } })) code = candidate;
+      }
+      if (!code) throw conflict("推广码生成失败，请重试或手动填写推广码");
+    } else if (await tx.referralProfile.findUnique({ where: { tenantId_code: { tenantId, code } } })) {
+      throw conflict("该推广码已被使用，请换一个");
+    }
+    return tx.referralProfile.create({
+      data: { tenantId, userId: user.id, code, commissionRateBps: body.commissionRateBps },
+    });
+  });
+
+  app.patch("/v1/admin/next-center/referrals/:id", async (req) => {
+    const { auth, tenant } = await admin(req);
+    assertCsrf(req, auth);
+    const params = z.object({ id: text(128) }).parse(req.params);
+    const body = z.object({
+      code: z.string().trim().max(40).optional(),
+      commissionRateBps: z.number().int().min(0).max(10000).optional(),
+      active: z.boolean().optional(),
+    }).parse(req.body);
+    const item = await withTenantTransaction(prisma, tenant.id, async (tx) => {
+      const existing = await tx.referralProfile.findFirst({ where: { id: params.id, tenantId: tenant.id } });
+      if (!existing) throw notFound("推广员不存在");
+      const data: { code?: string; commissionRateBps?: number; active?: boolean } = {};
+      if (body.code !== undefined) {
+        const code = normalizeReferralCode(body.code);
+        if (!isValidReferralCode(code)) throw badRequest("推广码只能用 3-40 位字母、数字、- 或 _");
+        if (code !== existing.code) {
+          const used = await tx.referralProfile.findUnique({ where: { tenantId_code: { tenantId: tenant.id, code } } });
+          if (used) throw conflict("该推广码已被使用，请换一个");
+          const attributed = await tx.order.count({ where: { tenantId: tenant.id, referralCode: existing.code } });
+          if (attributed > 0) throw conflict("该推广码已有归因订单，不能改码；可停用后为该用户重新开通");
+        }
+        data.code = code;
+      }
+      if (body.commissionRateBps !== undefined) data.commissionRateBps = body.commissionRateBps;
+      if (body.active !== undefined) data.active = body.active;
+      return tx.referralProfile.update({ where: { id: existing.id }, data });
+    });
+    await writeTenantAudit(prisma, tenant.id, auth.user.id, "referral.updated", "referral", item.id);
+    return item;
+  });
+
+  app.delete("/v1/admin/next-center/referrals/:id", async (req, reply) => {
+    const { auth, tenant } = await admin(req);
+    assertCsrf(req, auth);
+    const params = z.object({ id: text(128) }).parse(req.params);
+    await withTenantTransaction(prisma, tenant.id, async (tx) => {
+      const existing = await tx.referralProfile.findFirst({ where: { id: params.id, tenantId: tenant.id } });
+      if (!existing) throw notFound("推广员不存在");
+      const attributed = await tx.order.count({ where: { tenantId: tenant.id, referralCode: existing.code } });
+      if (attributed > 0) throw conflict("该推广员已有归因订单，不能删除；请停用以保留佣金记录");
+      await tx.referralProfile.delete({ where: { id: existing.id } });
+    });
+    await writeTenantAudit(prisma, tenant.id, auth.user.id, "referral.deleted", "referral", params.id);
+    return reply.code(204).send();
+  });
   create("/v1/admin/next-center/inventory-adjustments", z.object({ warehouseId: text(128), productId: text(128), type: z.enum(["INBOUND", "OUTBOUND", "TRANSFER", "COUNT", "ADJUSTMENT"]), quantity: z.number().int(), warningQuantity: z.number().int().min(0).default(5), reference: optionalText(160), note: optionalText(500) }),
     async (tx, tenantId, body, userId) => {
       // 跨店引用防护：仓库与商品必须属于当前店铺。
       if (!await tx.warehouse.findFirst({ where: { id: body.warehouseId, tenantId } })) throw notFound("仓库不存在或不属于当前店铺");
       if (!await tx.product.findFirst({ where: { id: body.productId, tenantId } })) throw notFound("商品不存在或不属于当前店铺");
       const existing = await tx.warehouseStock.findUnique({ where: { tenantId_warehouseId_productId_variantId: { tenantId, warehouseId: body.warehouseId, productId: body.productId, variantId: "" } } });
-      const quantity = Math.max(0, (existing?.quantity ?? 0) + body.quantity);
+      const quantity = (existing?.quantity ?? 0) + body.quantity;
+      if (quantity < 0) throw badRequest(`库存不足：当前 ${existing?.quantity ?? 0} 件，不能减少 ${-body.quantity} 件`);
       const stock = await tx.warehouseStock.upsert({
         where: { tenantId_warehouseId_productId_variantId: { tenantId, warehouseId: body.warehouseId, productId: body.productId, variantId: "" } },
         create: { tenantId, warehouseId: body.warehouseId, productId: body.productId, quantity, warningQuantity: body.warningQuantity },
@@ -117,6 +241,45 @@ export function registerNextCenterRoutes(app: FastifyInstance, prisma: PrismaCli
       await tx.inventoryMovement.create({ data: { tenantId, warehouseId: body.warehouseId, productId: body.productId, type: body.type, quantity: body.quantity, reference: body.reference, note: body.note, createdBy: userId } });
       return stock;
     });
+  // 仓库调拨：同一事务内扣源仓、入目标仓并写两条流水，源仓不足整单拒绝。
+  create("/v1/admin/next-center/inventory-transfers", z.object({
+    fromWarehouseId: text(128), toWarehouseId: text(128), productId: text(128),
+    quantity: z.number().int().positive(), note: optionalText(500),
+  }), async (tx, tenantId, body, userId) => {
+    if (body.fromWarehouseId === body.toWarehouseId) throw badRequest("调出仓与调入仓不能相同");
+    for (const warehouseId of [body.fromWarehouseId, body.toWarehouseId]) {
+      if (!await tx.warehouse.findFirst({ where: { id: warehouseId, tenantId, active: true } })) {
+        throw notFound("仓库不存在、已停用或不属于当前店铺");
+      }
+    }
+    if (!await tx.product.findFirst({ where: { id: body.productId, tenantId } })) throw notFound("商品不存在或不属于当前店铺");
+    const source = await tx.warehouseStock.findUnique({
+      where: { tenantId_warehouseId_productId_variantId: { tenantId, warehouseId: body.fromWarehouseId, productId: body.productId, variantId: "" } },
+    });
+    if (!source || source.quantity < body.quantity) {
+      throw badRequest(`调出仓库存不足：当前 ${source?.quantity ?? 0} 件，需调拨 ${body.quantity} 件`);
+    }
+    const reference = `transfer-${Date.now()}-${randomBytes(4).toString("hex")}`;
+    const from = await tx.warehouseStock.update({
+      where: { id: source.id },
+      data: { quantity: source.quantity - body.quantity },
+    });
+    const target = await tx.warehouseStock.findUnique({
+      where: { tenantId_warehouseId_productId_variantId: { tenantId, warehouseId: body.toWarehouseId, productId: body.productId, variantId: "" } },
+    });
+    const to = await tx.warehouseStock.upsert({
+      where: { tenantId_warehouseId_productId_variantId: { tenantId, warehouseId: body.toWarehouseId, productId: body.productId, variantId: "" } },
+      create: { tenantId, warehouseId: body.toWarehouseId, productId: body.productId, quantity: body.quantity, warningQuantity: source.warningQuantity },
+      update: { quantity: (target?.quantity ?? 0) + body.quantity },
+    });
+    await tx.inventoryMovement.createMany({
+      data: [
+        { tenantId, warehouseId: body.fromWarehouseId, productId: body.productId, type: "TRANSFER_OUT", quantity: -body.quantity, reference: `${reference}-out`, note: body.note, createdBy: userId },
+        { tenantId, warehouseId: body.toWarehouseId, productId: body.productId, type: "TRANSFER_IN", quantity: body.quantity, reference: `${reference}-in`, note: body.note, createdBy: userId },
+      ],
+    });
+    return { id: reference, from, to };
+  });
   create("/v1/admin/next-center/products/batch-status", z.object({ productIds: z.array(text(128)).min(1).max(200), status: z.enum(["DRAFT", "ACTIVE", "ARCHIVED"]) }),
     async (tx, tenantId, body) => {
       const result = await tx.product.updateMany({ where: { tenantId, id: { in: body.productIds } }, data: { status: body.status } });
@@ -210,6 +373,15 @@ export function registerNextCenterRoutes(app: FastifyInstance, prisma: PrismaCli
     const { tenant } = await admin(req);
     const items = await withTenantTransaction(prisma, tenant.id, (tx) => tx.order.findMany({ where: { tenantId: tenant.id }, orderBy: { createdAt: "desc" }, take: 1000, select: { orderNo: true, email: true, status: true, totalMinor: true, currency: true, createdAt: true } }));
     const csv = ["订单号,邮箱,状态,金额分,币种,创建时间", ...items.map((x) => [x.orderNo, x.email, x.status, x.totalMinor, x.currency, x.createdAt.toISOString()].map((v) => `"${String(v).replaceAll('"', '""')}"`).join(","))].join("\n");
+    return reply.header("content-type", "text/csv; charset=utf-8").send(csv);
+  });
+
+  app.get("/v1/admin/next-center/export/finance-approvals.csv", async (req, reply) => {
+    const { tenant } = await admin(req);
+    const items = await withTenantTransaction(prisma, tenant.id, (tx) => tx.financeApproval.findMany({ where: { tenantId: tenant.id }, orderBy: { createdAt: "desc" }, take: 1000 }));
+    const typeLabel: Record<string, string> = { WITHDRAWAL: "提现", REFUND: "退款", SETTLEMENT: "结算", ADJUSTMENT: "调整", LARGE_TRANSACTION: "大额交易" };
+    const statusLabel: Record<string, string> = { PENDING: "待审批", APPROVED: "已批准", REJECTED: "已拒绝" };
+    const csv = ["类型,金额分,关联编号,原因,状态,审批备注,创建时间", ...items.map((x) => [typeLabel[x.type] ?? x.type, x.amountMinor, x.reference ?? "", x.reason ?? "", statusLabel[x.status] ?? x.status, x.reviewNote ?? "", x.createdAt.toISOString()].map((v) => `"${String(v).replaceAll('"', '""')}"`).join(","))].join("\n");
     return reply.header("content-type", "text/csv; charset=utf-8").send(csv);
   });
 

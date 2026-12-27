@@ -470,9 +470,7 @@ const adminNavGroups: AdminNavGroup[] = [
     { id: "open-platform", label: "开放平台与密钥", href: "/platform/open-platform", icon: "plug" },
   ]},
   { id: "system", label: "系统", icon: "gear", items: [
-    { id: "settings-general", label: "系统设置总览", href: "/settings/general", icon: "gear" },
     { id: "settings", label: "系统设置", href: "/settings", icon: "gear" },
-    { id: "plugins", label: "插件集成", href: "/plugins/plugins", icon: "plug" },
     { id: "plugin-market", label: "插件市场", href: "/platform/plugin-market", icon: "grid" },
     { id: "developer", label: "开发者与开放平台", href: "/platform/developer", icon: "grid" },
     { id: "localization", label: "多语言、多币种", href: "/plugins/localization", icon: "globe" },
@@ -536,7 +534,7 @@ const sectionHeads: Partial<Record<AdminSection, { title: string; description: s
   support: { title: "客服与售后", description: "客服工单与售后申请处理。" },
   finance: { title: "财务管理", description: "分销结算、运费税费与发票规则。" },
   plugins: { title: "插件与会员", description: "会员计划、插件配置与多语言多币种。" },
-  settings: { title: "系统设置", description: "店铺品牌、商品库选品与文件存储。" },
+  settings: { title: "系统设置", description: "品牌域名、交易规则、语言币种、插件支付、文件存储与系统状态统一管理。" },
   system: { title: "系统任务与安全", description: "Outbox、死信、通知记录与任务告警。" },
   platform: { title: "平台管理（总部）", description: "分站（独立域名/套餐/后台）、平台内商家、财务、库存、内容与开放平台总部管理。" },
   profile: { title: "个人设置", description: "显示名字、头像、简介、联系方式、语言时区、通知偏好与密码。" },
@@ -587,8 +585,8 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
   // 独立功能页只渲染对应功能；模块根路径渲染功能索引（见下方 landing），
   // 单功能模块（客服/系统任务）根路径即其功能页。
   const showFeature = (...names: string[]) =>
-    feature ? names.includes(feature) : section === "support" || section === "system";
-  const isModuleIndex = !feature && ["products", "orders", "fulfillment", "customers", "marketing", "finance", "plugins", "settings", "platform"].includes(section);
+    feature ? names.includes(feature) : section === "support" || section === "system" || (section === "settings" && names.includes("general"));
+  const isModuleIndex = !feature && ["products", "orders", "fulfillment", "customers", "marketing", "finance", "plugins", "platform"].includes(section);
   const applyPreferences = useCallback((nextLocale: unknown, nextTimezone: unknown) => {
     const stored = storePreferences({
       locale: normalizeLocale(nextLocale),
@@ -800,7 +798,7 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
         const result = await api<{ items: MembershipPlan[] }>("/v1/admin/membership-plans");
         setMembershipPlans(result.items);
       });
-      add(section === "plugins" && permissions.includes("settings.manage"), async () => {
+      add(["plugins", "platform"].includes(section) && permissions.includes("settings.manage"), async () => {
         const result = await api<{ items: Plugin[] }>("/v1/admin/plugins");
         setPlugins(result.items);
       });
@@ -2071,7 +2069,7 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
         method: "POST",
         body: JSON.stringify({ manifest, secret: String(form.get("secret") ?? "").trim() || undefined }),
       });
-      setMessage(`自写插件「${manifest.name}」已安装，默认停用，请在插件集成里启用配置。`);
+      setMessage(`自写插件「${manifest.name}」已安装，默认停用，请在本页下方启用配置。`);
       await load();
     } catch (installError) {
       setError(installError instanceof Error ? installError.message : "自写插件安装失败");
@@ -2297,6 +2295,25 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
       await load();
     } catch (clearError) {
       setError(clearError instanceof Error ? clearError.message : "清空通知失败");
+    } finally {
+      setNoticeBusy(false);
+    }
+  }
+
+
+  async function deleteAllJobRecords() {
+    const total = jobs ? jobs.outbox.length + jobs.deadLetters.length + jobs.alerts.length + jobs.notifications.length : 0;
+    if (!window.confirm(`确认删除全部系统任务记录？\n\n将永久删除本店 Outbox 事件、死信、任务告警和通知记录（当前页显示约 ${total} 条，实际按全量删除），待处理事件删除后未发送通知将不再发送。此操作不可恢复。\n\n退款回收属于财务记录，不会删除。`)) return;
+    setNoticeBusy(true);
+    try {
+      const result = await api<{ total: number; deleted: { outbox: number; deadLetters: number; alerts: number; notifications: number } }>(
+        "/v1/admin/jobs/delete-all",
+        { method: "POST", body: JSON.stringify({ confirm: true }) },
+      );
+      setMessage(`已删除全部系统任务记录 ${result.total} 条（Outbox ${result.deleted.outbox}、死信 ${result.deleted.deadLetters}、告警 ${result.deleted.alerts}、通知 ${result.deleted.notifications}）。`);
+      await load();
+    } catch (deleteError) {
+      setError(deleteError instanceof Error ? deleteError.message : "删除全部记录失败");
     } finally {
       setNoticeBusy(false);
     }
@@ -3727,10 +3744,11 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
           </section>
         ) : null}
 
-        {section === "plugins" && permissions.includes("settings.manage") && showFeature("plugins") ? (
+        {permissions.includes("settings.manage") && ((section === "plugins" && showFeature("plugins")) || (section === "platform" && showFeature("plugin-market"))) ? (
           <section className="card">
-            <h2 id="plugins">插件配置</h2>
+            <h2 id="plugins">已安装插件配置</h2>
             <p className="muted">管理员通知与用户通知分开：企业微信、飞书、钉钉、管理员邮箱由管理员自设渠道与事件，只收经营提醒；用户通知走站内消息、订单邮件与个人通知偏好。SMTP 与 Google 登录保留；Telegram 改为商城插件同步商品。密钥加密保存不回显，留空不修改。</p>
+            {plugins.length === 0 ? <p className="muted">暂无已安装插件，请先在下方插件市场安装，安装后配置表单会显示在本页。</p> : null}
             {plugins.map((plugin) => {
               const cfg = plugin.config ?? {};
               const fields: Array<[string, string, string]> =
@@ -3746,7 +3764,7 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
               const notifyEvents: Array<[string, string]> = [["order.created", "新订单"], ["order.paid", "订单支付成功"], ["payment.qr_proof_submitted", "扫码付款凭证待核验"], ["order.refunded", "订单退款"], ["order.partially_refunded", "部分退款"], ["order.cancelled", "订单取消"]];
               const selectedEvents = typeof cfg.events === "string" ? cfg.events.split(",") : notifyEvents.map(([code]) => code);
               return (
-                <form className="compact-form" key={plugin.id} onSubmit={(event) => void savePlugin(event, plugin)} style={{ borderTop: "1px solid var(--border)", paddingTop: 18, marginTop: 18 }}>
+                <form className="compact-form" id={`plugin-config-${plugin.code}`} key={plugin.id} onSubmit={(event) => void savePlugin(event, plugin)} style={{ borderTop: "1px solid var(--border)", paddingTop: 18, marginTop: 18 }}>
                   <h3>{plugin.name}</h3>
                   <p className="muted">{plugin.code} · {plugin.type} · 密钥{plugin.hasSecret ? "已保存" : "未配置"}</p>
                   <label>插件名称<input name="name" defaultValue={plugin.name} required /></label>
@@ -3780,14 +3798,14 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
 
         {section === "settings" && showFeature("general") ? (
           <section className="card">
-            <h2 id="settings-general">系统设置总览</h2>
-            <p className="muted">本站品牌、交易规则、语言币种、客服与系统任务的真实状态汇总，点入口进入对应设置页修改。</p>
+            <h2 id="settings">系统设置</h2>
+            <p className="muted">品牌域名、交易规则、语言币种、客服售后、插件支付、文件存储、系统任务、账号权限与商品库统一在此查看状态，并进入对应页面修改。</p>
             <ul className="list">
               <li><div><strong>店铺与品牌</strong><small>{brandInfo ? `${brandInfo.brand?.brandName ?? brandInfo.tenant.name}（${brandInfo.tenant.slug}）· 模板 ${brandInfo.brand?.template ?? "simple"} · 域名 ${brandInfo.domains.length} 个` : "加载中…"}</small></div><Link className="button button-secondary" href="/settings/brand">品牌与域名设置</Link></li>
               <li><div><strong>交易规则</strong><small>{commerce?.settings ? `运费${commerce.settings.shippingEnabled ? "启用" : "停用"} · 默认运费 ¥${(commerce.settings.defaultShippingMinor / 100).toFixed(2)} · 税费${commerce.settings.taxEnabled ? `启用 ${(commerce.settings.taxRateBps / 100).toFixed(2)}%` : "停用"} · 发票${commerce.settings.invoiceEnabled ? "允许" : "不允许"}` : "尚未保存交易规则"}</small></div><Link className="button button-secondary" href="/finance/commerce-rules">运费税费发票</Link></li>
               <li><div><strong>语言与币种</strong><small>{localization?.settings ? `默认 ${localization.settings.defaultLocale} · 基础币种 ${localization.settings.baseCurrency} · 汇率 ${localization.rates.length} 条` : "使用默认语言币种"}</small></div><Link className="button button-secondary" href="/plugins/localization">多语言多币种</Link></li>
               <li><div><strong>客服与售后</strong><small>{support ? `工单 ${support.tickets.length}（待处理 ${support.tickets.filter((t) => ["OPEN", "WAITING_SUPPORT"].includes(t.status)).length}）· 售后 ${support.afterSales.length}（待审 ${support.afterSales.filter((a) => a.status === "PENDING").length}）` : "加载中…"}</small></div><Link className="button button-secondary" href="/support">客服售后处理</Link></li>
-              <li><div><strong>插件与支付</strong><small>插件参数、登录与邮件在插件集成配置；支付方式与扫码监听设备在支付网关配置。</small></div><span className="inline-actions"><Link className="button button-secondary" href="/plugins/plugins">插件集成</Link><Link className="button button-secondary" href="/platform/plugin-market">插件市场</Link><Link className="button button-secondary" href="/orders/payment-gateways">支付网关</Link></span></li>
+              <li><div><strong>插件与支付</strong><small>插件安装与参数、登录与邮件都在插件市场同一页配置；支付方式与扫码监听设备在支付网关配置。</small></div><span className="inline-actions"><Link className="button button-secondary" href="/platform/plugin-market">插件市场</Link><Link className="button button-secondary" href="/orders/payment-gateways">支付网关</Link></span></li>
               <li><div><strong>文件存储</strong><small>商品图片公开访问，数字文件私有签名下载；已上传 {storageAssets.length} 个文件。</small></div><Link className="button button-secondary" href="/settings/storage">图片与数字文件</Link></li>
               <li><div><strong>系统任务与告警</strong><small>{jobs ? `Outbox ${jobs.outbox.length} · 死信 ${jobs.deadLetters.filter((d) => d.status === "OPEN").length} · 未处理告警 ${jobs.alerts.filter((a) => a.status === "OPEN").length} · 通知 ${jobs.notifications.length}` : "加载中…"}</small></div><Link className="button button-secondary" href="/system">系统任务</Link></li>
               <li><div><strong>账号与权限</strong><small>个人名字头像、通知偏好与密码在个人设置；成员角色在店铺成员与权限。</small></div><span className="inline-actions"><Link className="button button-secondary" href="/profile">个人设置</Link><Link className="button button-secondary" href="/customers/members">成员权限</Link></span></li>
@@ -4313,6 +4331,7 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
               <button type="button" onClick={() => void load()}>刷新</button>
               <button type="button" disabled={noticeBusy} onClick={() => void markAllNoticesRead()}>告警全部已读</button>
               <button type="button" disabled={noticeBusy} onClick={() => void clearNotices()}>清空告警</button>
+              <button type="button" disabled={noticeBusy} onClick={() => void deleteAllJobRecords()}>删除全部记录</button>
               <Link className="button button-secondary" href="/platform/messages">站内消息</Link>
             </div>
             <h3>最近 Outbox 事件</h3>
@@ -4655,7 +4674,7 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
                 </>) : null}
                 {showFeature("plugin-market") ? (<>
                 <h2 id="plugin-market">插件市场</h2>
-                <p className="muted">插件可安装、下载插件包；也可安装自己写的插件（声明式 manifest：名称、版本、权限、事件、Webhook，服务端校验保存，不执行任意代码）。具体参数在「插件集成 / 支付网关」配置。</p>
+                <p className="muted">插件可安装、下载插件包；也可安装自己写的插件（声明式 manifest：名称、版本、权限、事件、Webhook，服务端校验保存，不执行任意代码）。安装后在本页上方「已安装插件配置」直接填写参数，不用跳转；支付类插件在支付网关配置。</p>
                 <form className="compact-form" onSubmit={(e) => void installCustomPlugin(e)}>
                   <h3>安装自写插件</h3>
                   <label>插件包文件<input name="manifestFile" type="file" accept=".json,application/json" /></label>
@@ -4666,7 +4685,7 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
                 <div className="inline-actions">
                   <span className="status">目录 {nextCenter.pluginItems.length}</span>
                   <span className="status">已安装 {nextCenter.pluginInstallations.filter((i: any) => i.active).length}</span>
-                  <Link className="button button-secondary" href="/plugins/plugins">去插件集成配置</Link>
+                  <a className="button button-secondary" href="#plugins">在本页配置已安装插件</a>
                   <Link className="button button-secondary" href="/orders/payment-gateways">去支付网关配置</Link>
                 </div>
                 <form className="compact-form" onSubmit={(e) => e.preventDefault()}>
@@ -4684,7 +4703,7 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
                             <div className="inline-actions">
                               <button type="button" onClick={() => void updateOperationsRecord(`/v1/admin/next-center/plugin-installations/${installed.id}`, { active: !installed.active })}>{installed.active ? "停用插件" : "启用插件"}</button>
                               <button type="button" onClick={() => void downloadPlugin(item.code)}>下载插件包</button>
-                              <Link href="/plugins/plugins">配置</Link>
+                              <a href={`#plugin-config-${item.code}`}>在本页配置</a>
                             </div>
                           ) : (
                             <form className="compact-form" onSubmit={(e) => void createBusinessRecord(e, "/v1/admin/next-center/plugin-installations", ["pluginCode", "permissions"])}>

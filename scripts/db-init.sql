@@ -256,8 +256,8 @@ BEGIN
              WHEN 'StoreSubscription' THEN 'SELECT'
              WHEN 'PlatformSubscriptionOrder' THEN 'SELECT, INSERT, UPDATE'
              WHEN 'SubscriptionReminder' THEN 'SELECT'
-             WHEN 'JobDeadLetter' THEN 'SELECT, INSERT, UPDATE'
-             WHEN 'JobAlert' THEN 'SELECT, INSERT, UPDATE'
+             WHEN 'JobDeadLetter' THEN 'SELECT, INSERT, UPDATE, DELETE'
+             WHEN 'JobAlert' THEN 'SELECT, INSERT, UPDATE, DELETE'
              WHEN 'FinanceLedgerEntry' THEN 'SELECT, INSERT'
              WHEN 'OrganizationUnit' THEN 'SELECT, INSERT'
              WHEN 'ApiUsageLog' THEN 'SELECT, INSERT'
@@ -407,8 +407,8 @@ BEGIN
     END LOOP;
     FOR v_grant IN
       SELECT * FROM (VALUES
-        ('JobDeadLetter', 'SELECT, INSERT, UPDATE'),
-        ('JobAlert', 'SELECT, INSERT, UPDATE'),
+        ('JobDeadLetter', 'SELECT, INSERT, UPDATE, DELETE'),
+        ('JobAlert', 'SELECT, INSERT, UPDATE, DELETE'),
         ('StoreSubscription', 'SELECT, INSERT, UPDATE'),
         ('PlatformSubscriptionOrder', 'SELECT, UPDATE'),
         ('SubscriptionReminder', 'SELECT, INSERT, UPDATE'),

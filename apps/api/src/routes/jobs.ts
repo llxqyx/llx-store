@@ -296,6 +296,33 @@ export function registerJobRoutes(
     return result;
   });
 
+
+  // 系统任务「删除全部记录」：管理员弹窗确认后物理删除本店
+  // Outbox、死信、告警与通知记录（租户隔离，审计留痕）。
+  // 退款回收是财务记录，不在此删除。待处理 Outbox 一并删除，
+  // 未发送的通知将不再发送，前端弹窗已明确提示。
+  app.post("/v1/admin/jobs/delete-all", async (req) => {
+    const auth = await requireUser(req, prisma);
+    assertCsrf(req, auth);
+    const tenant = await resolveTenant(req, prisma, config);
+    await requireTenantPermission(prisma, tenant, auth, "settings.manage");
+    z.object({ confirm: z.literal(true) }).parse(req.body ?? {});
+    const deleted = await withTenantTransaction(prisma, tenant.id, async (tx) => {
+      const deadLetters = await tx.jobDeadLetter.deleteMany({ where: { tenantId: tenant.id } });
+      const alerts = await tx.jobAlert.deleteMany({ where: { tenantId: tenant.id } });
+      const notifications = await tx.notification.deleteMany({ where: { tenantId: tenant.id } });
+      const outbox = await tx.outboxEvent.deleteMany({ where: { tenantId: tenant.id } });
+      return {
+        outbox: outbox.count,
+        deadLetters: deadLetters.count,
+        alerts: alerts.count,
+        notifications: notifications.count,
+      };
+    });
+    await writeTenantAudit(prisma, tenant.id, auth.user.id, "job_records.deleted_all", "JobAlert", tenant.id, deleted);
+    return { deleted, total: deleted.outbox + deleted.deadLetters + deleted.alerts + deleted.notifications };
+  });
+
   app.patch("/v1/admin/jobs/alerts/:alertId", async (req) => {
     const auth = await requireUser(req, prisma);
     assertCsrf(req, auth);

@@ -633,6 +633,53 @@ describe("商家中心", () => {
     expect(noDefault.statusCode).toBe(400);
   });
 
+
+  it("总部商家详情补齐：统计/商品上下架/域名改前缀/删除空商家，有数据拒绝删除", async () => {
+    const { app } = await harness();
+    const { merchant } = await approveMerchant(app, TOKENS.merchantA, "详情商家");
+    const product = await createProduct(app, TOKENS.merchantA, { name: "详情商品", priceMinor: 5000, stock: 3, status: "ACTIVE" });
+
+    const stats = await app.inject({ method: "GET", url: "/v1/admin/merchants/stats", headers: headers(TOKENS.owner) });
+    expect(stats.json()).toMatchObject({ totalMerchants: 1, productCount: 1, onSaleProductCount: 1, merchantsWithDomain: 1 });
+
+    const detail = await app.inject({ method: "GET", url: `/v1/admin/merchants/${merchant.id}`, headers: headers(TOKENS.owner) });
+    expect(detail.json().stats).toMatchObject({ productCount: 1, onSaleProductCount: 1 });
+    expect(detail.json().domain.hostname).toBe(merchant.hostname);
+    expect(detail.json().backendUrl).toContain("/admin");
+
+    const off = await app.inject({
+      method: "POST", url: `/v1/admin/merchants/${merchant.id}/products/${product.id}/status`,
+      headers: headers(TOKENS.owner), payload: { status: "DRAFT" },
+    });
+    expect(off.json().status).toBe("DRAFT");
+    const products = await app.inject({ method: "GET", url: `/v1/admin/merchants/${merchant.id}/products?status=DRAFT`, headers: headers(TOKENS.owner) });
+    expect(products.json().total).toBe(1);
+    const orders = await app.inject({ method: "GET", url: `/v1/admin/merchants/${merchant.id}/orders`, headers: headers(TOKENS.owner) });
+    expect(orders.json().total).toBe(0);
+
+    const renamed = await app.inject({
+      method: "PATCH", url: `/v1/admin/merchants/${merchant.id}/domain`,
+      headers: headers(TOKENS.owner), payload: { prefix: "detail-shop" },
+    });
+    expect(renamed.json().hostname).toBe("detail-shop.llxqy.online");
+
+    const edited = await app.inject({
+      method: "PATCH", url: `/v1/admin/merchants/${merchant.id}`,
+      headers: headers(TOKENS.owner), payload: { announcement: "新公告", defaultCarrier: "顺丰" },
+    });
+    expect(edited.json()).toMatchObject({ announcement: "新公告", defaultCarrier: "顺丰" });
+
+    const blocked = await app.inject({ method: "DELETE", url: `/v1/admin/merchants/${merchant.id}`, headers: headers(TOKENS.owner) });
+    expect(blocked.statusCode).toBe(409);
+
+    const { merchant: empty } = await approveMerchant(app, TOKENS.merchantB, "空商家");
+    const deleted = await app.inject({ method: "DELETE", url: `/v1/admin/merchants/${empty.id}`, headers: headers(TOKENS.owner) });
+    expect(deleted.statusCode).toBe(200);
+    expect(deleted.json().deleted).toBe(true);
+    const gone = await app.inject({ method: "GET", url: `/v1/admin/merchants/${empty.id}`, headers: headers(TOKENS.owner) });
+    expect(gone.statusCode).toBe(404);
+  });
+
   it("迁移 52 与 RLS 授权清单登记四张商家表及归属列", () => {
     const root = join(process.cwd(), "..", "..");
     const migration = readFileSync(
@@ -647,8 +694,12 @@ describe("商家中心", () => {
     expect(migration).toContain('ALTER TABLE "Product" ADD COLUMN "merchantId"');
     expect(migration).toContain('ALTER TABLE "OrderItem" ADD COLUMN "merchantId"');
     const dbInit = readFileSync(join(root, "scripts/db-init.sql"), "utf8");
-    for (const table of ["Merchant", "MerchantSettlement", "MerchantWithdrawal", "MerchantOrderNote"]) {
+    for (const table of ["MerchantSettlement", "MerchantWithdrawal"]) {
       expect(dbInit).toContain(`WHEN '${table}' THEN 'SELECT, INSERT, UPDATE'`);
+    }
+    // 删除空商家（迁移 20261227070000）后 Merchant/MerchantOrderNote 含 DELETE。
+    for (const table of ["Merchant", "MerchantOrderNote"]) {
+      expect(dbInit).toContain(`WHEN '${table}' THEN 'SELECT, INSERT, UPDATE, DELETE'`);
     }
     const guard = readFileSync(join(root, "scripts/check-rls-access.mjs"), "utf8");
     expect(guard).toContain("MERCHANT_MODELS");

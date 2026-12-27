@@ -20,6 +20,7 @@ import {
   generateMerchantSettlements,
   merchantBalances,
   merchantOrderItemWhere,
+  provisionMerchantShop,
   serializeMerchant,
   serializeWithdrawal,
   unfreezeMerchant,
@@ -1243,27 +1244,63 @@ export function registerMerchantCenterRoutes(
   app.get("/v1/admin/merchants/stats", async (req) => {
     const { tenant } = await admin(req, ["settings.manage", "finance.read"]);
     return withTenantTransaction(prisma, tenant.id, async (tx) => {
-      const [merchants, pendingApplications, settlements, pendingWithdrawals] = await Promise.all([
+      const since30d = new Date(Date.now() - 30 * 24 * 3600 * 1000);
+      const [
+        merchants, pendingApplications, settlements, pendingWithdrawals,
+        productCount, onSaleProductCount, orderItems, pendingSettlements,
+        paidWithdrawals, recentSettlements, withDomain,
+      ] = await Promise.all([
         tx.merchant.findMany({ where: { tenantId: tenant.id }, select: { status: true } }),
         tx.merchantApplication.count({ where: { tenantId: tenant.id, status: "PENDING" } }),
         tx.merchantSettlement.findMany({
           where: { tenantId: tenant.id, status: "APPROVED" },
-          select: { grossMinor: true, commissionMinor: true },
+          select: { grossMinor: true, commissionMinor: true, netMinor: true },
         }),
         tx.merchantWithdrawal.findMany({
           where: { tenantId: tenant.id, status: "PENDING" },
           select: { amountMinor: true },
         }),
+        tx.product.count({ where: { tenantId: tenant.id, merchantId: { not: null } } }),
+        tx.product.count({ where: { tenantId: tenant.id, merchantId: { not: null }, status: "ACTIVE" } }),
+        tx.orderItem.findMany({
+          where: { tenantId: tenant.id, OR: [{ merchantId: { not: null } }, { product: { merchantId: { not: null } } }] },
+          select: { orderId: true },
+          take: 20000,
+        }),
+        tx.merchantSettlement.findMany({
+          where: { tenantId: tenant.id, status: "PENDING" },
+          select: { netMinor: true, grossMinor: true },
+        }),
+        tx.merchantWithdrawal.aggregate({
+          where: { tenantId: tenant.id, status: "PAID" },
+          _sum: { amountMinor: true },
+          _count: true,
+        }),
+        tx.merchantSettlement.findMany({
+          where: { tenantId: tenant.id, status: "APPROVED", createdAt: { gte: since30d } },
+          select: { grossMinor: true },
+        }),
+        tx.merchant.count({ where: { tenantId: tenant.id, hostname: { not: null } } }),
       ]);
       return {
         totalMerchants: merchants.length,
         activeMerchants: merchants.filter((m: any) => m.status === "ACTIVE").length,
         frozenMerchants: merchants.filter((m: any) => m.status === "FROZEN").length,
+        merchantsWithDomain: withDomain,
         pendingApplications,
+        productCount,
+        onSaleProductCount,
+        orderCount: new Set(orderItems.map((x: any) => x.orderId)).size,
         totalSalesMinor: settlements.reduce((sum: number, x: any) => sum + x.grossMinor, 0),
+        sales30dMinor: recentSettlements.reduce((sum: number, x: any) => sum + x.grossMinor, 0),
         totalCommissionMinor: settlements.reduce((sum: number, x: any) => sum + x.commissionMinor, 0),
+        totalNetMinor: settlements.reduce((sum: number, x: any) => sum + x.netMinor, 0),
+        pendingSettlements: pendingSettlements.length,
+        pendingSettlementNetMinor: pendingSettlements.reduce((sum: number, x: any) => sum + x.netMinor, 0),
         pendingWithdrawals: pendingWithdrawals.length,
         pendingWithdrawalMinor: pendingWithdrawals.reduce((sum: number, x: any) => sum + x.amountMinor, 0),
+        paidWithdrawals: paidWithdrawals._count ?? 0,
+        paidWithdrawalMinor: paidWithdrawals._sum?.amountMinor ?? 0,
         currency: "CNY",
         scope: MERCHANT_SCOPE,
       };
@@ -1385,7 +1422,14 @@ export function registerMerchantCenterRoutes(
       .parse(req.query);
     const where: Record<string, unknown> = { tenantId: tenant.id };
     if (query.status) where.status = query.status;
-    if (query.q) where.name = { contains: query.q, mode: "insensitive" };
+    if (query.q) {
+      where.OR = [
+        { name: { contains: query.q, mode: "insensitive" } },
+        { contactName: { contains: query.q, mode: "insensitive" } },
+        { contactEmail: { contains: query.q, mode: "insensitive" } },
+        { hostname: { contains: query.q, mode: "insensitive" } },
+      ];
+    }
     return withTenantTransaction(prisma, tenant.id, async (tx) => {
       const [items, total] = await Promise.all([
         tx.merchant.findMany({
@@ -1398,11 +1442,31 @@ export function registerMerchantCenterRoutes(
       ]);
       const enriched = [];
       for (const merchant of items) {
-        const [productCount, balances] = await Promise.all([
+        const [productCount, onSaleProductCount, balances, orderItems, sales] = await Promise.all([
           tx.product.count({ where: { tenantId: tenant.id, merchantId: merchant.id } }),
+          tx.product.count({ where: { tenantId: tenant.id, merchantId: merchant.id, status: "ACTIVE" } }),
           merchantBalances(tx, tenant.id, merchant.id),
+          tx.orderItem.findMany({
+            where: merchantOrderItemWhere(tenant.id, merchant.id),
+            select: { orderId: true },
+            take: 5000,
+          }),
+          tx.merchantSettlement.aggregate({
+            where: { tenantId: tenant.id, merchantId: merchant.id, status: "APPROVED" },
+            _sum: { grossMinor: true, commissionMinor: true, netMinor: true },
+          }),
         ]);
-        enriched.push({ ...serializeMerchant(merchant), productCount, balances });
+        enriched.push({
+          ...serializeMerchant(merchant),
+          productCount,
+          onSaleProductCount,
+          orderCount: new Set(orderItems.map((x: any) => x.orderId)).size,
+          totalSalesMinor: sales._sum?.grossMinor ?? 0,
+          totalCommissionMinor: sales._sum?.commissionMinor ?? 0,
+          availableBalanceMinor: balances.reduce((sum: number, b: any) => sum + b.availableMinor, 0),
+          currency: balances[0]?.currency ?? "CNY",
+          balances,
+        });
       }
       return { items: enriched, total, page: query.page, pageSize: query.pageSize };
     });
@@ -1463,32 +1527,79 @@ export function registerMerchantCenterRoutes(
     const params = z.object({ id: text(128) }).parse(req.params);
     return withTenantTransaction(prisma, tenant.id, async (tx) => {
       const merchant = await adminMerchant(tx, tenant.id, params.id);
-      const [products, settlements, withdrawals, balances, orderItemCount] = await Promise.all([
-        tx.product.findMany({
-          where: { tenantId: tenant.id, merchantId: merchant.id },
-          orderBy: { createdAt: "desc" },
-          take: 100,
-        }),
-        tx.merchantSettlement.findMany({
-          where: { tenantId: tenant.id, merchantId: merchant.id },
-          orderBy: { createdAt: "desc" },
-          take: 100,
-        }),
-        tx.merchantWithdrawal.findMany({
-          where: { tenantId: tenant.id, merchantId: merchant.id },
-          orderBy: { createdAt: "desc" },
-          take: 100,
-        }),
-        merchantBalances(tx, tenant.id, merchant.id),
-        tx.orderItem.count({ where: merchantOrderItemWhere(tenant.id, merchant.id) }),
-      ]);
+      const [products, settlements, withdrawals, balances, orderItemCount, application, orders] =
+        await Promise.all([
+          tx.product.findMany({
+            where: { tenantId: tenant.id, merchantId: merchant.id },
+            orderBy: { createdAt: "desc" },
+            take: 100,
+            include: { images: { orderBy: { sortOrder: "asc" }, take: 1 } },
+          }),
+          tx.merchantSettlement.findMany({
+            where: { tenantId: tenant.id, merchantId: merchant.id },
+            orderBy: { createdAt: "desc" },
+            take: 100,
+          }),
+          tx.merchantWithdrawal.findMany({
+            where: { tenantId: tenant.id, merchantId: merchant.id },
+            orderBy: { createdAt: "desc" },
+            take: 100,
+          }),
+          merchantBalances(tx, tenant.id, merchant.id),
+          tx.orderItem.count({ where: merchantOrderItemWhere(tenant.id, merchant.id) }),
+          merchant.applicationId
+            ? tx.merchantApplication.findFirst({ where: { id: merchant.applicationId, tenantId: tenant.id } })
+            : null,
+          merchantOrders(tx, tenant.id, merchant.id),
+        ]);
+      // 独立后台/域名：子租户与主域名记录（域名表无 RLS，按 shopTenantId 精确查）。
+      let shop: any = null;
+      let domain: any = null;
+      if (merchant.shopTenantId) {
+        [shop, domain] = await Promise.all([
+          tx.tenant.findUnique({
+            where: { id: merchant.shopTenantId },
+            select: { id: true, slug: true, name: true, status: true, createdAt: true },
+          }),
+          tx.tenantDomain.findFirst({
+            where: { tenantId: merchant.shopTenantId, isPrimary: true },
+            select: {
+              id: true, hostname: true, domainStatus: true, verificationStatus: true,
+              sslStatus: true, sslExpiresAt: true, activatedAt: true, frozenAt: true,
+            },
+          }),
+        ]);
+      }
+      const approved = settlements.filter((s: any) => s.status === "APPROVED");
       return {
         merchant: serializeMerchant(merchant),
+        application,
+        shop,
+        domain,
+        backendUrl: merchant.hostname ? `https://${merchant.hostname}/admin` : null,
+        shopUrl: merchant.hostname ? `https://${merchant.hostname}/` : null,
         products,
+        orders: orders.slice(0, 50),
         settlements,
         withdrawals: withdrawals.map(serializeWithdrawal),
         balances,
         orderItemCount,
+        stats: {
+          productCount: products.length,
+          onSaleProductCount: products.filter((p: any) => p.status === "ACTIVE").length,
+          draftProductCount: products.filter((p: any) => p.status === "DRAFT").length,
+          archivedProductCount: products.filter((p: any) => p.status === "ARCHIVED").length,
+          orderCount: orders.length,
+          paidOrderCount: orders.filter((o: any) =>
+            ["PAID", "PROCESSING", "FULFILLED"].includes(o.status)).length,
+          totalSalesMinor: approved.reduce((sum: number, s: any) => sum + s.grossMinor, 0),
+          totalCommissionMinor: approved.reduce((sum: number, s: any) => sum + s.commissionMinor, 0),
+          totalNetMinor: approved.reduce((sum: number, s: any) => sum + s.netMinor, 0),
+          pendingSettlementCount: settlements.filter((s: any) => s.status === "PENDING").length,
+          pendingWithdrawalCount: withdrawals.filter((w: any) => w.status === "PENDING").length,
+          availableBalanceMinor: balances.reduce((sum: number, b: any) => sum + b.availableMinor, 0),
+          currency: balances[0]?.currency ?? "CNY",
+        },
       };
     });
   });
@@ -1504,6 +1615,8 @@ export function registerMerchantCenterRoutes(
         contactEmail: z.string().trim().email().optional(),
         contactPhone: optionalText(40),
         businessScope: optionalText(500),
+        announcement: optionalText(1000),
+        defaultCarrier: optionalText(80),
         commissionRateBps: z.number().int().min(0).max(10000).optional(),
       })
       .strict()
@@ -1511,7 +1624,13 @@ export function registerMerchantCenterRoutes(
       .parse(req.body);
     const merchant = await withTenantTransaction(prisma, tenant.id, async (tx) => {
       const existing = await adminMerchant(tx, tenant.id, params.id);
-      return tx.merchant.update({ where: { id: existing.id }, data: body });
+      const data: Record<string, unknown> = { ...body };
+      // 可空字段显式传空字符串时 optionalText 转 undefined，这里落为 null 清空；
+      // 未传的字段不出现在 body 中，不会被误清。
+      for (const key of ["contactPhone", "businessScope", "announcement", "defaultCarrier"]) {
+        if (key in (req.body as Record<string, unknown>)) data[key] = body[key as keyof typeof body] ?? null;
+      }
+      return tx.merchant.update({ where: { id: existing.id }, data });
     });
     await writeTenantAudit(prisma, tenant.id, auth.user.id, "merchant.updated", "Merchant", merchant.id, {
       commissionRateBps: merchant.commissionRateBps,
@@ -1546,6 +1665,280 @@ export function registerMerchantCenterRoutes(
       return serializeMerchant(merchant);
     });
   }
+
+  // 商家商品（总部查看/上下架/归档）：只动该商家归属商品，不改价格库存。
+  app.get("/v1/admin/merchants/:id/products", async (req) => {
+    const { tenant } = await admin(req, ["settings.manage", "finance.read"]);
+    const params = z.object({ id: text(128) }).parse(req.params);
+    const query = pageQuery
+      .extend({
+        status: z.enum(["DRAFT", "ACTIVE", "ARCHIVED"]).optional(),
+        q: z.string().trim().max(100).optional(),
+      })
+      .parse(req.query);
+    return withTenantTransaction(prisma, tenant.id, async (tx) => {
+      const merchant = await adminMerchant(tx, tenant.id, params.id);
+      const where: Record<string, unknown> = { tenantId: tenant.id, merchantId: merchant.id };
+      if (query.status) where.status = query.status;
+      if (query.q) where.name = { contains: query.q, mode: "insensitive" };
+      const [items, total] = await Promise.all([
+        tx.product.findMany({
+          where,
+          orderBy: [{ sortOrder: "asc" }, { createdAt: "desc" }],
+          skip: (query.page - 1) * query.pageSize,
+          take: query.pageSize,
+          include: { images: { orderBy: { sortOrder: "asc" }, take: 1 } },
+        }),
+        tx.product.count({ where }),
+      ]);
+      return { items, total, page: query.page, pageSize: query.pageSize };
+    });
+  });
+
+  app.post("/v1/admin/merchants/:id/products/:productId/status", async (req) => {
+    const { auth, tenant } = await admin(req, ["settings.manage"]);
+    assertCsrf(req, auth);
+    const params = z.object({ id: text(128), productId: text(128) }).parse(req.params);
+    const body = z.object({ status: z.enum(["DRAFT", "ACTIVE", "ARCHIVED"]) }).strict().parse(req.body);
+    const product = await withTenantTransaction(prisma, tenant.id, async (tx) => {
+      const merchant = await adminMerchant(tx, tenant.id, params.id);
+      if (body.status === "ACTIVE" && merchant.status === "FROZEN") {
+        throw conflict("商家已冻结，不能上架其商品；请先恢复商家");
+      }
+      const existing = await tx.product.findFirst({
+        where: { id: params.productId, tenantId: tenant.id, merchantId: merchant.id },
+      });
+      if (!existing) throw notFound("商品不存在或不属于该商家");
+      return tx.product.update({ where: { id: existing.id }, data: { status: body.status } });
+    });
+    await writeTenantAudit(prisma, tenant.id, auth.user.id, "merchant_product.status_changed", "Product", product.id, {
+      merchantId: params.id,
+      status: product.status,
+    });
+    return product;
+  });
+
+  // 商家订单（总部查看/处理）：只含该商家明细小计；可代填发货备注。
+  app.get("/v1/admin/merchants/:id/orders", async (req) => {
+    const { tenant } = await admin(req, ["settings.manage", "finance.read"]);
+    const params = z.object({ id: text(128) }).parse(req.params);
+    const query = pageQuery
+      .extend({
+        status: z
+          .enum(["PENDING_PAYMENT", "PAID", "PROCESSING", "FULFILLED", "CANCELLED", "EXPIRED", "REFUNDED", "PARTIALLY_REFUNDED"])
+          .optional(),
+        q: z.string().trim().max(100).optional(),
+      })
+      .parse(req.query);
+    const all = await withTenantTransaction(prisma, tenant.id, async (tx) => {
+      const merchant = await adminMerchant(tx, tenant.id, params.id);
+      return merchantOrders(tx, tenant.id, merchant.id);
+    });
+    let filtered = query.status ? all.filter((o: any) => o.status === query.status) : all;
+    if (query.q) {
+      const kw = query.q.toLowerCase();
+      filtered = filtered.filter(
+        (o: any) => o.orderNo.toLowerCase().includes(kw) || o.email.toLowerCase().includes(kw),
+      );
+    }
+    const start = (query.page - 1) * query.pageSize;
+    return {
+      items: filtered.slice(start, start + query.pageSize),
+      total: filtered.length,
+      page: query.page,
+      pageSize: query.pageSize,
+    };
+  });
+
+  app.put("/v1/admin/merchants/:id/orders/:orderId/shipping-note", async (req) => {
+    const { auth, tenant } = await admin(req, ["settings.manage"]);
+    assertCsrf(req, auth);
+    const params = z.object({ id: text(128), orderId: text(128) }).parse(req.params);
+    const body = z
+      .object({
+        note: optionalText(1000),
+        carrier: optionalText(80),
+        trackingNumber: optionalText(80),
+      })
+      .strict()
+      .refine((value) => Object.keys(value).length > 0, "至少填写备注、承运商或运单号之一")
+      .parse(req.body);
+    const note = await withTenantTransaction(prisma, tenant.id, async (tx) => {
+      const merchant = await adminMerchant(tx, tenant.id, params.id);
+      const ownItem = await tx.orderItem.findFirst({
+        where: { ...merchantOrderItemWhere(tenant.id, merchant.id), orderId: params.orderId },
+        select: { id: true },
+      });
+      if (!ownItem) throw notFound("订单不存在或不含该商家商品");
+      const existing = await tx.merchantOrderNote.findFirst({
+        where: { tenantId: tenant.id, merchantId: merchant.id, orderId: params.orderId },
+      });
+      const data = {
+        note: body.note ?? existing?.note ?? null,
+        carrier: body.carrier ?? existing?.carrier ?? null,
+        trackingNumber: body.trackingNumber ?? existing?.trackingNumber ?? null,
+      };
+      return existing
+        ? tx.merchantOrderNote.update({ where: { id: existing.id }, data })
+        : tx.merchantOrderNote.create({
+            data: { tenantId: tenant.id, merchantId: merchant.id, orderId: params.orderId, ...data },
+          });
+    });
+    await writeTenantAudit(prisma, tenant.id, auth.user.id, "merchant_order.shipping_note_admin", "Order", params.orderId, {
+      merchantId: params.id,
+      hasTrackingNumber: Boolean(note.trackingNumber),
+    });
+    return note;
+  });
+
+  // 商家域名/独立后台：存量商家补生成；改前缀同步商家、申请与主域名记录。
+  app.post("/v1/admin/merchants/:id/domain/provision", async (req) => {
+    const { auth, tenant } = await admin(req, ["settings.manage"]);
+    assertCsrf(req, auth);
+    const params = z.object({ id: text(128) }).parse(req.params);
+    const result = await withTenantTransaction(prisma, tenant.id, async (tx) => {
+      const merchant = await adminMerchant(tx, tenant.id, params.id);
+      if (merchant.shopTenantId && merchant.hostname) {
+        return { merchant, shop: null, alreadyProvisioned: true };
+      }
+      const application = merchant.applicationId
+        ? await tx.merchantApplication.findFirst({ where: { id: merchant.applicationId, tenantId: tenant.id } })
+        : null;
+      if (!application) throw conflict("该商家无入驻申请记录，无法自动生成域名与独立后台");
+      const provisioned = await provisionMerchantShop(tx, {
+        parentTenant: tenant,
+        application,
+        merchant,
+        applicantEmail: merchant.contactEmail,
+        wildcardSslReady: config.wildcardSslReady,
+      });
+      return { merchant: provisioned.merchant, shop: provisioned.shop, alreadyProvisioned: false };
+    });
+    await writeTenantAudit(prisma, tenant.id, auth.user.id, "merchant.domain_provisioned", "Merchant", params.id, {
+      hostname: result.merchant.hostname ?? null,
+      alreadyProvisioned: result.alreadyProvisioned,
+    });
+    return {
+      merchant: serializeMerchant(result.merchant),
+      shop: result.shop,
+      alreadyProvisioned: result.alreadyProvisioned,
+      backendUrl: result.merchant.hostname ? `https://${result.merchant.hostname}/admin` : null,
+    };
+  });
+
+  app.patch("/v1/admin/merchants/:id/domain", async (req) => {
+    const { auth, tenant } = await admin(req, ["settings.manage"]);
+    assertCsrf(req, auth);
+    const params = z.object({ id: text(128) }).parse(req.params);
+    const body = z
+      .object({
+        prefix: z
+          .string()
+          .trim()
+          .toLowerCase()
+          .regex(/^[a-z0-9][a-z0-9-]{1,30}$/, "域名前缀只能包含小写字母、数字和连字符（2-31 位）"),
+      })
+      .strict()
+      .parse(req.body);
+    const merchant = await withTenantTransaction(prisma, tenant.id, async (tx) => {
+      const existing = await adminMerchant(tx, tenant.id, params.id);
+      if (!existing.shopTenantId || !existing.hostname) {
+        throw conflict("商家尚未生成域名与独立后台，请先补生成");
+      }
+      const suffix = existing.domainSuffix ?? existing.hostname.split(".").slice(1).join(".");
+      const hostname = `${body.prefix}.${suffix}`;
+      if (hostname === existing.hostname) return existing;
+      const [domainTaken, merchantTaken, applicationTaken] = await Promise.all([
+        tx.tenantDomain.findFirst({ where: { hostname, tenantId: { not: existing.shopTenantId } }, select: { id: true } }),
+        tx.merchant.findFirst({ where: { hostname, id: { not: existing.id } }, select: { id: true } }),
+        tx.merchantApplication.findFirst({
+          where: { hostname, id: { not: existing.applicationId ?? "" } },
+          select: { id: true },
+        }),
+      ]);
+      if (domainTaken || merchantTaken || applicationTaken) {
+        throw conflict(`商家域名「${hostname}」已被占用，请换一个前缀`);
+      }
+      await tx.tenantDomain.updateMany({
+        where: { tenantId: existing.shopTenantId, hostname: existing.hostname },
+        data: { hostname },
+      });
+      if (existing.applicationId) {
+        await tx.merchantApplication.update({
+          where: { id: existing.applicationId },
+          data: { domainPrefix: body.prefix, hostname },
+        });
+      }
+      return tx.merchant.update({ where: { id: existing.id }, data: { hostname } });
+    });
+    await writeTenantAudit(prisma, tenant.id, auth.user.id, "merchant.domain_changed", "Merchant", merchant.id, {
+      hostname: merchant.hostname,
+    });
+    return serializeMerchant(merchant);
+  });
+
+  // 删除商家：仅无商品/订单/结算/提现的空商家可删（含其独立店铺与域名），
+  // 有经营数据一律拒绝并提示冻结，避免误删财务与订单历史。
+  app.delete("/v1/admin/merchants/:id", async (req) => {
+    const { auth, tenant } = await admin(req, ["settings.manage"]);
+    assertCsrf(req, auth);
+    const params = z.object({ id: text(128) }).parse(req.params);
+    const removed = await withTenantTransaction(prisma, tenant.id, async (tx) => {
+      const merchant = await adminMerchant(tx, tenant.id, params.id);
+      const [products, orderItems, settlements, withdrawals] = await Promise.all([
+        tx.product.count({ where: { tenantId: tenant.id, merchantId: merchant.id } }),
+        tx.orderItem.count({ where: merchantOrderItemWhere(tenant.id, merchant.id) }),
+        tx.merchantSettlement.count({ where: { tenantId: tenant.id, merchantId: merchant.id } }),
+        tx.merchantWithdrawal.count({ where: { tenantId: tenant.id, merchantId: merchant.id } }),
+      ]);
+      if (products || orderItems || settlements || withdrawals) {
+        throw conflict(
+          `该商家已有经营数据（商品 ${products}、订单明细 ${orderItems}、结算 ${settlements}、提现 ${withdrawals}），不能删除；请冻结商家保留历史记录`,
+        );
+      }
+      if (merchant.shopTenantId) {
+        const shopProductCount = await tx.product.count({ where: { tenantId: merchant.shopTenantId } });
+        const shopOrderCount = await tx.order.count({ where: { tenantId: merchant.shopTenantId } });
+        if (shopProductCount || shopOrderCount) {
+          throw conflict("商家独立店铺已有商品或订单，不能删除；请冻结商家");
+        }
+        await tx.$executeRaw`SELECT set_config('app.current_tenant_id', ${merchant.shopTenantId}, true)`;
+        await tx.tenantDomain.deleteMany({ where: { tenantId: merchant.shopTenantId } });
+        await tx.tenantBrand.deleteMany({ where: { tenantId: merchant.shopTenantId } });
+        await tx.tenantMember.deleteMany({ where: { tenantId: merchant.shopTenantId } });
+        await tx.auditLog.deleteMany({ where: { tenantId: merchant.shopTenantId } });
+        await tx.$executeRaw`SELECT set_config('app.current_tenant_id', ${tenant.id}, true)`;
+      }
+      await tx.merchantOrderNote.deleteMany({ where: { tenantId: tenant.id, merchantId: merchant.id } });
+      await tx.merchant.delete({ where: { id: merchant.id } });
+      if (merchant.shopTenantId) {
+        await tx.tenant.delete({ where: { id: merchant.shopTenantId } });
+      }
+      if (merchant.applicationId) {
+        const application = await tx.merchantApplication.findFirst({
+          where: { id: merchant.applicationId, tenantId: tenant.id },
+        });
+        if (application) {
+          await tx.merchantApplication.update({
+            where: { id: application.id },
+            data: {
+              status: "REJECTED",
+              reviewNote: "商家已被管理员删除",
+              ...(application.hostname && !String(application.hostname).includes(".released.")
+                ? { hostname: `${application.hostname}.released.${application.id}` }
+                : {}),
+            },
+          });
+        }
+      }
+      return { id: merchant.id, name: merchant.name, hostname: merchant.hostname };
+    });
+    await writeTenantAudit(prisma, tenant.id, auth.user.id, "merchant.deleted", "Merchant", removed.id, {
+      name: removed.name,
+      hostname: removed.hostname,
+    });
+    return { deleted: true, ...removed };
+  });
 
   app.post("/v1/admin/merchants/:id/settlements/generate", async (req, reply) => {
     const { auth, tenant } = await admin(req, ["settings.manage", "finance.manage"]);

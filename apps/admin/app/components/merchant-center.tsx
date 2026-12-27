@@ -75,6 +75,19 @@ interface Merchant {
   reviewNote?: string | null;
   approvedAt?: string | null;
   createdAt?: string | null;
+  hostname?: string | null;
+  domainSuffix?: string | null;
+  shopTenantId?: string | null;
+  backendUrl?: string | null;
+  announcement?: string | null;
+  defaultCarrier?: string | null;
+  frozenReason?: string | null;
+  frozenAt?: string | null;
+  payoutMethod?: string | null;
+  payoutAccountName?: string | null;
+  payoutAccountMasked?: string | null;
+  totalCommissionMinor?: number | null;
+  updatedAt?: string | null;
 }
 
 interface SettlementRecord {
@@ -92,6 +105,7 @@ interface SettlementRecord {
   status: string;
   createdAt: string;
   settledAt?: string | null;
+  reviewNote?: string | null;
 }
 
 interface WithdrawalRecord {
@@ -116,11 +130,21 @@ interface MerchantStats {
   totalMerchants: number;
   activeMerchants: number;
   frozenMerchants: number;
+  merchantsWithDomain: number;
   pendingApplications: number;
+  productCount: number;
+  onSaleProductCount: number;
+  orderCount: number;
   totalSalesMinor: number;
+  sales30dMinor: number;
   totalCommissionMinor: number;
+  totalNetMinor: number;
+  pendingSettlements: number;
+  pendingSettlementNetMinor: number;
   pendingWithdrawals: number;
   pendingWithdrawalMinor: number;
+  paidWithdrawals: number;
+  paidWithdrawalMinor: number;
   currency: string;
 }
 
@@ -144,7 +168,9 @@ const merchantStatusLabel: Record<string, string> = {
 };
 
 const settlementStatusLabel: Record<string, string> = {
-  PENDING: "待结算",
+  PENDING: "待审核",
+  APPROVED: "已通过",
+  REJECTED: "已拒绝",
   SETTLED: "已结算",
   AVAILABLE: "可提现",
   FROZEN: "已冻结",
@@ -213,11 +239,21 @@ export function MerchantCenter({ request, locale }: { request: MerchantCenterReq
         totalMerchants: num(raw.totalMerchants),
         activeMerchants: num(raw.activeMerchants),
         frozenMerchants: num(raw.frozenMerchants),
+        merchantsWithDomain: num(raw.merchantsWithDomain),
         pendingApplications: num(raw.pendingApplications),
+        productCount: num(raw.productCount),
+        onSaleProductCount: num(raw.onSaleProductCount),
+        orderCount: num(raw.orderCount),
         totalSalesMinor: num(raw.totalSalesMinor),
+        sales30dMinor: num(raw.sales30dMinor),
         totalCommissionMinor: num(raw.totalCommissionMinor),
+        totalNetMinor: num(raw.totalNetMinor),
+        pendingSettlements: num(raw.pendingSettlements),
+        pendingSettlementNetMinor: num(raw.pendingSettlementNetMinor),
         pendingWithdrawals: num(raw.pendingWithdrawals),
         pendingWithdrawalMinor: num(raw.pendingWithdrawalMinor),
+        paidWithdrawals: num(raw.paidWithdrawals),
+        paidWithdrawalMinor: num(raw.paidWithdrawalMinor),
         currency: typeof raw.currency === "string" ? raw.currency : "CNY",
       });
     } catch (statsError) {
@@ -234,11 +270,15 @@ export function MerchantCenter({ request, locale }: { request: MerchantCenterReq
           totalMerchants: applications.filter((item) => item.status === "APPROVED" || item.status === "FROZEN").length,
           activeMerchants: applications.filter((item) => item.status === "APPROVED").length,
           frozenMerchants: applications.filter((item) => item.status === "FROZEN").length,
+          merchantsWithDomain: 0,
           pendingApplications: applications.filter((item) => item.status === "PENDING").length,
-          totalSalesMinor: 0,
-          totalCommissionMinor: 0,
+          productCount: 0, onSaleProductCount: 0, orderCount: 0,
+          totalSalesMinor: 0, sales30dMinor: 0,
+          totalCommissionMinor: 0, totalNetMinor: 0,
+          pendingSettlements: 0, pendingSettlementNetMinor: 0,
           pendingWithdrawals: 0,
           pendingWithdrawalMinor: 0,
+          paidWithdrawals: 0, paidWithdrawalMinor: 0,
           currency: "CNY",
         });
       } catch {
@@ -283,10 +323,16 @@ export function MerchantCenter({ request, locale }: { request: MerchantCenterReq
           <div><small>待审核申请</small><strong>{stats.pendingApplications}</strong></div>
           {!legacy ? (
             <>
+              <div><small>已开通域名/独立后台</small><strong>{stats.merchantsWithDomain}</strong></div>
+              <div><small>商家商品（在售）</small><strong>{stats.productCount}（{stats.onSaleProductCount}）</strong></div>
+              <div><small>商家订单</small><strong>{stats.orderCount} 单</strong></div>
               <div><small>商家累计销售额</small><strong>{formatMoney(stats.totalSalesMinor, stats.currency, locale)}</strong></div>
+              <div><small>近30天销售额</small><strong>{formatMoney(stats.sales30dMinor, stats.currency, locale)}</strong></div>
               <div><small>累计平台佣金</small><strong>{formatMoney(stats.totalCommissionMinor, stats.currency, locale)}</strong></div>
-              <div><small>待审核提现</small><strong>{stats.pendingWithdrawals} 笔</strong></div>
-              <div><small>待审核提现金额</small><strong>{formatMoney(stats.pendingWithdrawalMinor, stats.currency, locale)}</strong></div>
+              <div><small>商家累计应得</small><strong>{formatMoney(stats.totalNetMinor, stats.currency, locale)}</strong></div>
+              <div><small>待审核结算</small><strong>{stats.pendingSettlements} 笔 · {formatMoney(stats.pendingSettlementNetMinor, stats.currency, locale)}</strong></div>
+              <div><small>待审核提现</small><strong>{stats.pendingWithdrawals} 笔 · {formatMoney(stats.pendingWithdrawalMinor, stats.currency, locale)}</strong></div>
+              <div><small>已打款提现</small><strong>{stats.paidWithdrawals} 笔 · {formatMoney(stats.paidWithdrawalMinor, stats.currency, locale)}</strong></div>
             </>
           ) : null}
         </div>
@@ -570,6 +616,7 @@ function MerchantsTab({ request, locale, legacy, onError, onMessage, onChanged }
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [editingCommission, setEditingCommission] = useState<Merchant | null>(null);
+  const [detailId, setDetailId] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
   const load = useCallback(async () => {
@@ -638,6 +685,19 @@ function MerchantsTab({ request, locale, legacy, onError, onMessage, onChanged }
     }
   }
 
+  async function deleteMerchant(merchant: Merchant) {
+    if (!window.confirm(`确认删除商家「${merchant.name}」吗？仅无商品、订单、结算、提现的空商家可删除，其域名与独立后台会一并删除，不可恢复。有经营数据的商家请改用冻结。`)) return;
+    setBusyId(merchant.id);
+    onError(null); onMessage(null);
+    try {
+      await request(`/v1/admin/merchants/${merchant.id}`, { method: "DELETE" });
+      onMessage(`商家「${merchant.name}」已删除。`);
+      if (detailId === merchant.id) setDetailId(null);
+      await load(); await onChanged();
+    } catch (e) { onError(errorText(e, "删除商家失败")); }
+    finally { setBusyId(null); }
+  }
+
   async function saveCommission(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!editingCommission) return;
@@ -704,8 +764,15 @@ function MerchantsTab({ request, locale, legacy, onError, onMessage, onChanged }
                     {merchant.availableBalanceMinor !== null && merchant.availableBalanceMinor !== undefined
                       ? ` · 可提现 ${formatMoney(merchant.availableBalanceMinor, currency, locale)}` : ""}
                   </small>
-                  <small>入驻时间 {formatDateTime(merchant.approvedAt ?? merchant.createdAt, locale)}</small>
+                  <small>
+                    入驻时间 {formatDateTime(merchant.approvedAt ?? merchant.createdAt, locale)}
+                    {merchant.hostname ? <> · 商家域名 <a href={`https://${merchant.hostname}/`} target="_blank" rel="noreferrer">{merchant.hostname}</a></> : " · 未生成域名/独立后台"}
+                    {merchant.frozenReason ? ` · 冻结原因：${merchant.frozenReason}` : ""}
+                  </small>
                   <div className="inline-actions">
+                    <button type="button" onClick={() => setDetailId(detailId === merchant.id ? null : merchant.id)}>
+                      {detailId === merchant.id ? "收起详情" : "查看详情"}
+                    </button>
                     <button
                       type="button"
                       disabled={busyId === merchant.id}
@@ -720,6 +787,12 @@ function MerchantsTab({ request, locale, legacy, onError, onMessage, onChanged }
                     >
                       {frozen ? "恢复经营" : "冻结商家"}
                     </button>
+                    {merchant.hostname ? (
+                      <a className="button button-secondary" href={`https://${merchant.hostname}/admin`} target="_blank" rel="noreferrer">商家独立后台</a>
+                    ) : null}
+                    <button type="button" disabled={busyId === merchant.id} onClick={() => void deleteMerchant(merchant)}>
+                      删除商家
+                    </button>
                   </div>
                 </div>
                 <span className="status">{label(merchantStatusLabel, merchant.status)}</span>
@@ -729,6 +802,18 @@ function MerchantsTab({ request, locale, legacy, onError, onMessage, onChanged }
         </ul>
       ) : null}
       <Pagination page={page} total={total} unit="个商家" onPage={setPage} />
+      {detailId ? (
+        <MerchantDetail
+          key={detailId}
+          merchantId={detailId}
+          request={request}
+          locale={locale}
+          onError={onError}
+          onMessage={onMessage}
+          onChanged={async () => { await load(); await onChanged(); }}
+          onClose={() => setDetailId(null)}
+        />
+      ) : null}
 
       {editingCommission ? (
         <form className="merchant-form-panel" onSubmit={saveCommission}>
@@ -835,6 +920,19 @@ function SettlementsTab({ request, locale, onError, onMessage, onChanged }: TabP
     } finally {
       setSubmitting(false);
     }
+  }
+
+  async function reviewSettlement(item: SettlementRecord, status: "APPROVED" | "REJECTED") {
+    const reviewNote = status === "REJECTED" ? window.prompt("拒绝原因（商家可见）") ?? undefined : undefined;
+    setBusyId(item.id); onError(null); onMessage(null);
+    try {
+      await request(`/v1/admin/merchant-settlements/${item.id}`, {
+        method: "PATCH", body: JSON.stringify({ status, reviewNote }),
+      });
+      onMessage(status === "APPROVED" ? "结算已通过，计入商家可提现余额。" : "结算已拒绝。");
+      await load(); await onChanged();
+    } catch (e) { onError(errorText(e, "结算审核失败")); }
+    finally { setBusyId(null); }
   }
 
   async function markPaid(item: WithdrawalRecord) {
@@ -959,7 +1057,7 @@ function SettlementsTab({ request, locale, onError, onMessage, onChanged }: TabP
             onSearch={() => { setSettlementPage(1); setKeyword(query.trim()); }}
             status={settlementStatus}
             setStatus={(value) => { setSettlementPage(1); setSettlementStatus(value); }}
-            statusOptions={[["PENDING", "待结算"], ["SETTLED", "已结算"], ["AVAILABLE", "可提现"], ["FROZEN", "已冻结"], ["REVERSED", "已冲正"]]}
+            statusOptions={[["PENDING", "待审核"], ["APPROVED", "已通过"], ["REJECTED", "已拒绝"]]}
             placeholder="搜索商家名称或订单号"
           />
           {loading ? <p className="muted">正在加载结算记录…</p> : null}
@@ -986,7 +1084,14 @@ function SettlementsTab({ request, locale, onError, onMessage, onChanged }: TabP
                           : ""}
                         生成于 {formatDateTime(item.createdAt, locale)}
                         {item.settledAt ? ` · 结算于 ${formatDateTime(item.settledAt, locale)}` : ""}
+                        {item.reviewNote ? ` · 审核备注：${item.reviewNote}` : ""}
                       </small>
+                      {item.status === "PENDING" ? (
+                        <div className="inline-actions">
+                          <button type="button" disabled={busyId === item.id} onClick={() => void reviewSettlement(item, "APPROVED")}>通过结算</button>
+                          <button type="button" disabled={busyId === item.id} onClick={() => void reviewSettlement(item, "REJECTED")}>拒绝结算</button>
+                        </div>
+                      ) : null}
                     </div>
                     <span className="status">{label(settlementStatusLabel, item.status)}</span>
                   </li>
@@ -1151,6 +1256,361 @@ function ForbiddenWordsTab({ request, onError, onMessage }: {
             </li>
           ))}
         </ul>
+      ) : null}
+    </div>
+  );
+}
+
+interface MerchantProduct {
+  id: string; name: string; sku: string; status: string; priceMinor: number;
+  currency?: string | null; stock: number; kind?: string | null; createdAt: string;
+  images?: Array<{ url: string }> | null;
+}
+interface MerchantOrderView {
+  id: string; orderNo: string; status: string; email: string; currency: string;
+  merchantSubtotalMinor: number; createdAt: string; paidAt?: string | null;
+  items: Array<{ id: string; productName: string; quantity: number; lineTotalMinor: number }>;
+  shippingNote?: { note?: string | null; carrier?: string | null; trackingNumber?: string | null } | null;
+}
+interface MerchantDetailData {
+  merchant: Merchant;
+  application?: MerchantApplication | null;
+  shop?: { id: string; slug: string; name: string; status: string } | null;
+  domain?: { hostname: string; domainStatus: string; verificationStatus: string; sslStatus: string; sslExpiresAt?: string | null } | null;
+  backendUrl?: string | null;
+  shopUrl?: string | null;
+  products: MerchantProduct[];
+  orders: MerchantOrderView[];
+  settlements: SettlementRecord[];
+  withdrawals: WithdrawalRecord[];
+  balances: Array<{ currency: string; approvedNetMinor: number; pendingSettlementNetMinor: number; withdrawalHeldMinor: number; withdrawalPaidMinor: number; availableMinor: number }>;
+  stats: Record<string, number> & { currency?: string };
+}
+
+const orderStatusLabel: Record<string, string> = {
+  PENDING_PAYMENT: "待付款", PAID: "已付款", PROCESSING: "处理中", FULFILLED: "已完成",
+  CANCELLED: "已取消", EXPIRED: "已过期", REFUNDED: "已退款", PARTIALLY_REFUNDED: "部分退款",
+};
+const productStatusLabel: Record<string, string> = { ACTIVE: "在售", DRAFT: "草稿/下架", ARCHIVED: "已归档" };
+
+/** 商家详情：资料编辑、商品、订单、结算提现、域名与独立后台，一页处理。 */
+function MerchantDetail({ merchantId, request, locale, onError, onMessage, onChanged, onClose }: {
+  merchantId: string;
+  request: MerchantCenterRequest;
+  locale: SupportedLocale;
+  onError: (t: string | null) => void;
+  onMessage: (t: string | null) => void;
+  onChanged: () => Promise<void>;
+  onClose: () => void;
+}) {
+  const [data, setData] = useState<MerchantDetailData | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [section, setSection] = useState<"overview" | "products" | "orders" | "finance" | "domain">("overview");
+  const [shipOrder, setShipOrder] = useState<MerchantOrderView | null>(null);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      setData(await request<MerchantDetailData>(`/v1/admin/merchants/${merchantId}`));
+    } catch (e) {
+      onError(errorText(e, "商家详情加载失败"));
+    } finally { setLoading(false); }
+  }, [request, merchantId, onError]);
+
+  useEffect(() => { void load(); }, [load]);
+
+  async function run(key: string, action: () => Promise<unknown>, success: string) {
+    setBusy(key); onError(null); onMessage(null);
+    try {
+      await action();
+      onMessage(success);
+      await load(); await onChanged();
+    } catch (e) { onError(errorText(e, "操作失败")); }
+    finally { setBusy(null); }
+  }
+
+  if (loading && !data) return <div className="merchant-form-panel"><p className="muted">正在加载商家详情…</p></div>;
+  if (!data) return null;
+  const m = data.merchant;
+  const currency = data.stats.currency ?? "CNY";
+  const frozen = m.status === "FROZEN";
+
+  async function saveProfile(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const f = new FormData(event.currentTarget);
+    const rate = Number(f.get("commissionRate"));
+    if (!Number.isFinite(rate) || rate < 0 || rate > 100) { onError("佣金率请填写 0 到 100 之间的百分比。"); return; }
+    await run("profile", () => request(`/v1/admin/merchants/${merchantId}`, {
+      method: "PATCH",
+      body: JSON.stringify({
+        name: String(f.get("name") ?? "").trim(),
+        contactName: String(f.get("contactName") ?? "").trim(),
+        contactEmail: String(f.get("contactEmail") ?? "").trim(),
+        contactPhone: String(f.get("contactPhone") ?? "").trim(),
+        businessScope: String(f.get("businessScope") ?? "").trim(),
+        announcement: String(f.get("announcement") ?? "").trim(),
+        defaultCarrier: String(f.get("defaultCarrier") ?? "").trim(),
+        commissionRateBps: Math.round(rate * 100),
+      }),
+    }), "商家资料已保存");
+  }
+
+  return (
+    <div className="merchant-detail" aria-label={`商家详情 ${m.name}`}>
+      <div className="panel-head">
+        <div>
+          <h3>{m.name} <span className="status">{label(merchantStatusLabel, m.status)}</span></h3>
+          <p className="muted">
+            {m.contactName} · {m.contactEmail}{m.contactPhone ? ` · ${m.contactPhone}` : ""}
+            {m.hostname ? <> · <a href={`https://${m.hostname}/`} target="_blank" rel="noreferrer">{m.hostname}</a></> : " · 未生成域名"}
+            {m.frozenReason ? ` · 冻结原因：${m.frozenReason}` : ""}
+          </p>
+        </div>
+        <div className="inline-actions">
+          <button type="button" className="button button-secondary" onClick={() => void load()}>刷新详情</button>
+          <button type="button" className="button button-secondary" onClick={onClose}>关闭</button>
+        </div>
+      </div>
+
+      <div className="stats-grid merchant-stats">
+        <div><small>商品（在售）</small><strong>{data.stats.productCount}（{data.stats.onSaleProductCount}）</strong></div>
+        <div><small>订单（已付款）</small><strong>{data.stats.orderCount}（{data.stats.paidOrderCount}）</strong></div>
+        <div><small>累计销售额</small><strong>{formatMoney(num(data.stats.totalSalesMinor), currency, locale)}</strong></div>
+        <div><small>平台佣金 {commissionText(m.commissionRateBps)}</small><strong>{formatMoney(num(data.stats.totalCommissionMinor), currency, locale)}</strong></div>
+        <div><small>商家应得</small><strong>{formatMoney(num(data.stats.totalNetMinor), currency, locale)}</strong></div>
+        <div><small>可提现余额</small><strong>{formatMoney(num(data.stats.availableBalanceMinor), currency, locale)}</strong></div>
+        <div><small>待审核结算</small><strong>{data.stats.pendingSettlementCount} 笔</strong></div>
+        <div><small>待审核提现</small><strong>{data.stats.pendingWithdrawalCount} 笔</strong></div>
+      </div>
+
+      <nav className="merchant-subtabs" aria-label="商家详情菜单">
+        {([["overview", "资料编辑"], ["products", `商品 ${data.products.length}`], ["orders", `订单 ${data.orders.length}`], ["finance", "结算与提现"], ["domain", "域名与独立后台"]] as const).map(([id, text]) => (
+          <button key={id} type="button" className={section === id ? "active" : ""} onClick={() => setSection(id)}>{text}</button>
+        ))}
+      </nav>
+
+      {section === "overview" ? (
+        <>
+          <form className="merchant-form-panel" onSubmit={saveProfile} key={m.updatedAt ?? m.id}>
+            <h3>编辑商家资料</h3>
+            <div className="merchant-form-grid">
+              <label>商家名称<input name="name" required maxLength={120} defaultValue={m.name} /></label>
+              <label>联系人<input name="contactName" required maxLength={80} defaultValue={m.contactName ?? ""} /></label>
+              <label>联系邮箱<input name="contactEmail" type="email" required defaultValue={m.contactEmail ?? ""} /></label>
+              <label>联系电话<input name="contactPhone" maxLength={40} defaultValue={m.contactPhone ?? ""} /></label>
+              <label>平台佣金率（%）<input name="commissionRate" type="number" min="0" max="100" step="0.01" required defaultValue={m.commissionRateBps ? m.commissionRateBps / 100 : 0} /></label>
+              <label>默认承运商<input name="defaultCarrier" maxLength={80} defaultValue={m.defaultCarrier ?? ""} /></label>
+              <label className="merchant-form-wide">经营范围<input name="businessScope" maxLength={500} defaultValue={m.businessScope ?? ""} /></label>
+              <label className="merchant-form-wide">店铺公告<textarea name="announcement" maxLength={1000} rows={2} defaultValue={m.announcement ?? ""} /></label>
+            </div>
+            <p className="muted">
+              入驻申请：{data.application ? `${label(applicationStatusLabel, data.application.status)}${data.application.reviewMode === "AUTO" ? "（自动通过）" : ""} · 提交于 ${formatDateTime(data.application.createdAt, locale)}` : "无申请记录"}
+              {m.payoutAccountMasked ? ` · 默认收款 ${label(withdrawMethodLabel, m.payoutMethod ?? "")} ${m.payoutAccountName ?? ""} ${m.payoutAccountMasked}` : " · 未设置默认收款账号"}
+            </p>
+            <div className="inline-actions">
+              <button type="submit" className="button button-primary" disabled={busy !== null}>{busy === "profile" ? "正在保存…" : "保存资料"}</button>
+              <button type="button" disabled={busy !== null} onClick={() => {
+                const reason = frozen ? undefined : window.prompt("冻结原因（可选，商家可见）") ?? undefined;
+                if (!window.confirm(frozen ? `确认恢复商家「${m.name}」吗？` : `确认冻结商家「${m.name}」吗？其商品将下架、独立店铺暂停。`)) return;
+                void run("freeze", () => request(`/v1/admin/merchants/${merchantId}/${frozen ? "unfreeze" : "freeze"}`, {
+                  method: "POST", body: JSON.stringify({ reason }),
+                }), frozen ? "商家已恢复经营" : "商家已冻结");
+              }}>{frozen ? "恢复经营" : "冻结商家"}</button>
+            </div>
+          </form>
+        </>
+      ) : null}
+
+      {section === "products" ? (
+        data.products.length === 0 ? <p className="empty-note">该商家暂无商品。</p> : (
+          <ul className="list merchant-list">
+            {data.products.map((p) => (
+              <li key={p.id}>
+                {p.images?.[0]?.url ? <img className="merchant-thumb" src={p.images[0].url} alt="" /> : null}
+                <div className="merchant-record-main">
+                  <strong>{p.name}</strong>
+                  <small>SKU {p.sku} · {formatMoney(p.priceMinor, p.currency ?? currency, locale)} · 库存 {p.stock >= 999999999 ? "不限" : p.stock} · {formatDateTime(p.createdAt, locale)}</small>
+                  <div className="inline-actions">
+                    {p.status !== "ACTIVE" ? (
+                      <button type="button" disabled={busy !== null || frozen} title={frozen ? "商家已冻结，不能上架" : ""} onClick={() => void run(`p:${p.id}`, () => request(`/v1/admin/merchants/${merchantId}/products/${p.id}/status`, { method: "POST", body: JSON.stringify({ status: "ACTIVE" }) }), `商品「${p.name}」已上架`)}>上架</button>
+                    ) : (
+                      <button type="button" disabled={busy !== null} onClick={() => void run(`p:${p.id}`, () => request(`/v1/admin/merchants/${merchantId}/products/${p.id}/status`, { method: "POST", body: JSON.stringify({ status: "DRAFT" }) }), `商品「${p.name}」已下架`)}>下架</button>
+                    )}
+                    {p.status !== "ARCHIVED" ? (
+                      <button type="button" disabled={busy !== null} onClick={() => {
+                        if (!window.confirm(`确认归档商品「${p.name}」吗？归档后不在商家店铺展示，历史订单保留。`)) return;
+                        void run(`p:${p.id}`, () => request(`/v1/admin/merchants/${merchantId}/products/${p.id}/status`, { method: "POST", body: JSON.stringify({ status: "ARCHIVED" }) }), `商品「${p.name}」已归档`);
+                      }}>归档</button>
+                    ) : null}
+                  </div>
+                </div>
+                <span className="status">{label(productStatusLabel, p.status)}</span>
+              </li>
+            ))}
+          </ul>
+        )
+      ) : null}
+
+      {section === "orders" ? (
+        data.orders.length === 0 ? <p className="empty-note">该商家暂无订单。</p> : (
+          <>
+            <ul className="list merchant-list">
+              {data.orders.map((o) => (
+                <li key={o.id}>
+                  <div className="merchant-record-main">
+                    <strong>订单 {o.orderNo} · 商家金额 {formatMoney(o.merchantSubtotalMinor, o.currency, locale)}</strong>
+                    <small>{o.email} · {o.items.map((i) => `${i.productName} ×${i.quantity}`).join("、")}</small>
+                    <small>
+                      {formatDateTime(o.createdAt, locale)}{o.paidAt ? ` · 付款于 ${formatDateTime(o.paidAt, locale)}` : ""}
+                      {o.shippingNote?.carrier || o.shippingNote?.trackingNumber ? ` · 发货 ${o.shippingNote.carrier ?? ""} ${o.shippingNote.trackingNumber ?? ""}` : ""}
+                      {o.shippingNote?.note ? ` · 备注：${o.shippingNote.note}` : ""}
+                    </small>
+                    <div className="inline-actions">
+                      <button type="button" onClick={() => setShipOrder(o)}>填写发货备注</button>
+                      {["PAID", "PROCESSING", "FULFILLED"].includes(o.status) ? (
+                        <button type="button" disabled={busy !== null} onClick={() => void run(`gen:${o.id}`, () => request(`/v1/admin/merchants/${merchantId}/settlements/generate`, { method: "POST", body: JSON.stringify({ orderId: o.id }) }), "该订单结算单已生成（已生成过的会跳过）")}>生成结算</button>
+                      ) : null}
+                    </div>
+                  </div>
+                  <span className="status">{label(orderStatusLabel, o.status)}</span>
+                </li>
+              ))}
+            </ul>
+            {shipOrder ? (
+              <form className="merchant-form-panel" onSubmit={(event) => {
+                event.preventDefault();
+                const f = new FormData(event.currentTarget);
+                void run("ship", () => request(`/v1/admin/merchants/${merchantId}/orders/${shipOrder.id}/shipping-note`, {
+                  method: "PUT",
+                  body: JSON.stringify({
+                    carrier: String(f.get("carrier") ?? "").trim() || undefined,
+                    trackingNumber: String(f.get("trackingNumber") ?? "").trim() || undefined,
+                    note: String(f.get("note") ?? "").trim() || undefined,
+                  }),
+                }), "发货备注已保存").then(() => setShipOrder(null));
+              }}>
+                <h3>发货备注：订单 {shipOrder.orderNo}</h3>
+                <div className="merchant-form-grid">
+                  <label>承运商<input name="carrier" maxLength={80} defaultValue={shipOrder.shippingNote?.carrier ?? m.defaultCarrier ?? ""} /></label>
+                  <label>运单号<input name="trackingNumber" maxLength={80} defaultValue={shipOrder.shippingNote?.trackingNumber ?? ""} /></label>
+                  <label className="merchant-form-wide">备注<textarea name="note" maxLength={1000} rows={2} defaultValue={shipOrder.shippingNote?.note ?? ""} /></label>
+                </div>
+                <div className="inline-actions">
+                  <button type="submit" className="button button-primary" disabled={busy !== null}>保存发货备注</button>
+                  <button type="button" className="button button-secondary" onClick={() => setShipOrder(null)}>取消</button>
+                </div>
+              </form>
+            ) : null}
+          </>
+        )
+      ) : null}
+
+      {section === "finance" ? (
+        <>
+          <div className="inline-actions">
+            <button type="button" className="button button-primary" disabled={busy !== null} onClick={() => void run("gen-all", () => request(`/v1/admin/merchants/${merchantId}/settlements/generate`, { method: "POST", body: JSON.stringify({}) }), "已扫描已付款订单生成结算单（重复订单自动跳过）")}>
+              生成全部待结算订单
+            </button>
+          </div>
+          {data.balances.map((b) => (
+            <p key={b.currency} className="muted">
+              {b.currency}：已审核应得 {formatMoney(b.approvedNetMinor, b.currency, locale)} · 待审核结算 {formatMoney(b.pendingSettlementNetMinor, b.currency, locale)} · 提现占用 {formatMoney(b.withdrawalHeldMinor, b.currency, locale)} · 已打款 {formatMoney(b.withdrawalPaidMinor, b.currency, locale)} · 可提现 {formatMoney(b.availableMinor, b.currency, locale)}
+            </p>
+          ))}
+          <h3>结算记录</h3>
+          {data.settlements.length === 0 ? <p className="empty-note">暂无结算记录，订单付款后点上方按钮生成。</p> : (
+            <ul className="list merchant-list">
+              {data.settlements.map((s) => (
+                <li key={s.id}>
+                  <div className="merchant-record-main">
+                    <strong>订单 {s.orderNo ?? "—"} · 应得 {formatMoney(s.netMinor ?? 0, s.currency ?? currency, locale)}</strong>
+                    <small>销售 {formatMoney(s.grossMinor ?? 0, s.currency ?? currency, locale)} · 佣金 {formatMoney(s.commissionMinor ?? 0, s.currency ?? currency, locale)} · {formatDateTime(s.createdAt, locale)}{s.reviewNote ? ` · ${s.reviewNote}` : ""}</small>
+                    {s.status === "PENDING" ? (
+                      <div className="inline-actions">
+                        <button type="button" disabled={busy !== null} onClick={() => void run(`s:${s.id}`, () => request(`/v1/admin/merchant-settlements/${s.id}`, { method: "PATCH", body: JSON.stringify({ status: "APPROVED" }) }), "结算已通过，计入商家可提现余额")}>通过结算</button>
+                        <button type="button" disabled={busy !== null} onClick={() => {
+                          const note = window.prompt("拒绝原因（商家可见）") ?? undefined;
+                          void run(`s:${s.id}`, () => request(`/v1/admin/merchant-settlements/${s.id}`, { method: "PATCH", body: JSON.stringify({ status: "REJECTED", reviewNote: note }) }), "结算已拒绝");
+                        }}>拒绝结算</button>
+                      </div>
+                    ) : null}
+                  </div>
+                  <span className="status">{label(settlementStatusLabel, s.status)}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+          <h3>提现记录</h3>
+          {data.withdrawals.length === 0 ? <p className="empty-note">暂无提现申请。</p> : (
+            <ul className="list merchant-list">
+              {data.withdrawals.map((w) => (
+                <li key={w.id}>
+                  <div className="merchant-record-main">
+                    <strong>{formatMoney(w.amountMinor, w.currency ?? currency, locale)} · {label(withdrawMethodLabel, w.method ?? "")}</strong>
+                    <small>{w.accountName ?? ""} {w.accountNoMasked ?? ""} · 申请于 {formatDateTime(w.createdAt, locale)}{w.reviewNote ? ` · ${w.reviewNote}` : ""}</small>
+                    {w.status === "PENDING" ? (
+                      <div className="inline-actions">
+                        <button type="button" disabled={busy !== null} onClick={() => void run(`w:${w.id}`, () => request(`/v1/admin/merchants/withdrawals/${w.id}/review`, { method: "POST", body: JSON.stringify({ decision: "APPROVED" }) }), "提现已通过，请线下打款后标记已打款")}>通过提现</button>
+                        <button type="button" disabled={busy !== null} onClick={() => {
+                          const note = window.prompt("拒绝原因（商家可见）") ?? undefined;
+                          void run(`w:${w.id}`, () => request(`/v1/admin/merchants/withdrawals/${w.id}/review`, { method: "POST", body: JSON.stringify({ decision: "REJECTED", reviewNote: note }) }), "提现已拒绝，金额退回可提现余额");
+                        }}>拒绝提现</button>
+                      </div>
+                    ) : null}
+                    {w.status === "APPROVED" ? (
+                      <div className="inline-actions">
+                        <button type="button" disabled={busy !== null} onClick={() => {
+                          if (!window.confirm(`确认已线下打款 ${formatMoney(w.amountMinor, w.currency ?? currency, locale)} 吗？`)) return;
+                          void run(`w:${w.id}`, () => request(`/v1/admin/merchants/withdrawals/${w.id}/paid`, { method: "POST", body: JSON.stringify({}) }), "已标记已打款");
+                        }}>已打款，标记完成</button>
+                      </div>
+                    ) : null}
+                  </div>
+                  <span className="status">{label(withdrawalStatusLabel, w.status)}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
+      ) : null}
+
+      {section === "domain" ? (
+        <div className="merchant-form-panel">
+          <h3>商家域名与独立后台</h3>
+          {m.hostname ? (
+            <>
+              <p className="muted">
+                商家店铺：<a href={data.shopUrl ?? `https://${m.hostname}/`} target="_blank" rel="noreferrer">{m.hostname}</a>
+                {" · "}独立后台：<a href={data.backendUrl ?? `https://${m.hostname}/admin`} target="_blank" rel="noreferrer">{m.hostname}/admin</a>
+              </p>
+              <p className="muted">
+                店铺状态 {data.shop?.status ?? "—"}（标识 {data.shop?.slug ?? "—"}）· 域名状态 {data.domain?.domainStatus ?? "—"} · 验证 {data.domain?.verificationStatus ?? "—"} · SSL {data.domain?.sslStatus ?? "—"}
+                {data.domain?.sslExpiresAt ? `（到期 ${formatDateTime(data.domain.sslExpiresAt, locale)}）` : "（通配证书未就绪时 HTTPS 以实际签发为准）"}
+              </p>
+              <form onSubmit={(event) => {
+                event.preventDefault();
+                const prefix = String(new FormData(event.currentTarget).get("prefix") ?? "").trim();
+                if (!window.confirm(`确认把商家域名改为 ${prefix}.${m.domainSuffix ?? "llxqy.online"} 吗？旧域名将失效。`)) return;
+                void run("domain", () => request(`/v1/admin/merchants/${merchantId}/domain`, { method: "PATCH", body: JSON.stringify({ prefix }) }), "商家域名已修改");
+              }}>
+                <div className="merchant-form-grid">
+                  <label>域名前缀（后缀 {m.domainSuffix ?? "llxqy.online"} 不变）
+                    <input name="prefix" required pattern="[a-z0-9][a-z0-9-]{1,30}" defaultValue={m.hostname.split(".")[0]} />
+                  </label>
+                </div>
+                <button type="submit" className="button button-primary" disabled={busy !== null}>修改域名前缀</button>
+              </form>
+            </>
+          ) : (
+            <>
+              <p className="muted">该商家尚未生成商家域名（.llxqy.online）与独立后台，补生成后商家可用自己的域名经营并登录独立后台。</p>
+              <button type="button" className="button button-primary" disabled={busy !== null} onClick={() => void run("provision", () => request(`/v1/admin/merchants/${merchantId}/domain/provision`, { method: "POST", body: JSON.stringify({}) }), "商家域名与独立后台已生成")}>
+                补生成域名与独立后台
+              </button>
+            </>
+          )}
+        </div>
       ) : null}
     </div>
   );

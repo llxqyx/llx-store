@@ -184,7 +184,7 @@ describe("域名池接口（假 Prisma）", () => {
     expect(customerList.json().suffixes.map((item: { suffix: string }) => item.suffix))
       .toEqual(["example.com", "shops.example.com"]);
     expect(customerList.json().allocationNote).toContain("先付款");
-    expect(customerList.json().allocationNote).toContain("BLOCKED");
+    expect(customerList.json().allocationNote).toContain("自动配置 HTTPS");
 
     const forbidden = await app.inject({
       method: "POST", url: "/v1/domain-center/system-suffixes",
@@ -336,7 +336,7 @@ describe("前后台静态守卫", () => {
     expect(admin).not.toContain("customBackgroundImageUrl");
     expect(admin).toContain("/v1/admin/brand/images/uploads");
     expect(domainAdmin).toContain("域名后缀池（分站 / 商家）");
-    expect(domainAdmin).toContain("example.net");
+    expect(domainAdmin).toContain("两者通用");
     expect(domainAdmin).toContain("生成配置并检测解析");
   });
 

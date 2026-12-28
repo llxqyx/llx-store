@@ -90,6 +90,11 @@ export function normalizeSuffixPurpose(input: unknown): DomainSuffixPurpose {
   return input === "MERCHANT" ? "MERCHANT" : "BRANCH";
 }
 
+/** 存储用途可为 BOTH（商家与分站均可选）；选择校验按目标用途匹配。 */
+export function suffixPurposeMatches(stored: unknown, purpose: DomainSuffixPurpose): boolean {
+  return stored === "BOTH" || normalizeSuffixPurpose(stored) === purpose;
+}
+
 export const DEFAULT_DOMAIN_POLICY: DomainPolicyLike = {
   systemDomainSuffix: DEFAULT_SYSTEM_DOMAIN_SUFFIX,
   allowSystemSubdomain: true,
@@ -158,7 +163,7 @@ export function normalizeSuffixOptions(
   const seen = new Set<string>();
   const list: SystemDomainSuffixLike[] = [];
   for (const row of rows ?? []) {
-    if (normalizeSuffixPurpose(row.purpose) !== purpose) continue;
+    if (!suffixPurposeMatches(row.purpose, purpose)) continue;
     const suffix = normalizeSystemDomainSuffix(row.suffix);
     if (!suffix || seen.has(suffix)) continue;
     seen.add(suffix);
@@ -222,14 +227,20 @@ export function assertSuffixChangeKeepsEnabled(
   purpose?: DomainSuffixPurpose,
 ): void {
   const target = rows.find((row) => row.id === (change.deleteId ?? change.disableId));
-  const scopedPurpose = purpose ?? (target ? normalizeSuffixPurpose(target.purpose) : "BRANCH");
-  const remaining = rows.filter((row) =>
-    normalizeSuffixPurpose(row.purpose) === scopedPurpose
-    && row.enabled && row.id !== change.deleteId && row.id !== change.disableId);
-  if (remaining.length === 0) {
-    throw badRequest(scopedPurpose === "MERCHANT"
-      ? "至少保留一个启用的商家域名后缀，请先添加并启用其他商家后缀"
-      : "至少保留一个启用的分站域名后缀，请先添加并启用其他分站后缀");
+  const scoped: DomainSuffixPurpose[] = purpose
+    ? [purpose]
+    : target?.purpose === "BOTH"
+      ? ["BRANCH", "MERCHANT"]
+      : [target ? normalizeSuffixPurpose(target.purpose) : "BRANCH"];
+  for (const scopedPurpose of scoped) {
+    const remaining = rows.filter((row) =>
+      suffixPurposeMatches(row.purpose, scopedPurpose)
+      && row.enabled && row.id !== change.deleteId && row.id !== change.disableId);
+    if (remaining.length === 0) {
+      throw badRequest(scopedPurpose === "MERCHANT"
+        ? "至少保留一个启用的商家域名后缀，请先添加并启用其他商家后缀"
+        : "至少保留一个启用的分站域名后缀，请先添加并启用其他分站后缀");
+    }
   }
 }
 

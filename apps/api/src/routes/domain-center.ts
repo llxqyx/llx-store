@@ -914,7 +914,7 @@ export function registerDomainCenterRoutes(
     const body = z
       .object({
         suffix: z.string().trim().min(1).max(253),
-        purpose: z.enum(["BRANCH", "MERCHANT"]).default("BRANCH"),
+        purpose: z.enum(["BRANCH", "MERCHANT", "BOTH"]).default("BRANCH"),
         enabled: z.boolean().default(true),
         isDefault: z.boolean().default(false),
         sortOrder: z.number().int().min(0).max(10000).optional(),
@@ -926,9 +926,14 @@ export function registerDomainCenterRoutes(
     const existing = await prisma.systemDomainSuffix.findUnique({ where: { suffix } });
     if (existing) throw conflict(`域名后缀 ${suffix} 已在可选列表中`);
     const created = await prisma.$transaction(async (tx) => {
-      const count = await tx.systemDomainSuffix.count({ where: { purpose: body.purpose } });
+      const count = await tx.systemDomainSuffix.count({
+        where: { purpose: { in: body.purpose === "BOTH" ? ["BRANCH", "MERCHANT", "BOTH"] : [body.purpose, "BOTH"] } },
+      });
       if (body.isDefault || count === 0) {
-        await tx.systemDomainSuffix.updateMany({ where: { isDefault: true, purpose: body.purpose }, data: { isDefault: false } });
+        await tx.systemDomainSuffix.updateMany({
+          where: { isDefault: true, purpose: { in: body.purpose === "BOTH" ? ["BRANCH", "MERCHANT", "BOTH"] : [body.purpose, "BOTH"] } },
+          data: { isDefault: false },
+        });
       }
       return tx.systemDomainSuffix.create({
         data: {
@@ -954,7 +959,7 @@ export function registerDomainCenterRoutes(
     const { id } = idParam.parse(req.params);
     const body = z
       .object({
-        purpose: z.enum(["BRANCH", "MERCHANT"]).optional(),
+        purpose: z.enum(["BRANCH", "MERCHANT", "BOTH"]).optional(),
         enabled: z.boolean().optional(),
         isDefault: z.boolean().optional(),
         sortOrder: z.number().int().min(0).max(10000).optional(),
@@ -966,16 +971,19 @@ export function registerDomainCenterRoutes(
     const target = rows.find((row) => row.id === id);
     if (!target) throw notFound("域名后缀不存在");
     const nextEnabled = body.enabled ?? target.enabled;
-    const nextPurpose = body.purpose ?? normalizeSuffixPurpose(target.purpose);
+    const nextPurpose = body.purpose ?? (target.purpose === "BOTH" ? "BOTH" : normalizeSuffixPurpose(target.purpose));
     if (body.isDefault && !nextEnabled) throw badRequest("默认后缀必须处于启用状态，请先启用");
     if (body.enabled === false) assertSuffixChangeKeepsEnabled(rows, { disableId: id });
-    if (body.purpose && body.purpose !== normalizeSuffixPurpose(target.purpose)) {
+    if (body.purpose && body.purpose !== target.purpose) {
       // 移出原池后原池仍须至少保留一个启用后缀。
       assertSuffixChangeKeepsEnabled(rows, { deleteId: id });
     }
     const updated = await prisma.$transaction(async (tx) => {
       if (body.isDefault) {
-        await tx.systemDomainSuffix.updateMany({ where: { isDefault: true, purpose: nextPurpose }, data: { isDefault: false } });
+        await tx.systemDomainSuffix.updateMany({
+          where: { isDefault: true, purpose: { in: nextPurpose === "BOTH" ? ["BRANCH", "MERCHANT", "BOTH"] : [nextPurpose, "BOTH"] } },
+          data: { isDefault: false },
+        });
       }
       const row = await tx.systemDomainSuffix.update({
         where: { id },

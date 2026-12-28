@@ -57,6 +57,7 @@ import {
   validateUpload,
 } from "../storage-service.js";
 import { finalizeUserAvatarAsset } from "../storage-finalize.js";
+import { resolveTenant } from "../tenant.js";
 import { AppError, badRequest, conflict, notFound } from "../errors.js";
 import { storeSwitchAccess } from "../store-access.js";
 
@@ -256,7 +257,7 @@ export function registerCommercialCenterRoutes(
       merchantSuffixes: merchantSuffixOptions.filter((item) => item.enabled).map(serializeSuffixOption),
       // 自动解析配置预览所需：接入指向与 BLOCKED 说明（不含任何密钥）。
       cnameTarget: config.domainCnameTarget ?? null,
-      allocationNote: "先付款后开通：提交申请只预留域名并生成付款订单，付款经总部确认后才开通分站并分配域名。真实泛解析与泛域名证书尚未落地（BLOCKED），开通后 HTTPS 访问以总部完成 DNS 与证书配置为准。",
+      allocationNote: "先付款后开通：提交申请只预留域名并生成付款订单，付款经总部确认后才开通分站并分配域名。开通后系统自动配置 HTTPS 证书，证书状态可在后台域名管理查看。",
     };
   });
 
@@ -328,12 +329,20 @@ export function registerCommercialCenterRoutes(
       .object({
         prefix: z.string().trim().min(1).max(32),
         suffix: z.string().trim().min(1).max(253).optional(),
+        purpose: z.enum(["BRANCH", "MERCHANT"]).default("BRANCH"),
       })
       .parse(req.query);
     const { suffixOptions, reserved } = await domainSuffixAndReserved();
+    const pool = query.purpose === "MERCHANT"
+      ? await loadSuffixOptions(prisma, config.domainMerchantSuffix ?? "example.net", "MERCHANT")
+      : suffixOptions;
     let suffix: string;
     try {
-      suffix = selectSystemDomainSuffix(query.suffix, suffixOptions);
+      suffix = selectSystemDomainSuffix(
+        query.suffix, pool,
+        query.purpose === "MERCHANT" ? config.domainMerchantSuffix ?? "example.net" : undefined,
+        query.purpose,
+      );
     } catch (error) {
       return {
         prefix: query.prefix.trim().toLowerCase(),
@@ -367,6 +376,21 @@ export function registerCommercialCenterRoutes(
     ]);
     if (domainTaken) {
       return { prefix, suffix, hostname, available: false, reason: "该域名已被占用，请换一个前缀或后缀" };
+    }
+    if (query.purpose === "MERCHANT") {
+      const tenant = await resolveTenant(req, prisma, config).catch(() => null);
+      if (tenant) {
+        const taken = await withTenantTransaction(prisma, tenant.id, async (tx) => {
+          const [merchant, application] = await Promise.all([
+            tx.merchant.findFirst({ where: { hostname }, select: { id: true } }),
+            tx.merchantApplication.findFirst({ where: { hostname }, select: { id: true } }),
+          ]);
+          return Boolean(merchant || application);
+        }).catch(() => false);
+        if (taken) {
+          return { prefix, suffix, hostname, available: false, reason: "该域名已被占用，请换一个前缀或后缀" };
+        }
+      }
     }
     if (reservedApp) {
       const releasable =

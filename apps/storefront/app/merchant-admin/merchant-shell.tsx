@@ -26,7 +26,8 @@ import {
 /**
  * 商家后台外壳：左侧菜单与顶部商家信息。
  * 商家在平台店铺内经营，商品只在商家自己的店铺页展示；
- * 入驻通过后分配商家域名（默认 .example.net）。
+ * 入驻通过后分配商家域名，后缀只能从商家后缀池选择
+ * （与分站后缀池彻底分开，互不可选）。
  */
 
 export interface MerchantProfile {
@@ -186,7 +187,7 @@ export function MerchantShell({ children }: { children: ReactNode }) {
         <div className="mc-card mc-apply">
           <h1>商家入驻</h1>
           <p className="mc-muted">
-            提交后系统自动审核：通过后分配商家域名（默认 前缀.example.net），
+            提交后系统自动审核：通过后按下方选择的商家域名后缀分配商家域名，
             即可发布商品、处理订单、查看结算和申请提现；资料需要人工核对时，
             审核结果会显示在本页。开通分站请到客户中心「我的分站」办理。
           </p>
@@ -320,6 +321,14 @@ function normalizeApplication(
   };
 }
 
+interface MerchantSuffixOption {
+  id: string | null;
+  suffix: string;
+  enabled: boolean;
+  isDefault: boolean;
+  sortOrder: number;
+}
+
 function ApplyForm({
   onDone,
   onError,
@@ -328,11 +337,102 @@ function ApplyForm({
   onError: (text: string | null) => void;
 }) {
   const [submitting, setSubmitting] = useState(false);
+  // 商家域名后缀只取商家池 merchantSuffixes，绝不使用分站池 suffixes。
+  const [suffixOptions, setSuffixOptions] = useState<MerchantSuffixOption[]>([]);
+  const [domainSuffix, setDomainSuffix] = useState("");
+  const [suffixState, setSuffixState] = useState<"loading" | "ready" | "error">("loading");
+  const [suffixError, setSuffixError] = useState<string | null>(null);
+  const [domainPrefix, setDomainPrefix] = useState("");
+  const [prefixCheck, setPrefixCheck] = useState<{
+    state: "idle" | "checking" | "available" | "unavailable";
+    message: string;
+  }>({ state: "idle", message: "" });
+
+  const loadSuffixes = useCallback(async () => {
+    setSuffixState("loading");
+    setSuffixError(null);
+    try {
+      const result = await api<{ merchantSuffixes?: MerchantSuffixOption[] }>(
+        "/v1/commercial/domain-suffixes",
+      );
+      const enabled = (result.merchantSuffixes ?? []).filter((item) => item.enabled && item.suffix);
+      if (enabled.length === 0) {
+        throw new Error("暂无可用的商家域名后缀，请联系平台管理员在后台域名后缀池中启用商家后缀后再申请");
+      }
+      setSuffixOptions(enabled);
+      setDomainSuffix((current) =>
+        current && enabled.some((item) => item.suffix === current)
+          ? current
+          : enabled.find((item) => item.isDefault)?.suffix ?? enabled[0].suffix);
+      setSuffixState("ready");
+    } catch (loadError) {
+      setSuffixOptions([]);
+      setDomainSuffix("");
+      setSuffixState("error");
+      setSuffixError(errorText(loadError, "商家域名后缀加载失败"));
+    }
+  }, []);
+
+  useEffect(() => { void loadSuffixes(); }, [loadSuffixes]);
+
+  const normalizedPrefix = domainPrefix.trim().toLowerCase();
+  const domainPreview = normalizedPrefix && domainSuffix
+    ? `${normalizedPrefix}.${domainSuffix}`
+    : domainSuffix
+      ? `填写前缀后生成完整域名（后缀 .${domainSuffix}）；不填前缀则按商家名称自动生成`
+      : "商家域名后缀加载完成后显示完整域名";
+
+  // 前缀可用性检查（防抖）：purpose=MERCHANT，只查商家域名占用。
+  useEffect(() => {
+    if (!normalizedPrefix) { setPrefixCheck({ state: "idle", message: "" }); return; }
+    if (!/^[a-z][a-z0-9-]{1,30}[a-z0-9]$/.test(normalizedPrefix) || normalizedPrefix.includes("--")) {
+      setPrefixCheck({
+        state: "unavailable",
+        message: "前缀需为 3–32 位小写字母、数字或连字符，以字母开头、字母或数字结尾，且不能包含连续连字符",
+      });
+      return;
+    }
+    if (suffixState !== "ready" || !domainSuffix) {
+      setPrefixCheck({ state: "idle", message: "商家域名后缀加载完成后自动检查可用性" });
+      return;
+    }
+    setPrefixCheck({ state: "checking", message: "正在检查商家域名是否可用…" });
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      api<{ hostname: string | null; available: boolean; reason: string | null }>(
+        `/v1/commercial/prefix-availability?purpose=MERCHANT&prefix=${encodeURIComponent(normalizedPrefix)}&suffix=${encodeURIComponent(domainSuffix)}`,
+      ).then((result) => {
+        if (cancelled) return;
+        setPrefixCheck(result.available
+          ? { state: "available", message: `${result.hostname ?? `${normalizedPrefix}.${domainSuffix}`} 可以使用` }
+          : { state: "unavailable", message: result.reason ?? "该商家域名不可用，请换一个前缀或后缀" });
+      }).catch(() => {
+        if (!cancelled) {
+          setPrefixCheck({ state: "idle", message: "暂时无法检查可用性，提交时系统会再次校验" });
+        }
+      });
+    }, 450);
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, [normalizedPrefix, domainSuffix, suffixState]);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const formElement = event.currentTarget;
     const form = new FormData(formElement);
+    // 后缀未加载成功时禁止提交，避免域名被分配到错误后缀。
+    if (suffixState !== "ready" || !domainSuffix
+      || !suffixOptions.some((item) => item.suffix === domainSuffix)) {
+      onError("商家域名后缀尚未加载成功，已阻止提交，以免域名分配到错误后缀。请点击「重新加载后缀」后再提交。");
+      return;
+    }
+    if (normalizedPrefix && prefixCheck.state === "unavailable") {
+      onError(prefixCheck.message || "商家域名前缀不可用，请换一个");
+      return;
+    }
+    if (normalizedPrefix && prefixCheck.state === "checking") {
+      onError("正在检查商家域名是否可用，请稍候再提交");
+      return;
+    }
     setSubmitting(true);
     onError(null);
     try {
@@ -344,10 +444,12 @@ function ApplyForm({
           contactEmail: String(form.get("contactEmail") ?? "").trim(),
           contactPhone: String(form.get("contactPhone") ?? "").trim() || undefined,
           businessScope: String(form.get("businessScope") ?? "").trim() || undefined,
-          domainPrefix: String(form.get("domainPrefix") ?? "").trim().toLowerCase() || undefined,
+          domainPrefix: normalizedPrefix || undefined,
+          domainSuffix,
         }),
       });
       formElement.reset();
+      setDomainPrefix("");
       await onDone();
     } catch (submitError) {
       onError(errorText(submitError, "提交申请失败"));
@@ -355,6 +457,11 @@ function ApplyForm({
       setSubmitting(false);
     }
   }
+
+  const suffixBlocked = suffixState !== "ready" || !domainSuffix;
+  const submitDisabled = submitting || suffixBlocked
+    || (Boolean(normalizedPrefix)
+      && (prefixCheck.state === "checking" || prefixCheck.state === "unavailable"));
 
   return (
     <form className="mc-form" onSubmit={submit}>
@@ -364,17 +471,75 @@ function ApplyForm({
         <label>联系人<input name="contactName" required maxLength={80} autoComplete="name" /></label>
         <label>联系邮箱<input name="contactEmail" type="email" required autoComplete="email" /></label>
         <label>联系电话（可选）<input name="contactPhone" maxLength={40} autoComplete="tel" /></label>
-        <label>
-          商家域名前缀（可选）
-          <input name="domainPrefix" maxLength={32} autoCapitalize="none" autoCorrect="off" spellCheck={false} placeholder="例如 abc，生成 abc.example.net" />
+        <label className="mc-wide">
+          商家域名（前缀可选）
+          <span className="mc-domain-row">
+            <input
+              name="domainPrefix"
+              value={domainPrefix}
+              onChange={(event) => setDomainPrefix(event.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ""))}
+              maxLength={32}
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
+              placeholder="例如 abc"
+              aria-label="商家域名前缀"
+            />
+            <select
+              value={domainSuffix}
+              onChange={(event) => setDomainSuffix(event.target.value)}
+              disabled={suffixState !== "ready"}
+              aria-label="选择商家域名后缀"
+              required
+            >
+              {suffixState === "loading" ? <option value="">商家后缀加载中…</option> : null}
+              {suffixState === "error" ? <option value="">商家后缀加载失败</option> : null}
+              {suffixOptions.map((option) => (
+                <option key={option.suffix} value={option.suffix}>
+                  .{option.suffix}{option.isDefault ? "（默认）" : ""}
+                </option>
+              ))}
+            </select>
+          </span>
+          <small className="mc-hint">完整域名：{domainPreview}</small>
+          {prefixCheck.message ? (
+            <small
+              className={prefixCheck.state === "available"
+                ? "mc-check-ok"
+                : prefixCheck.state === "unavailable" ? "mc-check-error" : "mc-hint"}
+              role="status"
+            >
+              {prefixCheck.message}
+            </small>
+          ) : null}
+          {suffixState === "error" ? (
+            <small className="mc-check-error" role="alert">
+              商家域名后缀加载失败：{suffixError ?? "请稍后重试"}。为避免域名分配到错误后缀，当前不能提交申请。
+              <button
+                type="button"
+                className="mc-btn mc-btn-small"
+                onClick={() => void loadSuffixes()}
+              >
+                重新加载后缀
+              </button>
+            </small>
+          ) : null}
         </label>
         <label className="mc-wide">
           经营范围（可选）
           <textarea name="businessScope" maxLength={500} rows={3} placeholder="例如：数码配件、家居用品" />
         </label>
       </div>
-      <button type="submit" className="mc-btn mc-btn-primary" disabled={submitting}>
-        {submitting ? "正在提交…" : "提交申请"}
+      <button type="submit" className="mc-btn mc-btn-primary" disabled={submitDisabled}>
+        {submitting
+          ? "正在提交…"
+          : suffixState === "loading"
+            ? "正在加载商家域名后缀…"
+            : suffixState === "error"
+              ? "后缀加载失败，不能提交"
+              : prefixCheck.state === "checking" && normalizedPrefix
+                ? "正在检查商家域名…"
+                : "提交申请"}
       </button>
     </form>
   );

@@ -1,13 +1,18 @@
 const configuredApiUrl = (process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000").replace(/\/$/, "");
-// 前台与 API 同域时用相对路径（同源，无 CORS）；构建期误填 localhost
-// 而页面在正式域名时回落同源，避免 Failed to fetch。
+// 浏览器端默认同源相对路径：主站、分站（分站域名）与商家
+// （商家域名）域名都经 Nginx 反代 /v1 到 API，同源请求既无
+// CORS 问题，也能让后端按 Host 识别当前店铺。仅本地开发（页面在
+// localhost）且配置指向其他地址时，才使用配置地址直连本地 API；
+// 正式域名上即使构建期误填了其他地址也回落同源，避免请求串到
+// 错误的店铺/环境。
 export function apiBase(): string {
   if (typeof window === "undefined") return configuredApiUrl;
+  const pageHost = window.location.hostname;
+  const pageIsLocal = pageHost === "localhost" || pageHost === "127.0.0.1" || pageHost === "::1";
+  if (!pageIsLocal) return "";
   try {
     const configured = new URL(configuredApiUrl, window.location.origin);
     if (configured.origin === window.location.origin) return "";
-    if ((configured.hostname === "localhost" || configured.hostname === "127.0.0.1")
-      && window.location.hostname !== "localhost" && window.location.hostname !== "127.0.0.1") return "";
   } catch { return ""; }
   return configuredApiUrl;
 }

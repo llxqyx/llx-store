@@ -4,7 +4,7 @@ import { z } from "zod";
 import type { ApiConfig } from "../config.js";
 import { withTenantTransaction } from "../db.js";
 import { notFound } from "../errors.js";
-import { resolveTenant } from "../tenant.js";
+import { resolveHostShopContext, resolveTenant } from "../tenant.js";
 import { convertMinor } from "../currency-service.js";
 
 /**
@@ -126,9 +126,12 @@ export function registerCatalogRoutes(
   app.get("/v1/categories", async (req) => {
     const tenant = await resolveTenant(req, prisma, config);
     const query = z.object({ merchantId: merchantIdSchema.optional() }).parse(req.query);
+    const host = await resolveHostShopContext(req, prisma);
+    const merchantId = host.merchant?.id ?? query.merchantId;
+    if (host.merchant && query.merchantId && query.merchantId !== host.merchant.id) throw notFound("商家店铺不存在或已停用");
     const categories = await withTenantTransaction(prisma, tenant.id, async (tx) => {
       // 商家店铺页分类计数只算该商家商品；主站只算自营商品。
-      if (query.merchantId) await requireActiveMerchant(tx, tenant.id, query.merchantId);
+      if (merchantId) await requireActiveMerchant(tx, tenant.id, merchantId);
       return tx.category.findMany({
         where: { tenantId: tenant.id, active: true },
         orderBy: [{ sortOrder: "asc" }, { name: "asc" }],
@@ -143,7 +146,7 @@ export function registerCatalogRoutes(
           _count: {
             select: {
               products: {
-                where: { status: "ACTIVE", merchantId: query.merchantId ?? null },
+                where: { status: "ACTIVE", merchantId: merchantId ?? null },
               },
             },
           },
@@ -161,12 +164,15 @@ export function registerCatalogRoutes(
   app.get("/v1/products", async (req) => {
     const tenant = await resolveTenant(req, prisma, config);
     const query = productQuerySchema.parse(req.query);
+    const host = await resolveHostShopContext(req, prisma);
+    const merchantId = host.merchant?.id ?? query.merchantId;
+    if (host.merchant && query.merchantId && query.merchantId !== host.merchant.id) throw notFound("商家店铺不存在或已停用");
 
     const where: Prisma.ProductWhereInput = {
       tenantId: tenant.id,
       status: "ACTIVE",
       // 无商家上下文 = 店铺前台，只展示自营商品；有 merchantId = 商家店铺页。
-      merchantId: query.merchantId ?? null,
+      merchantId: merchantId ?? null,
       ...(query.kind ? { kind: query.kind } : {}),
       ...(query.category ? { category: { slug: query.category, active: true } } : {}),
       ...(query.q
@@ -191,7 +197,7 @@ export function registerCatalogRoutes(
             : [{ sortOrder: "asc" }, { createdAt: "asc" }];
 
     const result = await withTenantTransaction(prisma, tenant.id, async (tx) => {
-      if (query.merchantId) await requireActiveMerchant(tx, tenant.id, query.merchantId);
+      if (merchantId) await requireActiveMerchant(tx, tenant.id, merchantId);
       const [total, products, rate] = await Promise.all([
         tx.product.count({ where }),
         tx.product.findMany({
@@ -245,8 +251,11 @@ export function registerCatalogRoutes(
         merchantId: merchantIdSchema.optional(),
       })
       .parse(req.query);
+    const host = await resolveHostShopContext(req, prisma);
+    const merchantId = host.merchant?.id ?? query.merchantId;
+    if (host.merchant && query.merchantId && query.merchantId !== host.merchant.id) throw notFound("商家店铺不存在或已停用");
     const result = await withTenantTransaction(prisma, tenant.id, async (tx) => {
-      if (query.merchantId) await requireActiveMerchant(tx, tenant.id, query.merchantId);
+      if (merchantId) await requireActiveMerchant(tx, tenant.id, merchantId);
       const [product, rate] = await Promise.all([
         tx.product.findFirst({
           // 商家商品必须带对应 merchantId 才能打开；主站上下文只打开自营商品。
@@ -254,7 +263,7 @@ export function registerCatalogRoutes(
             tenantId: tenant.id,
             slug: params.slug,
             status: "ACTIVE",
-            merchantId: query.merchantId ?? null,
+            merchantId: merchantId ?? null,
           },
           include: {
             ...productInclude,

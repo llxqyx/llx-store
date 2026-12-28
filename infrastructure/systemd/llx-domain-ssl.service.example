@@ -1,0 +1,7 @@
+[Unit]
+Description=LLX Store merchant/branch domain automatic SSL issuance
+After=network-online.target nginx.service postgresql.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/llx-store/scripts/domain-ssl-auto.sh

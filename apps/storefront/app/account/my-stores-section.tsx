@@ -196,6 +196,7 @@ function relativeUploadUrl(uploadUrl: string): string {
 export default function MyStoresSection() {
   const [plans, setPlans] = useState<StorePlan[]>([]);
   const [suffixOptions, setSuffixOptions] = useState<DomainSuffixOption[]>([]);
+  const [suffixLoadFailed, setSuffixLoadFailed] = useState(false);
   const [cnameTarget, setCnameTarget] = useState<string | null>(null);
   const [allocationNote, setAllocationNote] = useState("");
   const [domainSuffix, setDomainSuffix] = useState("");
@@ -249,7 +250,9 @@ export default function MyStoresSection() {
       failures.push(planResult.reason instanceof Error ? planResult.reason.message : "套餐加载失败");
     }
     if (suffixResult.status === "fulfilled") {
+      // 分站申请只用分站池 suffixes，绝不使用商家池 merchantSuffixes。
       const enabled = suffixResult.value.suffixes.filter((item) => item.enabled);
+      setSuffixLoadFailed(enabled.length === 0);
       setSuffixOptions(enabled);
       setCnameTarget(suffixResult.value.cnameTarget);
       setAllocationNote(suffixResult.value.allocationNote);
@@ -258,7 +261,10 @@ export default function MyStoresSection() {
           ? current
           : enabled.find((item) => item.isDefault)?.suffix ?? enabled[0]?.suffix ?? "");
     } else {
-      failures.push(suffixResult.reason instanceof Error ? suffixResult.reason.message : "域名后缀加载失败");
+      setSuffixLoadFailed(true);
+      setSuffixOptions([]);
+      setDomainSuffix("");
+      failures.push(suffixResult.reason instanceof Error ? suffixResult.reason.message : "分站域名后缀加载失败");
     }
     if (applicationResult.status === "fulfilled") {
       setApplications(applicationResult.value.applications);
@@ -288,7 +294,7 @@ export default function MyStoresSection() {
     let cancelled = false;
     const timer = window.setTimeout(() => {
       api<{ hostname: string | null; available: boolean; reason: string | null }>(
-        `/v1/commercial/prefix-availability?prefix=${encodeURIComponent(value)}${domainSuffix ? `&suffix=${encodeURIComponent(domainSuffix)}` : ""}`,
+        `/v1/commercial/prefix-availability?purpose=BRANCH&prefix=${encodeURIComponent(value)}${domainSuffix ? `&suffix=${encodeURIComponent(domainSuffix)}` : ""}`,
       ).then((result) => {
         if (cancelled) return;
         setPrefixCheck(result.available
@@ -312,9 +318,13 @@ export default function MyStoresSection() {
     ? Math.max(selectedPlan.monthlyPriceMinor * 12 - selectedPlan.yearlyPriceMinor, 0)
     : 0;
   const normalizedPrefix = prefix.trim().toLowerCase();
-  const domainPreview = normalizedPrefix
-    ? `${normalizedPrefix}.${domainSuffix || "example.com"}`
-    : "填写前缀后显示系统域名";
+  const domainPreview = normalizedPrefix && domainSuffix
+    ? `${normalizedPrefix}.${domainSuffix}`
+    : normalizedPrefix
+      ? "分站域名后缀加载完成后显示完整域名"
+      : domainSuffix
+        ? `填写前缀后生成完整域名（后缀 .${domainSuffix}）`
+        : "填写前缀并选择分站后缀后显示完整域名";
 
   const planName = useCallback((code: string | null | undefined) => {
     if (!code) return "—";
@@ -402,7 +412,7 @@ export default function MyStoresSection() {
       return;
     }
     if (!domainSuffix) {
-      setError("域名后缀尚未加载完成，请稍后刷新重试");
+      setError("分站域名后缀尚未加载成功，已阻止提交，以免域名分配到错误后缀，请刷新页面重试");
       return;
     }
     if (avatarUploading) {
@@ -604,7 +614,7 @@ export default function MyStoresSection() {
                   aria-label="选择域名后缀"
                   required
                 >
-                  {suffixOptions.length === 0 ? <option value="">后缀加载中…</option> : null}
+                  {suffixOptions.length === 0 ? <option value="">{suffixLoadFailed ? "分站后缀加载失败" : "分站后缀加载中…"}</option> : null}
                   {suffixOptions.map((option) => (
                     <option key={option.suffix} value={option.suffix}>
                       .{option.suffix}{option.isDefault ? "（默认）" : ""}
@@ -612,7 +622,12 @@ export default function MyStoresSection() {
                   ))}
                 </select>
                 </span>
-                <small>系统域名：{domainPreview}（以提交成功后返回的域名为准）</small>
+                <small>完整域名：{domainPreview}（以提交成功后返回的域名为准）</small>
+                {suffixLoadFailed ? (
+                  <small className="my-store-field-error" role="alert">
+                    分站域名后缀加载失败，为避免域名分配到错误后缀，当前不能提交申请，请刷新页面重试。
+                  </small>
+                ) : null}
                 {prefixCheck.message ? (
                   <small className={prefixCheck.state === "available" ? "my-store-check-ok" : prefixCheck.state === "unavailable" ? "my-store-field-error" : undefined} role="status">
                     {prefixCheck.message}
@@ -787,7 +802,7 @@ export default function MyStoresSection() {
                   <div className="my-store-domain-config" aria-label="自动生成的域名配置">
                     <h4>自动生成的域名配置</h4>
                     <div className="summary-item"><span>分站域名</span><strong>{domainPreview}</strong></div>
-                    <div className="summary-item"><span>解析方式</span><strong>泛解析 *.{domainSuffix || "example.com"}</strong></div>
+                    <div className="summary-item"><span>解析方式</span><strong>{domainSuffix ? `泛解析 *.${domainSuffix}` : "分站后缀加载后显示"}</strong></div>
                     <div className="summary-item"><span>接入指向</span><strong>{cnameTarget ?? "待总部配置（BLOCKED）"}</strong></div>
                     <div className="summary-item"><span>开通时机</span><strong>先付款，总部确认后开通并分配域名</strong></div>
                     {allocationNote ? <p className="muted">{allocationNote}</p> : null}

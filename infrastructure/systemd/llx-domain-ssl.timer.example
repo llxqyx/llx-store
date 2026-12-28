@@ -1,0 +1,10 @@
+[Unit]
+Description=Run LLX domain automatic SSL every 2 minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=2min
+Unit=llx-domain-ssl.service
+
+[Install]
+WantedBy=timers.target

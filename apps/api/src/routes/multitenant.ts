@@ -37,7 +37,7 @@ import {
 } from "../storage-service.js";
 import { finalizeStorageAsset } from "../storage-finalize.js";
 import { resolveTenantImageUrl } from "../tenant-image-asset.js";
-import { resolveTenant } from "../tenant.js";
+import { resolveHostShopContext, resolveTenant } from "../tenant.js";
 
 const brandSchema = z.object({
   brandName: z.string().trim().min(1).max(120),
@@ -85,11 +85,45 @@ export function registerMultitenantRoutes(
   prisma: PrismaClient,
   config: ApiConfig,
 ): void {
+  // 按 Host 识别店铺类型：商家域名/分站域名/主站/未绑定/已停用。
+  // 未绑定与冻结明确返回，前台据此显示提示页，不回落主站。
+  app.get("/v1/host-context", async (req) => {
+    const host = await resolveHostShopContext(req, prisma);
+    return {
+      kind: host.kind,
+      hostname: host.hostname,
+      shopName: host.merchant?.name ?? host.tenant?.name ?? null,
+      tenantSlug: host.tenant?.slug ?? null,
+      merchant: host.merchant
+        ? {
+            id: host.merchant.id,
+            name: host.merchant.name,
+            announcement: host.merchant.announcement,
+            logoUrl: host.merchant.logoUrl,
+            businessScope: host.merchant.businessScope,
+          }
+        : null,
+      message: host.message,
+    };
+  });
+
   app.get("/v1/store/brand", async (req) => {
     const tenant = await resolveTenant(req, prisma, config);
+    const host = await resolveHostShopContext(req, prisma);
     const brand = await withTenantTransaction(prisma, tenant.id, (tx) =>
       tx.tenantBrand.findUnique({ where: { tenantId: tenant.id } }),
     );
+    if (host.merchant) {
+      return {
+        tenant: { name: host.merchant.name, slug: tenant.slug, mode: tenant.mode },
+        brand: {
+          ...(brand ?? {}),
+          brandName: host.merchant.name,
+          logoUrl: host.merchant.logoUrl ?? brand?.logoUrl ?? null,
+          footerText: host.merchant.announcement ?? brand?.footerText ?? null,
+        },
+      };
+    }
     return {
       tenant: { name: tenant.name, slug: tenant.slug, mode: tenant.mode },
       brand: brand ?? {

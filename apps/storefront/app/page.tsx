@@ -9,6 +9,15 @@ interface ProductResult {
   pagination: { page: number; totalPages: number; total: number };
 }
 
+/** 后端按 Host 识别当前域名归属：主站 / 分站 / 商家 / 未绑定 / 已停用。 */
+interface HostContext {
+  kind: "main" | "branch" | "merchant" | "unbound" | "frozen";
+  hostname: string | null;
+  shopName: string | null;
+  merchant: { id: string; name: string; announcement: string | null } | null;
+  message: string | null;
+}
+
 export default function HomePage() {
   const [categories, setCategories] = useState<Category[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
@@ -25,6 +34,10 @@ export default function HomePage() {
   const [error, setError] = useState<string | null>(null);
   const [brandName, setBrandName] = useState("商城");
   const [bannerUrl, setBannerUrl] = useState<string | null>(null);
+  const [hostContext, setHostContext] = useState<HostContext | null>(null);
+  const [hostReady, setHostReady] = useState(false);
+  const hostBlocked = hostContext?.kind === "unbound" || hostContext?.kind === "frozen";
+  const merchantContext = hostContext?.kind === "merchant" ? hostContext.merchant : null;
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -50,8 +63,34 @@ export default function HomePage() {
     }
   }, [category, kind, page, sort, submittedQuery]);
 
-  useEffect(() => { void load(); }, [load]);
+  // 先确认当前域名归属再加载商品：未绑定/已停用域名不加载商品；
+  // host-context 请求失败时回落主站现有行为，不阻断正常购物。
   useEffect(() => {
+    let cancelled = false;
+    api<HostContext>("/v1/host-context")
+      .then((result) => { if (!cancelled) setHostContext(result); })
+      .catch(() => {
+        if (!cancelled) {
+          setHostContext({ kind: "main", hostname: null, shopName: null, merchant: null, message: null });
+        }
+      })
+      .finally(() => { if (!cancelled) setHostReady(true); });
+    return () => { cancelled = true; };
+  }, []);
+
+  useEffect(() => {
+    if (!hostReady || hostBlocked) return;
+    void load();
+  }, [load, hostReady, hostBlocked]);
+
+  useEffect(() => {
+    if (merchantContext?.name) document.title = merchantContext.name;
+    else if (hostContext?.kind === "unbound") document.title = "域名未绑定";
+    else if (hostContext?.kind === "frozen") document.title = "店铺已停用";
+  }, [hostContext, merchantContext]);
+
+  useEffect(() => {
+    if (!hostReady || hostBlocked) return;
     void api<{ brand: { brandName: string; backgroundImageUrl: string | null } | null }>("/v1/store/brand")
       .then((result) => {
         if (!result.brand) return;
@@ -63,12 +102,38 @@ export default function HomePage() {
     void api<{ items: typeof campaigns }>("/v1/campaigns").then((result) => setCampaigns(result.items)).catch(() => undefined);
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
-  }, []);
+  }, [hostReady, hostBlocked]);
 
   function search(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setPage(1);
     setSubmittedQuery(query);
+  }
+
+  if (!hostReady) {
+    return (
+      <main className="page-shell">
+        <div className="empty-state">正在加载…</div>
+      </main>
+    );
+  }
+
+  if (hostBlocked) {
+    const frozen = hostContext?.kind === "frozen";
+    return (
+      <main className="page-shell">
+        <section className="hero">
+          <h1>{frozen ? "店铺已停用" : "域名未绑定"}</h1>
+          <p>
+            {hostContext?.message
+              ?? (frozen
+                ? "该店铺当前已停用，暂时无法访问。如有疑问，请联系店铺管理员。"
+                : "当前域名尚未绑定任何店铺，请确认域名是否正确，或联系平台管理员完成绑定。")}
+          </p>
+          {hostContext?.hostname ? <p className="muted">当前域名：{hostContext.hostname}</p> : null}
+        </section>
+      </main>
+    );
   }
 
   return (
@@ -78,7 +143,7 @@ export default function HomePage() {
           // eslint-disable-next-line @next/next/no-img-element
           <img className="hero-banner" src={bannerUrl} alt={brandName} />
         ) : null}
-        <h1>{brandName}官方商城</h1>
+        <h1>{merchantContext?.name ?? `${brandName}官方商城`}</h1>
         <p>选择商品和规格，加入购物车后即可结算。</p>
         <form className="search-bar" onSubmit={search}>
           <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索商品名称、说明或 SKU" aria-label="搜索商品" />
@@ -86,11 +151,14 @@ export default function HomePage() {
         </form>
       </section>
 
-      <section className="showcase-announcement" aria-label="店铺公告">
-        <h2>店铺公告</h2>
-        <p>欢迎来到本店。商品价格、库存和交付方式以商品详情页为准，下单前请确认规格与收货信息。</p>
-        <p className="showcase-notice">支付成功后可在客户中心查看订单、交付内容和售后进度。</p>
-      </section>
+      {!merchantContext || merchantContext.announcement ? (
+        <section className="showcase-announcement" aria-label="店铺公告">
+          <h2>{merchantContext ? "商家公告" : "店铺公告"}</h2>
+          <p>{merchantContext?.announcement
+            ?? "欢迎来到本店。商品价格、库存和交付方式以商品详情页为准，下单前请确认规格与收货信息。"}</p>
+          <p className="showcase-notice">支付成功后可在客户中心查看订单、交付内容和售后进度。</p>
+        </section>
+      ) : null}
 
       {campaigns.length ? (
         <section className="panel">

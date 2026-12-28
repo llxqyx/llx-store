@@ -72,6 +72,95 @@ async function resolveMemberSwitchedTenantUncached(
   return member ? tenant : null;
 }
 
+export interface HostShopContext {
+  kind: "main" | "branch" | "merchant" | "unbound" | "frozen";
+  hostname: string | null;
+  tenant: Tenant | null;
+  merchant: {
+    id: string;
+    name: string;
+    announcement: string | null;
+    logoUrl: string | null;
+    businessScope: string | null;
+    status: string;
+  } | null;
+  message: string | null;
+}
+
+const hostContextCache = new WeakMap<object, Promise<HostShopContext>>();
+
+/**
+ * 按 Host 识别店铺：商家域名（商家子租户域名）回到所在平台租户并带
+ * 商家上下文，商品只展示该商家；分站域名解析到分站租户；未绑定或
+ * 冻结域名明确区分，绝不回落主站冒充成功。
+ */
+export function resolveHostShopContext(
+  req: FastifyRequest,
+  prisma: PrismaClient,
+): Promise<HostShopContext> {
+  const cached = hostContextCache.get(req);
+  if (cached) return cached;
+  const promise = resolveHostShopContextUncached(req, prisma);
+  hostContextCache.set(req, promise);
+  return promise;
+}
+
+async function resolveHostShopContextUncached(
+  req: FastifyRequest,
+  prisma: PrismaClient,
+): Promise<HostShopContext> {
+  const hostname = requestHostname(req);
+  if (!hostname) {
+    return { kind: "unbound", hostname, tenant: null, merchant: null, message: "域名未绑定店铺" };
+  }
+  const domain = await prisma.tenantDomain.findUnique({
+    where: { hostname },
+    include: { tenant: true },
+  }).catch(() => null);
+  if (!domain) {
+    return { kind: "unbound", hostname, tenant: null, merchant: null, message: "该域名尚未绑定店铺，请确认域名是否正确，或联系平台管理员开通" };
+  }
+  const servable = checkDomainServable(domain, domain.tenant.status);
+  if (!servable.servable) {
+    const frozen = servable.reason === "DOMAIN_FROZEN" || servable.reason === "TENANT_NOT_ACTIVE";
+    return {
+      kind: frozen ? "frozen" : "unbound",
+      hostname,
+      tenant: null,
+      merchant: null,
+      message: frozen ? "该店铺已停用，暂时无法访问" : "该域名尚未开通完成，请稍后再试或联系平台管理员",
+    };
+  }
+  const shopTenant = domain.tenant;
+  if (shopTenant.parentTenantId) {
+    const parent = await prisma.tenant.findUnique({ where: { id: shopTenant.parentTenantId } }).catch(() => null);
+    if (parent?.status === "ACTIVE") {
+      const merchant = await withTenantTransaction(prisma, parent.id, (tx) =>
+        tx.merchant.findFirst({
+          where: { tenantId: parent.id, shopTenantId: shopTenant.id, hostname },
+          select: {
+            id: true, name: true, announcement: true, logoUrl: true,
+            businessScope: true, status: true,
+          },
+        }),
+      ).catch(() => null);
+      if (merchant) {
+        if (merchant.status !== "ACTIVE") {
+          return { kind: "frozen", hostname, tenant: null, merchant: null, message: "该商家店铺已停用，暂时无法访问" };
+        }
+        return { kind: "merchant", hostname, tenant: parent, merchant, message: null };
+      }
+    }
+  }
+  return {
+    kind: shopTenant.parentTenantId ? "branch" : "main",
+    hostname,
+    tenant: shopTenant,
+    merchant: null,
+    message: null,
+  };
+}
+
 export async function resolveTenant(
   req: FastifyRequest,
   prisma: PrismaClient,
@@ -81,19 +170,8 @@ export async function resolveTenant(
   // ACTIVE 店铺后，后续接口必须作用于目标店铺，而不是域名所属店铺。
   const switched = await resolveMemberSwitchedTenant(req, prisma);
   if (switched) return switched;
-  const hostname = requestHostname(req);
-  if (hostname) {
-    const domain = await prisma.tenantDomain.findUnique({
-      where: { hostname },
-      include: { tenant: true },
-    });
-
-    // 必须同时满足：域名 ACTIVE + 所有权 VERIFIED + 未过期 + 租户 ACTIVE。
-    // 冻结/解绑/待审核/待验证域名一律不解析到店铺。
-    if (domain && checkDomainServable(domain, domain.tenant.status).servable) {
-      return domain.tenant;
-    }
-  }
+  const host = await resolveHostShopContext(req, prisma);
+  if (host.tenant) return host.tenant;
 
   // Development-only convenience. Production config validation rejects this flag.
   if (config.nodeEnv !== "production" && config.allowDevTenantHeader) {

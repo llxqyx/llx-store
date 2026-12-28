@@ -251,6 +251,13 @@ function typeText(value: unknown): string {
   return typeLabels[raw] ?? raw;
 }
 
+/** 后缀适用范围：BRANCH 只进分站池、MERCHANT 只进商家池、BOTH 两池通用。 */
+function suffixPurposeLabel(purpose: string | null | undefined): string {
+  if (purpose === "MERCHANT") return "商家后缀";
+  if (purpose === "BOTH") return "两者通用后缀（商家 + 分站）";
+  return "分站后缀";
+}
+
 function hostnameOf(item: DomainItem): string {
   return firstText(item, ["hostname", "domain", "host", "name"]) || "域名未返回";
 }
@@ -466,7 +473,7 @@ export function DomainCenter({
   const [suffixesVisible, setSuffixesVisible] = useState(false);
   const [newSuffix, setNewSuffix] = useState("");
   const [newSuffixDefault, setNewSuffixDefault] = useState(false);
-  const [newSuffixPurpose, setNewSuffixPurpose] = useState("BRANCH");
+  const [newSuffixPurpose, setNewSuffixPurpose] = useState<"BRANCH" | "MERCHANT" | "BOTH">("BRANCH");
   const [suffixConfig, setSuffixConfig] = useState<null | {
     suffix: string;
     config: { hostname: string; records: Array<{ type: string; host: string; value: string | null; purpose: string }>; reverseProxy: string; blocked: string[] };
@@ -829,7 +836,7 @@ export function DomainCenter({
     await suffixAction(
       "suffix-create",
       () => post(`${BASE}/system-suffixes`, { suffix, purpose: newSuffixPurpose, enabled: true, isDefault: newSuffixDefault }) as Promise<{ suffixes: typeof suffixes }>,
-      `${newSuffixPurpose === "MERCHANT" ? "商家" : "分站"}域名后缀 ${suffix} 已添加，申请时可选择`,
+      `${suffixPurposeLabel(newSuffixPurpose)} ${suffix} 已添加，申请时可选择`,
     );
     setNewSuffix("");
     setNewSuffixDefault(false);
@@ -1387,7 +1394,7 @@ export function DomainCenter({
           <div className="domain-section-head">
             <div>
               <h2 id="domain-suffix-title">域名后缀池（分站 / 商家）</h2>
-              <p className="muted">分站后缀默认 example.com、商家后缀默认 example.net，两池分开管理、互不可选；停用或删除只影响新申请，已分配域名不受影响。每个池至少保留一个启用后缀。</p>
+              <p className="muted">分站后缀与商家后缀分开管理、互不可选；设为「两者通用」的后缀会同时出现在分站与商家申请中。停用或删除只影响新申请，已分配域名不受影响。每个池至少保留一个启用后缀。</p>
             </div>
             <span className="status">{suffixes.filter((item) => item.enabled).length} 个启用</span>
           </div>
@@ -1406,9 +1413,14 @@ export function DomainCenter({
             </label>
             <label>
               用途
-              <select value={newSuffixPurpose} onChange={(event) => setNewSuffixPurpose(event.target.value)}>
-                <option value="BRANCH">分站后缀（默认 example.com）</option>
-                <option value="MERCHANT">商家后缀（默认 example.net）</option>
+              <select
+                value={newSuffixPurpose}
+                onChange={(event) => setNewSuffixPurpose(event.target.value as "BRANCH" | "MERCHANT" | "BOTH")}
+                aria-label="选择后缀适用范围"
+              >
+                <option value="BRANCH">分站后缀（仅分站申请可选）</option>
+                <option value="MERCHANT">商家后缀（仅商家入驻可选）</option>
+                <option value="BOTH">两者通用（分站与商家都可选）</option>
               </select>
             </label>
             <label className="domain-suffix-check">
@@ -1420,15 +1432,15 @@ export function DomainCenter({
             </button>
           </form>
           {suffixes.length === 0 ? (
-            <p className="muted">暂无可选后缀，添加后客户才能申请分站域名。</p>
+            <p className="muted">暂无可选后缀，添加分站、商家或两者通用后缀后，客户才能在对应申请中选择域名。</p>
           ) : (
             <ul className="list domain-suffix-list">
               {suffixes.map((item, index) => (
-                <li key={item.id ?? item.suffix}>
+                <li key={`${item.id ?? item.suffix}-${item.purpose ?? "BRANCH"}-${index}`}>
                   <div>
                     <strong>.{item.suffix}</strong>
                     <small>
-                      {item.purpose === "MERCHANT" ? "商家后缀" : "分站后缀"} · {item.isDefault ? "默认后缀 · " : ""}排序 {item.sortOrder} · 已分配域名 {item.domainCount ?? 0} 个
+                      {suffixPurposeLabel(item.purpose)} · {item.isDefault ? "默认后缀 · " : ""}排序 {item.sortOrder} · 已分配域名 {item.domainCount ?? 0} 个
                     </small>
                   </div>
                   <span className="status">{item.enabled ? "已启用" : "已停用"}</span>
@@ -1467,8 +1479,8 @@ export function DomainCenter({
                             设为默认
                           </button>
                         ) : null}
-                        <button className="button button-secondary" type="button" disabled={busy !== null || index === 0} onClick={() => void moveSuffix(index, -1)}>上移</button>
-                        <button className="button button-secondary" type="button" disabled={busy !== null || index === suffixes.length - 1} onClick={() => void moveSuffix(index, 1)}>下移</button>
+                        <button className="button button-secondary" type="button" disabled={busy !== null || index === 0 || (suffixes[index - 1]?.purpose ?? "BRANCH") !== (item.purpose ?? "BRANCH")} onClick={() => void moveSuffix(index, -1)}>上移</button>
+                        <button className="button button-secondary" type="button" disabled={busy !== null || index === suffixes.length - 1 || (suffixes[index + 1]?.purpose ?? "BRANCH") !== (item.purpose ?? "BRANCH")} onClick={() => void moveSuffix(index, 1)}>下移</button>
                         <button
                           className="button button-secondary"
                           type="button"

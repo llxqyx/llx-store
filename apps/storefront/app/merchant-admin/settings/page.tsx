@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, useState } from "react";
+import { FormEvent, useCallback, useEffect, useState } from "react";
 import { api } from "../../lib/api";
 import { formatDateTime } from "../../lib/format";
 import { ImageUploader, imageAssetIdFromUrl, type UploadedImage } from "../image-uploader";
@@ -24,6 +24,59 @@ export default function MerchantSettingsPage() {
       : [],
   );
   const [saving, setSaving] = useState<string | null>(null);
+  const [footer, setFooter] = useState<{ footerTitle: string | null; footerText: string | null; footerNotice: string | null }>({ footerTitle: null, footerText: null, footerNotice: null });
+  const [marqueeItems, setMarqueeItems] = useState<Array<{ id: string; title: string; linkUrl: string | null; active: boolean; sortOrder: number }>>([]);
+  const loadSiteNotices = useCallback(async () => {
+    try {
+      const [f, m] = await Promise.all([
+        api<typeof footer>("/v1/merchant/footer"),
+        api<{ items: typeof marqueeItems }>("/v1/merchant/marquee"),
+      ]);
+      setFooter(f); setMarqueeItems(m.items ?? []);
+    } catch { /* 设置页其它功能不受影响 */ }
+  }, []);
+  useEffect(() => { void loadSiteNotices(); }, [loadSiteNotices]);
+  async function saveFooter(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    setSaving("footer"); setError(null); setMessage(null);
+    try {
+      const result = await api<typeof footer>("/v1/merchant/footer", { method: "PATCH", body: JSON.stringify({
+        footerTitle: String(form.get("footerTitle") ?? "").trim() || null,
+        footerText: String(form.get("footerText") ?? "").trim() || null,
+        footerNotice: String(form.get("footerNotice") ?? "").trim() || null,
+      }) });
+      setFooter(result); setMessage("页脚提示已保存，只显示在你的商家店铺。");
+    } catch (e) { setError(errorText(e, "页脚提示保存失败")); } finally { setSaving(null); }
+  }
+  async function addMarquee(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const formElement = event.currentTarget;
+    const form = new FormData(formElement);
+    setSaving("marquee"); setError(null); setMessage(null);
+    try {
+      await api("/v1/merchant/marquee", { method: "POST", body: JSON.stringify({
+        title: String(form.get("title") ?? "").trim(),
+        linkUrl: String(form.get("linkUrl") ?? "").trim() || null,
+        sortOrder: Number(form.get("sortOrder") ?? 0) || 0,
+        active: true,
+      }) });
+      formElement.reset(); await loadSiteNotices(); setMessage("跑马灯已添加，只显示在你的商家店铺。");
+    } catch (e) { setError(errorText(e, "跑马灯添加失败")); } finally { setSaving(null); }
+  }
+  async function toggleMarquee(item: { id: string; active: boolean }) {
+    try {
+      await api(`/v1/merchant/marquee/${encodeURIComponent(item.id)}`, { method: "PATCH", body: JSON.stringify({ active: !item.active }) });
+      await loadSiteNotices();
+    } catch (e) { setError(errorText(e, "跑马灯更新失败")); }
+  }
+  async function deleteMarquee(id: string) {
+    if (!window.confirm("确认删除这条跑马灯吗？")) return;
+    try {
+      await api(`/v1/merchant/marquee/${encodeURIComponent(id)}`, { method: "DELETE" });
+      await loadSiteNotices();
+    } catch (e) { setError(errorText(e, "跑马灯删除失败")); }
+  }
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
 
@@ -219,6 +272,44 @@ export default function MerchantSettingsPage() {
               {saving === "share" ? "正在保存…" : "保存分享设置"}
             </button>
           </div>
+        </form>
+      </section>
+
+
+      <section className="mc-card">
+        <div className="mc-card-head"><h2>页脚提示</h2><small>只显示在你的商家店铺页脚</small></div>
+        <form className="mc-form" onSubmit={saveFooter} key={JSON.stringify(footer)}>
+          <div className="mc-form-grid">
+            <label>页脚标题（可选）<input name="footerTitle" maxLength={120} placeholder={merchant.name} defaultValue={footer.footerTitle ?? ""} disabled={frozen} /></label>
+            <label className="mc-wide">页脚说明（可选）<input name="footerText" maxLength={500} placeholder="商品价格、库存与交付方式以商品详情和订单页面为准。" defaultValue={footer.footerText ?? ""} disabled={frozen} /></label>
+            <label className="mc-wide">页脚底部提示（可选）<input name="footerNotice" maxLength={500} placeholder="下单前请确认商品规格、收货信息与应付金额。" defaultValue={footer.footerNotice ?? ""} disabled={frozen} /></label>
+          </div>
+          <div className="mc-actions"><button type="submit" className="mc-btn mc-btn-primary" disabled={frozen || saving === "footer"}>{saving === "footer" ? "正在保存…" : "保存页脚提示"}</button></div>
+        </form>
+      </section>
+
+      <section className="mc-card">
+        <div className="mc-card-head"><h2>跑马灯提示</h2><small>只显示在你的商家店铺顶部</small></div>
+        {marqueeItems.length ? (
+          <ul className="mc-list">
+            {marqueeItems.map((item) => (
+              <li key={item.id}>
+                <span>{item.title}{item.active ? "" : "（已停用）"}</span>
+                <span>
+                  <button type="button" className="mc-btn mc-btn-small" disabled={frozen} onClick={() => void toggleMarquee(item)}>{item.active ? "停用" : "启用"}</button>
+                  <button type="button" className="mc-btn mc-btn-small mc-btn-danger" disabled={frozen} onClick={() => void deleteMarquee(item.id)}>删除</button>
+                </span>
+              </li>
+            ))}
+          </ul>
+        ) : <p className="mc-muted">还没有跑马灯，添加后显示在店铺顶部滚动播放。</p>}
+        <form className="mc-form" onSubmit={addMarquee}>
+          <div className="mc-form-grid">
+            <label className="mc-wide">提示内容<input name="title" required maxLength={200} placeholder="例如：新店开业，全场满 100 包邮" disabled={frozen} /></label>
+            <label>跳转链接（可选）<input name="linkUrl" type="url" maxLength={2000} placeholder="https://" disabled={frozen} /></label>
+            <label>排序（小在前）<input name="sortOrder" type="number" defaultValue={0} disabled={frozen} /></label>
+          </div>
+          <div className="mc-actions"><button type="submit" className="mc-btn mc-btn-primary" disabled={frozen || saving === "marquee"}>{saving === "marquee" ? "正在添加…" : "添加跑马灯"}</button></div>
         </form>
       </section>
 

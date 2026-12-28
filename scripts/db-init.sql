@@ -254,6 +254,7 @@ BEGIN
              WHEN 'DomainPolicy' THEN 'SELECT, INSERT, UPDATE'
              WHEN 'SystemDomainSuffix' THEN 'SELECT, INSERT, UPDATE, DELETE'
              WHEN 'ForbiddenWord' THEN 'SELECT, INSERT, UPDATE, DELETE'
+             WHEN 'RegistrationNoticeConfig' THEN 'SELECT, INSERT, UPDATE'
              WHEN 'StorePlan' THEN 'SELECT, INSERT'
              WHEN 'StoreApplication' THEN 'SELECT, INSERT, UPDATE'
              WHEN 'StoreSubscription' THEN 'SELECT'

@@ -281,7 +281,7 @@ interface Plugin {
 
 interface BrandInfo {
   tenant: { id: string; name: string; slug: string; mode: string };
-  brand: { brandName: string; logoUrl?: string | null; footerTitle?: string | null; footerText?: string | null; primaryColor: string; accentColor: string; backgroundColor: string; theme: string; template: string; backgroundImageUrl: string | null; backgroundOverlay: number; customCss: string | null } | null;
+  brand: { brandName: string; logoUrl?: string | null; footerTitle?: string | null; footerText?: string | null; footerNotice?: string | null; primaryColor: string; accentColor: string; backgroundColor: string; theme: string; template: string; backgroundImageUrl: string | null; backgroundOverlay: number; customCss: string | null } | null;
   domains: Array<{ id: string; hostname: string; verified: boolean; verificationToken: string | null }>;
 }
 
@@ -781,6 +781,26 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
   const [adImagePreview, setAdImagePreview] = useState<string | null>(null);
   const [editingContent, setEditingContent] = useState<any>(null);
   const [editingAd, setEditingAd] = useState<any>(null);
+  const [registrationNotice, setRegistrationNotice] = useState<{ enabled: boolean; title: string; body: string } | null>(null);
+  useEffect(() => {
+    if (me?.consoleType === "branch") return;
+    void api<{ enabled: boolean; title: string; body: string }>("/v1/platform/registration-notice")
+      .then(setRegistrationNotice).catch(() => undefined);
+  }, [me?.consoleType]);
+  async function saveRegistrationNotice(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    try {
+      const saved = await api<{ enabled: boolean; title: string; body: string }>("/v1/platform/registration-notice", {
+        method: "PUT",
+        body: JSON.stringify({ enabled: form.get("enabled") === "on", title: String(form.get("title") ?? "").trim(), body: String(form.get("body") ?? "").trim() }),
+      });
+      setRegistrationNotice(saved);
+      setMessage("注册违规提示弹窗已保存，商家入驻/分站申请提交前将弹窗确认。");
+    } catch (noticeError) {
+      setError(noticeError instanceof Error ? noticeError.message : "保存注册提示失败");
+    }
+  }
   const [catalog, setCatalog] = useState<CatalogItem[]>([]);
   const [settlement, setSettlement] = useState<Settlement | null>(null);
   const [jobs, setJobs] = useState<JobsInfo | null>(null);
@@ -2379,6 +2399,7 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
           senderName: form.get("senderName") || undefined,
           footerTitle: String(form.get("footerTitle") || "").trim() || null,
           footerText: String(form.get("footerText") || "").trim() || null,
+          footerNotice: String(form.get("footerNotice") || "").trim() || null,
           theme: form.get("theme"),
           template: form.get("template"),
           logoAssetId: brandLogoAssetId,
@@ -2682,6 +2703,9 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
             title: String(form.get("title") ?? "").trim(),
             placement: String(form.get("placement") ?? "首页").trim() || "首页",
             linkUrl: linkUrl || null,
+            sortOrder: Number(form.get("sortOrder") ?? 0) || 0,
+            startsAt: String(form.get("startsAt") ?? "") ? new Date(String(form.get("startsAt"))).toISOString() : null,
+            endsAt: String(form.get("endsAt") ?? "") ? new Date(String(form.get("endsAt"))).toISOString() : null,
             ...(adImageAssetId !== undefined ? { imageAssetId: adImageAssetId } : {}),
           }),
         });
@@ -2694,6 +2718,9 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
             placement: String(form.get("placement") ?? "首页").trim() || "首页",
             ...(adImageAssetId ? { imageAssetId: adImageAssetId } : {}),
             linkUrl: linkUrl || undefined,
+            sortOrder: Number(form.get("sortOrder") ?? 0) || 0,
+            ...(String(form.get("startsAt") ?? "") ? { startsAt: new Date(String(form.get("startsAt"))).toISOString() } : {}),
+            ...(String(form.get("endsAt") ?? "") ? { endsAt: new Date(String(form.get("endsAt"))).toISOString() } : {}),
           }),
         });
         setMessage("广告已保存。");
@@ -4253,6 +4280,7 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
               <label>邮件发件名<input name="senderName" /></label>
               <label>页脚标题（备注：显示在网站最下面第一行；不填不显示）<input name="footerTitle" defaultValue={brandInfo.brand?.footerTitle ?? ""} placeholder="不填不显示" /></label>
               <label>页脚说明（备注：显示在页脚标题下面；不填不显示）<input name="footerText" defaultValue={brandInfo.brand?.footerText ?? ""} placeholder="不填不显示" /></label>
+              <label>页脚底部提示（备注：显示在页脚最下面一行；不填用默认提示）<input name="footerNotice" defaultValue={brandInfo.brand?.footerNotice ?? ""} placeholder="下单前请确认商品规格、收货信息与应付金额。" /></label>
               <label>主题
                 <select name="theme" defaultValue={brandInfo.brand?.theme ?? "dark"}>
                   <option value="dark">深色</option>
@@ -4984,7 +5012,10 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
                 <form key={editingAd?.id ?? "new-ad"} className="compact-form" onSubmit={(event) => void saveAdvertisement(event)}>
                   <h3>{editingAd ? `编辑广告：${editingAd.title}` : "新增广告"}</h3>
                   <label>标题<input name="title" required defaultValue={editingAd?.title ?? ""} /></label>
-                  <label>位置<input name="placement" defaultValue={editingAd?.placement ?? "首页"} /></label>
+                  <label>位置<select name="placement" defaultValue={editingAd?.placement ?? "首页"}><option value="首页">首页广告</option><option value="跑马灯">跑马灯提示（店铺顶部滚动，只显示在本店）</option></select></label>
+                  <label>排序（小在前）<input name="sortOrder" type="number" defaultValue={editingAd?.sortOrder ?? 0} /></label>
+                  <label>开始时间（可选）<input name="startsAt" type="datetime-local" defaultValue={editingAd?.startsAt ? String(editingAd.startsAt).slice(0, 16) : ""} /></label>
+                  <label>结束时间（可选）<input name="endsAt" type="datetime-local" defaultValue={editingAd?.endsAt ? String(editingAd.endsAt).slice(0, 16) : ""} /></label>
                   {brandImageField({
                     label: "广告图片",
                     previewUrl: adImagePreview,
@@ -4995,6 +5026,15 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
                   <button className="button button-primary">{editingAd ? "保存修改" : "保存广告"}</button>
                   {editingAd ? <button type="button" className="button" onClick={() => { setEditingAd(null); setAdImageAssetId(undefined); setAdImagePreview(null); }}>取消编辑</button> : null}
                 </form>
+                {me?.consoleType !== "branch" && registrationNotice ? (
+                <form className="compact-form" key={JSON.stringify(registrationNotice)} onSubmit={(event) => void saveRegistrationNotice(event)}>
+                  <h3>注册违规提示弹窗（总部配置）</h3>
+                  <p className="muted">商家入驻、分站申请提交前弹窗提示，必须确认后才能继续。</p>
+                  <label>启用弹窗<input name="enabled" type="checkbox" defaultChecked={registrationNotice.enabled} /></label>
+                  <label>弹窗标题<input name="title" required maxLength={80} defaultValue={registrationNotice.title} /></label>
+                  <label>弹窗内容<textarea name="body" required rows={4} maxLength={1000} defaultValue={registrationNotice.body} /></label>
+                  <button className="button button-primary">保存注册提示</button>
+                </form>) : null}
                 <ul className="list">{businessCenter.advertisements.map((item: any) => <li key={item.id}><div><strong>{item.title}</strong><small>{item.placement} · 点击 {item.clicks}</small><div className="inline-actions"><button onClick={() => { setEditingAd(item); setAdImageAssetId(undefined); setAdImagePreview(item.imageUrl ?? null); }}>编辑</button><button onClick={() => void toggleBusinessRecord("advertisements", item.id, !item.active)}>{item.active ? "下线停用" : "上线启用"}</button><button onClick={() => void deleteAdvertisement(item)}>删除</button></div></div><span className="status">{item.active ? "已上线" : "已下线"}</span></li>)}</ul>
                 
                 </>)}

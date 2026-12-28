@@ -32,6 +32,7 @@ import { registerCampaignRoutes } from "./routes/campaigns.js";
 import { registerInteractiveRoutes } from "./routes/interactive.js";
 import { registerBusinessCenterRoutes } from "./routes/business-center.js";
 import { registerMerchantCenterRoutes } from "./routes/merchant-center.js";
+import { registerSiteNoticeRoutes } from "./routes/site-notices.js";
 import { registerNextCenterRoutes } from "./routes/next-center.js";
 import { registerOperationsCenterRoutes } from "./routes/operations-center.js";
 import { registerEnterpriseCenterRoutes } from "./routes/enterprise-center.js";
@@ -560,6 +561,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
   registerInteractiveRoutes(app, prisma, config);
   registerBusinessCenterRoutes(app, prisma, config);
   registerMerchantCenterRoutes(app, prisma, config);
+  registerSiteNoticeRoutes(app, prisma, config);
   registerNextCenterRoutes(app, prisma, config);
   registerOperationsCenterRoutes(app, prisma, config);
   registerEnterpriseCenterRoutes(app, prisma, config);

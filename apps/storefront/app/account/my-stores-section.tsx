@@ -3,6 +3,7 @@
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, formatPrice } from "../lib/api";
 import { formatDateTime } from "../lib/format";
+import { useRegistrationNotice } from "../components/registration-notice";
 
 type BillingCycle = "MONTHLY" | "YEARLY";
 
@@ -194,6 +195,7 @@ function relativeUploadUrl(uploadUrl: string): string {
 }
 
 export default function MyStoresSection() {
+  const { confirmThen, dialog } = useRegistrationNotice();
   const [plans, setPlans] = useState<StorePlan[]>([]);
   const [suffixOptions, setSuffixOptions] = useState<DomainSuffixOption[]>([]);
   const [suffixLoadFailed, setSuffixLoadFailed] = useState(false);
@@ -449,11 +451,16 @@ export default function MyStoresSection() {
       submissionKey.current = { fingerprint, key: makeIdempotencyKey() };
     }
 
+    const idempotencyKey = submissionKey.current.key;
+    await confirmThen(() => { void doSubmitApplication(payload, idempotencyKey); });
+  }
+
+  async function doSubmitApplication(payload: Record<string, unknown>, idempotencyKey: string) {
     setSubmitting(true);
     try {
       const result = await api<ApplicationResult>("/v1/commercial/applications", {
         method: "POST",
-        body: JSON.stringify({ ...payload, idempotencyKey: submissionKey.current.key }),
+        body: JSON.stringify({ ...payload, idempotencyKey }),
       });
       submissionKey.current = null;
       setPaymentNote(result.paymentNote ?? null);
@@ -551,6 +558,7 @@ export default function MyStoresSection() {
 
   return (
     <section className="panel my-stores-panel">
+      {dialog}
       <div className="my-stores-heading">
         <div>
           <h2>我的分站</h2>

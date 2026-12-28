@@ -35,7 +35,7 @@ export function registerBusinessCenterRoutes(app: FastifyInstance, prisma: Prism
     const tenant = await resolveTenant(req, prisma, config);
     const [pages, advertisements] = await withTenantTransaction(prisma, tenant.id, async (tx) => [
       await tx.contentPage.findMany({ where: { tenantId: tenant.id, status: "PUBLISHED" }, orderBy: [{ sortOrder: "asc" }, { createdAt: "desc" }], take: 100 }),
-      await tx.advertisement.findMany({ where: { tenantId: tenant.id, active: true }, orderBy: { createdAt: "desc" }, take: 50 }),
+      await tx.advertisement.findMany({ where: { tenantId: tenant.id, merchantId: null, active: true }, orderBy: [{ sortOrder: "asc" }, { createdAt: "desc" }], take: 50 }),
     ]);
     return { pages, advertisements };
   });
@@ -223,7 +223,7 @@ export function registerBusinessCenterRoutes(app: FastifyInstance, prisma: Prism
     const [merchantApplications, contentPages, advertisements, financeLedger, warehouses, apiKeys, webhookEndpoints, messages] = await withTenantTransaction(prisma, tenant.id, async (tx) => [
       await tx.merchantApplication.findMany({ where: { tenantId: tenant.id }, orderBy: { createdAt: "desc" }, take: 100 }),
       await tx.contentPage.findMany({ where: { tenantId: tenant.id }, orderBy: [{ sortOrder: "asc" }, { createdAt: "desc" }], take: 100 }),
-      await tx.advertisement.findMany({ where: { tenantId: tenant.id }, orderBy: { createdAt: "desc" }, take: 100 }),
+      await tx.advertisement.findMany({ where: { tenantId: tenant.id, merchantId: null }, orderBy: [{ sortOrder: "asc" }, { createdAt: "desc" }], take: 100 }),
       await tx.financeLedgerEntry.findMany({ where: { tenantId: tenant.id }, orderBy: { createdAt: "desc" }, take: 100 }),
       await tx.warehouse.findMany({ where: { tenantId: tenant.id }, orderBy: { createdAt: "desc" }, take: 100 }),
       await tx.apiKey.findMany({ where: { tenantId: tenant.id }, orderBy: { createdAt: "desc" }, take: 100, select: { id: true, name: true, keyPrefix: true, scopes: true, active: true, expiresAt: true, lastUsedAt: true, createdAt: true } }),
@@ -251,11 +251,11 @@ export function registerBusinessCenterRoutes(app: FastifyInstance, prisma: Prism
   create("/v1/admin/business-center/content-pages", z.object({ slug: text(80), title: text(160), category: text(60).default("公告"), content: text(20000), status: z.enum(["PUBLISHED", "DRAFT", "OFFLINE"]).default("PUBLISHED"), sortOrder: z.number().int().default(0) }),
     (tx, tenantId, body) => tx.contentPage.upsert({ where: { tenantId_slug: { tenantId, slug: body.slug } }, create: { tenantId, ...body }, update: body }));
   // 广告图片只能直接上传：只接受本店直传资产 id，跳转链接保留填写。
-  create("/v1/admin/business-center/advertisements", z.object({ title: text(160), placement: text(60).default("首页"), imageAssetId: z.string().trim().min(1).max(128).optional(), linkUrl: z.string().url().optional(), active: z.boolean().default(true) }).strict(),
+  create("/v1/admin/business-center/advertisements", z.object({ title: text(160), placement: text(60).default("首页"), imageAssetId: z.string().trim().min(1).max(128).optional(), linkUrl: z.string().url().optional(), startsAt: z.string().datetime().optional(), endsAt: z.string().datetime().optional(), sortOrder: z.number().int().min(-100000).max(100000).default(0), active: z.boolean().default(true) }).strict(),
     async (tx, tenantId, body) => {
       const { imageAssetId, ...rest } = body;
       const imageUrl = imageAssetId ? await resolveTenantImageUrl(tx, tenantId, imageAssetId) : undefined;
-      return tx.advertisement.create({ data: { tenantId, ...rest, imageUrl } });
+      return tx.advertisement.create({ data: { tenantId, ...rest, startsAt: rest.startsAt ? new Date(rest.startsAt) : null, endsAt: rest.endsAt ? new Date(rest.endsAt) : null, imageUrl } });
     });
 
   // 内容与广告完整处理：已发布内容可编辑/下线/删除，广告可编辑/停用/删除。
@@ -304,6 +304,8 @@ export function registerBusinessCenterRoutes(app: FastifyInstance, prisma: Prism
     title: text(160), placement: text(60),
     imageAssetId: z.string().trim().min(1).max(128).nullable(),
     linkUrl: z.string().url().nullable(), active: z.boolean(),
+    startsAt: z.string().datetime().nullable(), endsAt: z.string().datetime().nullable(),
+    sortOrder: z.number().int().min(-100000).max(100000),
   }).partial().strict();
   app.patch("/v1/admin/business-center/advertisements/:id", async (req) => {
     const auth = await requireUser(req, prisma);
@@ -314,13 +316,13 @@ export function registerBusinessCenterRoutes(app: FastifyInstance, prisma: Prism
     const body = advertisementUpdateSchema.parse(req.body);
     if (Object.keys(body).length === 0) throw new AppError(400, "EMPTY_UPDATE", "没有要保存的修改");
     const item = await withTenantTransaction(prisma, tenant.id, async (tx) => {
-      const existing = await tx.advertisement.findFirst({ where: { id: params.id, tenantId: tenant.id } });
+      const existing = await tx.advertisement.findFirst({ where: { id: params.id, tenantId: tenant.id, merchantId: null } });
       if (!existing) throw notFound("广告不存在");
       const { imageAssetId, ...rest } = body;
       const imageUrl = imageAssetId === undefined ? undefined
         : imageAssetId === null ? null
         : await resolveTenantImageUrl(tx, tenant.id, imageAssetId);
-      return tx.advertisement.update({ where: { id: existing.id }, data: { ...rest, imageUrl } });
+      return tx.advertisement.update({ where: { id: existing.id }, data: { ...rest, startsAt: rest.startsAt === undefined ? undefined : rest.startsAt ? new Date(rest.startsAt) : null, endsAt: rest.endsAt === undefined ? undefined : rest.endsAt ? new Date(rest.endsAt) : null, imageUrl } });
     });
     await writeTenantAudit(prisma, tenant.id, auth.user.id, "advertisement.updated", "Advertisement", item.id, { active: item.active, placement: item.placement });
     return item;
@@ -332,7 +334,7 @@ export function registerBusinessCenterRoutes(app: FastifyInstance, prisma: Prism
     await requireTenantPermission(prisma, tenant, auth, "settings.manage");
     const params = z.object({ id: text(128) }).parse(req.params);
     const item = await withTenantTransaction(prisma, tenant.id, async (tx) => {
-      const existing = await tx.advertisement.findFirst({ where: { id: params.id, tenantId: tenant.id } });
+      const existing = await tx.advertisement.findFirst({ where: { id: params.id, tenantId: tenant.id, merchantId: null } });
       if (!existing) throw notFound("广告不存在");
       await tx.advertisement.delete({ where: { id: existing.id } });
       return existing;

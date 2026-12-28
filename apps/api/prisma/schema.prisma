@@ -1995,6 +1995,7 @@ model TenantBrand {
   senderEmail        String?
   footerTitle        String?
   footerText         String?
+  footerNotice       String?
   theme              String   @default("light")
   template           String   @default("simple")
   backgroundImageUrl String?
@@ -2832,6 +2833,9 @@ model Merchant {
   /// 提现未填收款信息时复用该默认账号（复制密文，不解密回显）。
   logoUrl                String?
   announcement           String?
+  footerTitle            String?
+  footerText             String?
+  footerNotice           String?
   defaultCarrier         String?
   payoutMethod           String?
   payoutAccountName      String?
@@ -2974,6 +2978,8 @@ model ContentPage {
 model Advertisement {
   id        String    @id @default(cuid())
   tenantId  String
+  /// 商家自有广告/跑马灯归属；为空表示店铺（主站/分站）自有，互不串显。
+  merchantId String?
   title     String
   placement String    @default("首页")
   imageUrl  String?
@@ -2981,11 +2987,24 @@ model Advertisement {
   startsAt  DateTime?
   endsAt    DateTime?
   active    Boolean   @default(true)
+  sortOrder Int       @default(0)
   clicks    Int       @default(0)
   createdAt DateTime  @default(now())
   updatedAt DateTime  @updatedAt
 
   @@index([tenantId, placement, active])
+  @@index([tenantId, merchantId, placement, active])
+}
+
+/// 注册分店/商家违规提示弹窗：总部后台配置，注册流程弹窗确认后继续。
+model RegistrationNoticeConfig {
+  id        Int      @id @default(1)
+  enabled   Boolean  @default(true)
+  title     String   @default("经营规范提示")
+  body      String   @default("禁止发布或销售违规商品、从事欺诈引流等违规经营行为。一经发现，平台有权冻结店铺、封停账号并追究责任。")
+  updatedByUserId String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 }
 
 model FinanceLedgerEntry {

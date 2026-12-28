@@ -8,6 +8,7 @@ export function Footer() {
   const [brandName, setBrandName] = useState("商城");
   const [title, setTitle] = useState("");
   const [text, setText] = useState("");
+  const [notice, setNotice] = useState("");
 
   useEffect(() => {
     void api<{
@@ -15,12 +16,14 @@ export function Footer() {
         brandName?: string;
         footerTitle?: string | null;
         footerText?: string | null;
+        footerNotice?: string | null;
       } | null;
     }>("/v1/store/brand")
       .then((result) => {
         if (result.brand?.brandName) setBrandName(result.brand.brandName);
         setTitle(result.brand?.footerTitle?.trim() ?? "");
         setText(result.brand?.footerText?.trim() ?? "");
+        setNotice(result.brand?.footerNotice?.trim() ?? "");
       })
       .catch(() => undefined);
   }, []);
@@ -44,7 +47,7 @@ export function Footer() {
       </div>
       <div className="mall-footer-bottom">
         <span>© {new Date().getFullYear()} {brandName}</span>
-        <span>下单前请确认商品规格、收货信息与应付金额。</span>
+        <span>{notice || "下单前请确认商品规格、收货信息与应付金额。"}</span>
       </div>
     </footer>
   );

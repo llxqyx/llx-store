@@ -53,6 +53,7 @@ const brandSchema = z.object({
   senderEmail: z.string().email().nullable().optional(),
   footerTitle: z.string().trim().max(120).nullable().optional(),
   footerText: z.string().trim().max(500).nullable().optional(),
+  footerNotice: z.string().trim().max(500).nullable().optional(),
   theme: z.enum(["dark", "light"]).default("light"),
   template: z.enum(["simple", "classic", "gradient", "photo", "showcase"]).default("simple"),
   // 背景仅保留内置渐变预设；自定义背景图走 backgroundAssetId 直接上传。
@@ -121,7 +122,9 @@ export function registerMultitenantRoutes(
           ...(brand ?? {}),
           brandName: host.merchant.name,
           logoUrl: host.merchant.logoUrl ?? brand?.logoUrl ?? null,
-          footerText: host.merchant.announcement ?? brand?.footerText ?? null,
+          footerTitle: host.merchant.footerTitle ?? null,
+          footerText: host.merchant.footerText ?? null,
+          footerNotice: host.merchant.footerNotice ?? null,
         },
       };
     }
@@ -138,6 +141,7 @@ export function registerMultitenantRoutes(
         senderEmail: null,
         footerTitle: null,
         footerText: null,
+        footerNotice: null,
         theme: "light",
         template: "simple",
         backgroundImageUrl: null,

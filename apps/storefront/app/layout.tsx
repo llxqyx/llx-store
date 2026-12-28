@@ -3,6 +3,7 @@ import { headers } from "next/headers";
 import type { ReactNode } from "react";
 import { Header } from "./components/header";
 import { Footer } from "./components/footer";
+import { Marquee } from "./components/marquee";
 import "./globals.css";
 
 interface DomainSeo {
@@ -81,6 +82,7 @@ export default function RootLayout({ children }: Readonly<{ children: ReactNode 
     <html lang="zh-CN">
       <body>
         <Header />
+        <Marquee />
         <div className="mall-frame">{children}</div>
         <Footer />
       </body>

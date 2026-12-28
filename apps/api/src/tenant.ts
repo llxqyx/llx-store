@@ -83,6 +83,9 @@ export interface HostShopContext {
     announcement: string | null;
     logoUrl: string | null;
     businessScope: string | null;
+    footerTitle: string | null;
+    footerText: string | null;
+    footerNotice: string | null;
     status: string;
   } | null;
   message: string | null;
@@ -143,7 +146,7 @@ async function resolveHostShopContextUncached(
           where: { tenantId: parent.id, shopTenantId: shopTenant.id, hostname },
           select: {
             id: true, name: true, announcement: true, logoUrl: true,
-            businessScope: true, status: true,
+            businessScope: true, footerTitle: true, footerText: true, footerNotice: true, status: true,
           },
         }),
       ).catch(() => null);

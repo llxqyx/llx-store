@@ -12,6 +12,7 @@ import {
   useState,
 } from "react";
 import { api } from "../lib/api";
+import { useRegistrationNotice } from "../components/registration-notice";
 import { formatDateTime } from "../lib/format";
 import {
   applicationStatusLabel,
@@ -339,6 +340,7 @@ function ApplyForm({
   onDone: () => Promise<void>;
   onError: (text: string | null) => void;
 }) {
+  const { confirmThen, dialog } = useRegistrationNotice();
   const [submitting, setSubmitting] = useState(false);
   // 商家域名后缀只取商家池 merchantSuffixes，绝不使用分站池 suffixes。
   const [suffixOptions, setSuffixOptions] = useState<MerchantSuffixOption[]>([]);
@@ -436,6 +438,10 @@ function ApplyForm({
       onError("正在检查商家域名是否可用，请稍候再提交");
       return;
     }
+    await confirmThen(() => { void doSubmit(form, formElement); });
+  }
+
+  async function doSubmit(form: FormData, formElement: HTMLFormElement) {
     setSubmitting(true);
     onError(null);
     try {
@@ -544,6 +550,7 @@ function ApplyForm({
                 ? "正在检查商家域名…"
                 : "提交申请"}
       </button>
+      {dialog}
     </form>
   );
 }

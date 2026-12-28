@@ -1040,7 +1040,7 @@ export function buildDomainPoolConfig(input: {
     prefix: checked.label,
     suffix,
     purpose,
-    backendUrl: `https://${hostname}/admin`,
+    backendUrl: purpose === "MERCHANT" ? `http://${hostname}/merchant-admin` : `http://${hostname}/admin`,
     allocation: purpose === "MERCHANT" ? "AFTER_MERCHANT_APPROVED" : "AFTER_PAYMENT_CONFIRMED",
     dnsMode: "WILDCARD",
     cnameTarget,

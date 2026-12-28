@@ -724,7 +724,7 @@ export function registerCommercialCenterRoutes(
       prisma.tenant.findMany({ where: { id: { in: tenantIds } } }),
       prisma.tenantDomain.findMany({
         where: { tenantId: { in: tenantIds }, isPrimary: true },
-        select: { tenantId: true, hostname: true, domainStatus: true },
+        select: { tenantId: true, hostname: true, domainStatus: true, sslStatus: true },
       }),
     ]);
     const subByTenant = new Map(subscriptions.map((sub) => [sub.tenantId, sub]));
@@ -754,6 +754,7 @@ export function registerCommercialCenterRoutes(
           // 邀请码仅本店店主/管理员可见，用于邀请下级开店。
           inviteCode: canManageStoreSubscription(role) ? tenant.inviteCode : null,
           primaryHostname: domainByTenant.get(tenant.id)?.hostname ?? null,
+          primarySslStatus: domainByTenant.get(tenant.id)?.sslStatus ?? null,
           subscription: sub
             ? {
                 planCode: sub.planCode,
@@ -1344,7 +1345,7 @@ export function registerCommercialCenterRoutes(
         ? {
             tenantId: result.tenantId,
             hostname: primaryDomain.hostname,
-            backendUrl: `https://${primaryDomain.hostname}/admin`,
+            backendUrl: `${primaryDomain.sslStatus === "VALID" ? "https" : "http"}://${primaryDomain.hostname}/admin`,
             domainStatus: primaryDomain.domainStatus,
             sslStatus: primaryDomain.sslStatus,
             sslDetail: sslCheck?.detail ?? null,

@@ -178,7 +178,7 @@ export function registerBusinessCenterRoutes(app: FastifyInstance, prisma: Prism
     return {
       items: items.map((item: any) => {
         const { matchedForbiddenWords: _hits, ...rest } = item;
-        return { ...rest, scope: "MERCHANT_IN_PLATFORM", backendUrl: item.hostname && item.status === "APPROVED" ? `https://${item.hostname}/admin` : null };
+        return { ...rest, scope: "MERCHANT_IN_PLATFORM", backendUrl: item.hostname && item.status === "APPROVED" ? `http://${item.hostname}/merchant-admin` : null };
       }),
     };
   });

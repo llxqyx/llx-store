@@ -67,6 +67,7 @@ interface MyStore {
   role: string | null;
   inviteCode: string | null;
   primaryHostname: string | null;
+  primarySslStatus?: string | null;
   subscription: {
     planCode: string;
     cycle: BillingCycle;
@@ -1050,11 +1051,11 @@ export default function MyStoresSection() {
                       {store.primaryHostname ? (
                         <a
                           className="button button-primary"
-                          href={`https://${store.primaryHostname}`}
+                          href={`${store.primarySslStatus === "VALID" ? "https" : "http"}://${store.primaryHostname}`}
                           target="_blank"
                           rel="noreferrer"
                         >
-                          访问分站
+                          访问分站{store.primarySslStatus === "VALID" ? "" : "（证书配置中）"}
                         </a>
                       ) : null}
                       {store.subscription && (store.role === "OWNER" || store.role === "ADMIN") ? (

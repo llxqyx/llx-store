@@ -168,7 +168,7 @@ describe("商家申请自动通过", () => {
     expect(body.reviewMode).toBe("AUTO");
     expect(body.autoApproved).toBe(true);
     expect(body.hostname).toBe("alpha.example.net");
-    expect(body.shop!.backendUrl).toBe("https://alpha.example.net/admin");
+    expect(body.shop!.backendUrl).toBe("http://alpha.example.net/merchant-admin");
     expect(body.domainConfig.purpose).toBe("MERCHANT");
     expect(body.merchant.hostname).toBe("alpha.example.net");
     // 独立后台实体：子租户 + 店主成员 + 品牌 + 主域名；无分站套餐/申请

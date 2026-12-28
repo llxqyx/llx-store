@@ -48,6 +48,8 @@ export interface MerchantProfile {
   status: string;
   hostname?: string | null;
   backendUrl?: string | null;
+  shopUrl?: string | null;
+  sslStatus?: string | null;
   shareTitle?: string | null;
   shareDescription?: string | null;
   shareImageUrl?: string | null;
@@ -102,6 +104,7 @@ export function MerchantShell({ children }: { children: ReactNode }) {
   const [needLogin, setNeedLogin] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+  const [certNotice, setCertNotice] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -109,7 +112,8 @@ export function MerchantShell({ children }: { children: ReactNode }) {
         merchant: MerchantProfile | null;
         application: MerchantApplication | null;
       }>("/v1/merchant/profile");
-      setMerchant(normalizeMerchant(result.merchant));
+      const loadedMerchant = normalizeMerchant(result.merchant);
+      setMerchant(loadedMerchant);
       setApplication(normalizeApplication(result.application));
       setNeedLogin(false);
       setError(null);
@@ -218,8 +222,9 @@ export function MerchantShell({ children }: { children: ReactNode }) {
           {!application || application.status === "REJECTED" ? (
             <ApplyForm
               onDone={async () => {
-                setMessage("商家入驻申请已提交，审核结果会显示在本页。");
                 await load();
+                setCertNotice(true);
+                setMessage("商家入驻申请已提交，审核结果会显示在本页。");
               }}
               onError={setError}
             />
@@ -265,7 +270,14 @@ export function MerchantShell({ children }: { children: ReactNode }) {
           </nav>
           <div className="mc-sidebar-foot">
             <Link href={`/merchant/${merchant.id}`}>查看我的店铺</Link>
-            {merchant.backendUrl ? <a href={merchant.backendUrl}>{merchant.hostname ?? "商家域名"}</a> : null}
+            {merchant.backendUrl ? (
+              <a href={merchant.backendUrl}>
+                {merchant.hostname ?? "商家域名"}
+                <small style={{ display: "block", opacity: 0.75 }}>
+                  {merchant.sslStatus === "VALID" ? "HTTPS 证书已生效" : "HTTPS 证书配置中，预计 1-3 分钟"}
+                </small>
+              </a>
+            ) : null}
             <Link href="/account">客户中心</Link>
             <Link href="/">返回商城</Link>
           </div>
@@ -288,6 +300,31 @@ export function MerchantShell({ children }: { children: ReactNode }) {
               你的商家账号已被冻结，商品上架、订单发货、提现与设置暂时不可用；如有疑问请联系店铺管理员。
               {merchant.frozenReason ? `冻结说明：${merchant.frozenReason}` : ""}
             </p>
+          ) : null}
+          {merchant.hostname && merchant.sslStatus !== "VALID" ? (
+            <p className="mc-alert" role="status">
+              店铺已开通，HTTPS 证书配置中，预计 1-3 分钟，配置好自动生效。配置期间店铺链接先用 http 打开，不影响经营。
+            </p>
+          ) : null}
+          {certNotice ? (
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label="店铺开通提示"
+              style={{
+                position: "fixed", inset: 0, background: "rgba(15,23,42,0.55)",
+                display: "flex", alignItems: "center", justifyContent: "center",
+                zIndex: 1000, padding: 16,
+              }}
+            >
+              <div style={{ background: "#fff", color: "#111827", borderRadius: 8, padding: 24, maxWidth: 420, width: "100%" }}>
+                <h2 style={{ marginTop: 0 }}>店铺已开通</h2>
+                <p>HTTPS 证书配置中，预计 1-3 分钟，配置好自动生效。配置期间店铺链接先用 http 打开，请勿用 https 打开以免出现证书警告。</p>
+                <button type="button" className="mc-btn mc-btn-primary" onClick={() => setCertNotice(false)}>
+                  知道了
+                </button>
+              </div>
+            </div>
           ) : null}
           <main className="mc-content">{children}</main>
         </div>

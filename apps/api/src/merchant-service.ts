@@ -107,7 +107,14 @@ export async function merchantBalances(
   return [...byCurrency.values()].sort((a, b) => a.currency.localeCompare(b.currency));
 }
 
-export function serializeMerchant(merchant: any): any {
+/** 商家域名链接：证书未生效（sslStatus 非 VALID）先用 http，避免证书警告；
+ * 商家后台路径固定 /merchant-admin，绝不指向总部/官网后台 /admin。 */
+export function merchantDomainUrl(hostname: string, sslStatus?: string | null, path = "/"): string {
+  const scheme = sslStatus === "VALID" ? "https" : "http";
+  return `${scheme}://${hostname}${path}`;
+}
+
+export function serializeMerchant(merchant: any, sslStatus?: string | null): any {
   // 默认收款账号密文永不外发（商家本人与管理员接口同口径），
   // 只回显脱敏末四位；提现复用默认账号时在服务端复制密文。
   const { encryptedPayoutAccount: _encrypted, ...rest } = merchant;
@@ -117,7 +124,11 @@ export function serializeMerchant(merchant: any): any {
       ? `****${merchant.payoutAccountLast4}`
       : null,
     scope: MERCHANT_SCOPE,
-    backendUrl: merchant.hostname ? `https://${merchant.hostname}/admin` : null,
+    sslStatus: sslStatus ?? null,
+    backendUrl: merchant.hostname
+      ? merchantDomainUrl(merchant.hostname, sslStatus, "/merchant-admin")
+      : null,
+    shopUrl: merchant.hostname ? merchantDomainUrl(merchant.hostname, sslStatus, "/") : null,
   };
 }
 
@@ -174,7 +185,7 @@ export async function provisionMerchantShop(
           slug: existing.slug,
           hostname: merchant.hostname,
           domainSuffix: merchant.domainSuffix ?? DEFAULT_MERCHANT_DOMAIN_SUFFIX,
-          backendUrl: `https://${merchant.hostname}/admin`,
+          backendUrl: merchantDomainUrl(merchant.hostname, null, "/merchant-admin"),
         },
       };
     }
@@ -295,7 +306,7 @@ export async function provisionMerchantShop(
       slug,
       hostname,
       domainSuffix: suffix,
-      backendUrl: `https://${hostname}/admin`,
+      backendUrl: merchantDomainUrl(hostname, null, "/merchant-admin"),
     },
   };
 }

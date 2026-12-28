@@ -18,37 +18,47 @@ log() { echo "[$LOG_TAG] $*"; logger -t "$LOG_TAG" "$*" 2>/dev/null || true; }
 psql_db() { sudo -u postgres psql -d "$DB_NAME" -Atc "$1"; }
 
 # 启用后缀下的 ACTIVE+VERIFIED 域名（商家/分站系统域名）。
-HOSTS=$(psql_db "select d.hostname from \"TenantDomain\" d where d.\"domainStatus\"='ACTIVE' and d.\"verificationStatus\"='VERIFIED' and exists (select 1 from \"SystemDomainSuffix\" s where s.enabled and d.hostname like '%.' || s.suffix) order by d.hostname;" 2>/dev/null) || {
+HOSTS=$(psql_db "select d.hostname || '|' || case when exists (select 1 from \"Merchant\" m where m.hostname=d.hostname) then 'MERCHANT' else 'BRANCH' end from \"TenantDomain\" d where d.\"domainStatus\"='ACTIVE' and d.\"verificationStatus\"='VERIFIED' and exists (select 1 from \"SystemDomainSuffix\" s where s.enabled and d.hostname like '%.' || s.suffix) order by d.hostname;" 2>/dev/null) || {
   log "数据库查询失败，本轮跳过"; exit 0;
 }
 
 changed=0
-for host in $HOSTS; do
+for entry in $HOSTS; do
+  host="${entry%%|*}"
+  purpose="${entry##*|}"
   case "$host" in *[!a-z0-9.-]*|"") continue;; esac
   cert="/etc/letsencrypt/live/$host/fullchain.pem"
   site="/etc/nginx/sites-available/llx-domain-$host.conf"
   link="/etc/nginx/sites-enabled/llx-domain-$host.conf"
 
   if [ ! -f "$cert" ]; then
-    # 失败退避：同一域名 1 小时内不重复尝试，避免触发签发限流。
+    # 失败退避：同一域名 5 分钟内不重复尝试，避免触发签发限流；
+    # 开通后下一轮扫描（2 分钟内）即签发，不再长时间等待。
     stamp="$STATE_DIR/$host.last-try"
     now=$(date +%s)
-    if [ -f "$stamp" ] && [ $((now - $(cat "$stamp" 2>/dev/null || echo 0))) -lt 3600 ]; then
+    if [ -f "$stamp" ] && [ $((now - $(cat "$stamp" 2>/dev/null || echo 0))) -lt 300 ]; then
       continue
     fi
-    echo "$now" > "$stamp"
     log "为 $host 签发证书（HTTP-01）"
     if certbot certonly --webroot -w "$WEBROOT" -d "$host" --non-interactive --agree-tos --keep-until-expiring >>"$STATE_DIR/certbot.log" 2>&1; then
       log "$host 证书签发成功"
     else
+      echo "$now" > "$stamp"
       log "$host 证书签发失败，详情见 $STATE_DIR/certbot.log"
       psql_db "update \"TenantDomain\" set \"sslStatus\"='PENDING', \"sslLastCheckedAt\"=now(), \"lastSslDetail\"=jsonb_build_object('detail','自动签发失败，系统将重试；请检查域名解析是否指向本服务器','source','auto-ssl') where hostname='$host';" >/dev/null 2>&1 || true
       continue
     fi
   fi
 
-  if [ ! -f "$site" ]; then
-    cat > "$site" <<EOF
+  # 商家域名 /admin 绝不进总部/官网后台：跳商家后台；分站 /admin 为分站后台。
+  if [ "$purpose" = "MERCHANT" ]; then
+    admin_location='    location = /admin { return 302 /merchant-admin; }
+    location /admin/ { return 302 /merchant-admin; }'
+  else
+    admin_location='    location /admin { proxy_pass http://llx_store_admin; }'
+  fi
+  tmp_site=$(mktemp)
+  cat > "$tmp_site" <<EOF
 # LLX Store 系统域名 $host（自动生成，勿手改；商家/分站独立 HTTPS）
 server {
     listen 80;
@@ -95,7 +105,7 @@ server {
     }
     location = /health { proxy_pass http://llx_store_api; }
     location = /ready { proxy_pass http://llx_store_api; }
-    location /admin { proxy_pass http://llx_store_admin; }
+$admin_location
     location /_next/static/ {
         proxy_pass http://llx_store_storefront;
         proxy_hide_header Cache-Control;
@@ -108,16 +118,35 @@ server {
     }
 }
 EOF
+  if [ ! -f "$site" ] || ! cmp -s "$tmp_site" "$site"; then
+    cp "$tmp_site" "$site"
     ln -sf "$site" "$link"
     changed=1
-    log "已生成 $host 的 HTTPS 站点配置"
+    log "已生成/更新 $host 的 HTTPS 站点配置"
   fi
+  rm -f "$tmp_site"
 
   # 回写真实证书状态（到期/签发者），后台域名管理据此显示。
   expiry=$(openssl x509 -in "$cert" -noout -enddate 2>/dev/null | cut -d= -f2)
   issuer=$(openssl x509 -in "$cert" -noout -issuer 2>/dev/null | sed -n 's/.*O *= *\([^,]*\).*/\1/p' | sed "s/'/''/g")
   if [ -n "$expiry" ]; then
     psql_db "update \"TenantDomain\" set \"sslStatus\"='VALID', \"sslExpiresAt\"='$expiry'::timestamptz, \"sslIssuer\"='$issuer', \"sslLastCheckedAt\"=now(), \"lastSslDetail\"=jsonb_build_object('detail','自动签发证书已生效，系统自动续期','source','auto-ssl') where hostname='$host';" >/dev/null 2>&1 || true
+  fi
+done
+
+# 清理已删除/未绑定域名的残留站点：域名绑定删除后，自动生成的
+# Nginx 站点必须同步删除，打开该域名只应得到 404（前台中间件或
+# 默认站点），不能继续以店铺站点对外。证书文件保留给 certbot
+# 续期管理，站点引用删除后不再对外提供服务。
+for site in /etc/nginx/sites-available/llx-domain-*.conf; do
+  [ -e "$site" ] || continue
+  host=$(basename "$site" .conf)
+  host=${host#llx-domain-}
+  case "$host" in *[!a-z0-9.-]*|"") continue;; esac
+  if ! printf '%s\n' "$HOSTS" | grep -q "^$host|"; then
+    rm -f "$site" "/etc/nginx/sites-enabled/llx-domain-$host.conf"
+    changed=1
+    log "已删除未绑定域名 $host 的残留 HTTPS 站点配置"
   fi
 done
 

@@ -19,6 +19,7 @@ import {
   freezeMerchant,
   generateMerchantSettlements,
   merchantBalances,
+  merchantDomainUrl,
   merchantOrderItemWhere,
   provisionMerchantShop,
   serializeMerchant,
@@ -195,13 +196,16 @@ export function registerMerchantCenterRoutes(
     if (result.merchant?.hostname) {
       const domain = await prisma.tenantDomain.findUnique({
         where: { hostname: result.merchant.hostname },
-        select: { seoTitle: true, seoDescription: true, shareImageUrl: true },
+        select: { seoTitle: true, seoDescription: true, shareImageUrl: true, sslStatus: true },
       }).catch(() => null);
       result.merchant = {
         ...result.merchant,
         shareTitle: domain?.seoTitle ?? null,
         shareDescription: domain?.seoDescription ?? null,
         shareImageUrl: domain?.shareImageUrl ?? null,
+        sslStatus: domain?.sslStatus ?? "PENDING",
+        backendUrl: merchantDomainUrl(result.merchant.hostname, domain?.sslStatus, "/merchant-admin"),
+        shopUrl: merchantDomainUrl(result.merchant.hostname, domain?.sslStatus, "/"),
       };
     }
     return result;
@@ -1761,8 +1765,10 @@ export function registerMerchantCenterRoutes(
         application,
         shop,
         domain,
-        backendUrl: merchant.hostname ? `https://${merchant.hostname}/admin` : null,
-        shopUrl: merchant.hostname ? `https://${merchant.hostname}/` : null,
+        backendUrl: merchant.hostname
+          ? merchantDomainUrl(merchant.hostname, domain?.sslStatus, "/merchant-admin")
+          : null,
+        shopUrl: merchant.hostname ? merchantDomainUrl(merchant.hostname, domain?.sslStatus, "/") : null,
         products,
         orders: orders.slice(0, 50),
         settlements,
@@ -2016,7 +2022,9 @@ export function registerMerchantCenterRoutes(
         ? { ...result.shop, sslStatus: sslCheck?.status ?? "PENDING", sslDetail: sslCheck?.detail ?? null }
         : result.shop,
       alreadyProvisioned: result.alreadyProvisioned,
-      backendUrl: result.merchant.hostname ? `https://${result.merchant.hostname}/admin` : null,
+      backendUrl: result.merchant.hostname
+        ? merchantDomainUrl(result.merchant.hostname, sslCheck?.status, "/merchant-admin")
+        : null,
     };
   });
 

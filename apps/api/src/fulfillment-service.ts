@@ -305,8 +305,21 @@ export async function processPaidOrderFulfillment(
           const existing = await tx.cardKey.findMany({
             where: { tenantId: tenant.id, orderItemId: item.id, status: "DELIVERED" },
           });
-          if (existing.length < item.quantity) {
-            const needed = item.quantity - existing.length;
+          // 下单时锁定的卡密优先转已发；锁定不足（历史订单/释放后迟到到账）
+          // 再从可用池补齐。
+          const reservedKeys = await tx.cardKey.findMany({
+            where: { tenantId: tenant.id, orderItemId: item.id, status: "RESERVED" },
+            orderBy: { reservedAt: "asc" },
+            take: Math.max(item.quantity - existing.length, 0),
+          });
+          if (reservedKeys.length > 0) {
+            await tx.cardKey.updateMany({
+              where: { id: { in: reservedKeys.map((key) => key.id) }, status: "RESERVED" },
+              data: { status: "DELIVERED", deliveredAt: new Date() },
+            });
+          }
+          if (existing.length + reservedKeys.length < item.quantity) {
+            const needed = item.quantity - existing.length - reservedKeys.length;
             const rows = item.variantId
               ? await tx.$queryRaw<Array<{ id: string }>>`
                   SELECT "id" FROM "CardKey"

@@ -37,6 +37,7 @@ import {
 import { finalizeStorageAsset } from "../storage-finalize.js";
 import { resolveTenant } from "../tenant.js";
 import { applyAutoDomainSslForShop } from "../domain-ssl-service.js";
+import { generateCardKeys, importCardKeys, syncCardKeyStock } from "../card-key-service.js";
 
 /**
  * 商家中心：平台内入驻商家工作台 + 店铺管理员商家管理。
@@ -54,6 +55,19 @@ const optionalText = (max = 500) =>
 const pageQuery = z.object({
   page: z.coerce.number().int().min(1).max(1000).default(1),
   pageSize: z.coerce.number().int().min(1).max(100).default(20),
+});
+const cardKeyGenerateSchema = z.object({
+  productId: text(128),
+  variantId: text(128).optional(),
+  quantity: z.number().int().min(1).max(1000),
+  prefix: z.string().trim().max(20).regex(/^[A-Za-z0-9_-]*$/, "前缀只能包含字母、数字、连字符和下划线").optional(),
+  length: z.number().int().min(8).max(64).default(16),
+  charset: z.enum(["UPPER_DIGITS", "LETTERS_DIGITS", "DIGITS", "HEX"]).default("UPPER_DIGITS"),
+  groupSize: z.number().int().min(0).max(16).default(4),
+  separator: z.enum(["-", "_", ""]).default("-"),
+  avoidAmbiguous: z.boolean().default(true),
+  expiresAt: z.string().datetime().optional(),
+  exportOnce: z.boolean().default(false),
 });
 const slugSchema = z
   .string()
@@ -951,6 +965,94 @@ export function registerMerchantCenterRoutes(
       presentMerchantOrder(order, byOrder.get(order.id) ?? [], noteByOrder.get(order.id)),
     );
   }
+
+  // 商家卡密库存：只管自己商品，导入/生成后自动同步可售库存。
+  app.get("/v1/merchant/card-keys/summary", async (req) => {
+    const { tenant, merchant } = await requireMerchant(req);
+    const items = await withTenantTransaction(prisma, tenant.id, async (tx) => {
+      const products = await tx.product.findMany({
+        where: { tenantId: tenant.id, merchantId: merchant.id, kind: "CARD_KEY" },
+        select: { id: true, name: true, sku: true, stock: true, reservedStock: true, status: true },
+        orderBy: { createdAt: "desc" },
+      });
+      const groups = products.length
+        ? await tx.cardKey.groupBy({
+            by: ["productId", "variantId", "status"],
+            where: { tenantId: tenant.id, productId: { in: products.map((item) => item.id) } },
+            _count: { _all: true },
+          })
+        : [];
+      return products.map((product) => ({
+        ...product,
+        counts: Object.fromEntries(
+          groups
+            .filter((group) => group.productId === product.id)
+            .map((group) => [group.status, group._count._all]),
+        ),
+      }));
+    });
+    return { items };
+  });
+
+  app.post("/v1/merchant/card-keys/import", async (req, reply) => {
+    const { auth, tenant, merchant } = await requireMerchant(req);
+    assertCsrf(req, auth);
+    assertMerchantActive(merchant);
+    const body = z.object({
+      productId: text(128),
+      variantId: text(128).optional(),
+      values: z.array(z.string().trim().min(4).max(500)).min(1).max(1000),
+      expiresAt: z.string().datetime().optional(),
+    }).parse(req.body);
+    const result = await withTenantTransaction(prisma, tenant.id, (tx) =>
+      importCardKeys(tx, config, tenant.id, { ...body, merchantId: merchant.id }),
+    );
+    await writeTenantAudit(prisma, tenant.id, auth.user.id, "merchant.card_keys.imported", "Product", body.productId, result);
+    return reply.code(201).send(result);
+  });
+
+  app.post("/v1/merchant/card-keys/generate", async (req, reply) => {
+    const { auth, tenant, merchant } = await requireMerchant(req);
+    assertCsrf(req, auth);
+    assertMerchantActive(merchant);
+    const body = cardKeyGenerateSchema.parse(req.body);
+    const result = await withTenantTransaction(prisma, tenant.id, (tx) =>
+      generateCardKeys(tx, config, tenant.id, { ...body, merchantId: merchant.id }),
+    );
+    await writeTenantAudit(prisma, tenant.id, auth.user.id, "merchant.card_keys.generated", "Product", body.productId, {
+      generated: result.generated,
+      prefix: body.prefix ?? null,
+      length: body.length,
+      exportedOnce: body.exportOnce,
+    });
+    return reply.code(201).send(result);
+  });
+
+  app.post("/v1/merchant/card-keys/delete-unused", async (req) => {
+    const { auth, tenant, merchant } = await requireMerchant(req);
+    assertCsrf(req, auth);
+    assertMerchantActive(merchant);
+    const body = z.object({ productId: text(128) }).parse(req.body);
+    const result = await withTenantTransaction(prisma, tenant.id, async (tx) => {
+      const product = await tx.product.findFirst({
+        where: { id: body.productId, tenantId: tenant.id, merchantId: merchant.id },
+        select: { id: true },
+      });
+      if (!product) throw notFound("商品不存在");
+      const deleted = await tx.cardKey.deleteMany({
+        where: { tenantId: tenant.id, productId: body.productId, status: "AVAILABLE", orderItemId: null },
+      });
+      const variants = await tx.productVariant.findMany({
+        where: { tenantId: tenant.id, productId: body.productId },
+        select: { id: true },
+      });
+      await syncCardKeyStock(tx, tenant.id, body.productId, null);
+      for (const variant of variants) await syncCardKeyStock(tx, tenant.id, body.productId, variant.id);
+      return deleted;
+    });
+    await writeTenantAudit(prisma, tenant.id, auth.user.id, "merchant.card_keys.deleted_unused", "Product", body.productId, { count: result.count });
+    return { deleted: result.count };
+  });
 
   app.get("/v1/merchant/orders", async (req) => {
     const { tenant, merchant } = await requireMerchant(req);

@@ -17,6 +17,7 @@ import {
   updateShipment,
 } from "../fulfillment-service.js";
 import { encryptSecret, internalSecretMatches } from "../secret.js";
+import { generateCardKeys, importCardKeys, syncCardKeyStock } from "../card-key-service.js";
 import { processResellerOrder } from "../reseller-service.js";
 import { GenericSupplierAdapter, MockSupplierAdapter } from "../supplier-adapters.js";
 import { resolveTenant } from "../tenant.js";
@@ -163,9 +164,20 @@ export function registerFulfillmentRoutes(
     const tenant = await resolveTenant(req, prisma, config);
     await requireTenantPermission(prisma, tenant, auth, "products.manage");
     const body = z.object({ productId: z.string().min(1).max(128) }).parse(req.body);
-    const result = await withTenantTransaction(prisma, tenant.id, (tx) => tx.cardKey.deleteMany({
-      where: { tenantId: tenant.id, productId: body.productId, status: "AVAILABLE", orderItemId: null },
-    }));
+    const result = await withTenantTransaction(prisma, tenant.id, async (tx) => {
+      const deleted = await tx.cardKey.deleteMany({
+        where: { tenantId: tenant.id, productId: body.productId, status: "AVAILABLE", orderItemId: null },
+      });
+      const variants = await tx.productVariant.findMany({
+        where: { tenantId: tenant.id, productId: body.productId },
+        select: { id: true },
+      });
+      await syncCardKeyStock(tx, tenant.id, body.productId, null);
+      for (const variant of variants) {
+        await syncCardKeyStock(tx, tenant.id, body.productId, variant.id);
+      }
+      return deleted;
+    });
     await writeTenantAudit(prisma, tenant.id, auth.user.id, "card_keys.deleted_unused", "Product", body.productId, { count: result.count });
     return { deleted: result.count };
   });
@@ -176,42 +188,41 @@ export function registerFulfillmentRoutes(
     const tenant = await resolveTenant(req, prisma, config);
     await requireTenantPermission(prisma, tenant, auth, "products.manage");
     const body = cardKeyImportSchema.parse(req.body);
-    const uniqueValues = [...new Set(body.values)];
-    const result = await withTenantTransaction(prisma, tenant.id, async (tx) => {
-      const product = await tx.product.findFirst({ where: { id: body.productId, tenantId: tenant.id } });
-      if (!product) throw notFound("商品不存在");
-      if (body.variantId) {
-        const variant = await tx.productVariant.findFirst({
-          where: { id: body.variantId, tenantId: tenant.id, productId: product.id },
-        });
-        if (!variant) throw badRequest("规格不属于该商品");
-      }
-      let imported = 0;
-      let skipped = 0;
-      for (const value of uniqueValues) {
-        const valueHash = createHash("sha256").update(value).digest("hex");
-        const existing = await tx.cardKey.findUnique({
-          where: { tenantId_valueHash: { tenantId: tenant.id, valueHash } },
-        });
-        if (existing) {
-          skipped += 1;
-          continue;
-        }
-        await tx.cardKey.create({
-          data: {
-            tenantId: tenant.id,
-            productId: product.id,
-            variantId: body.variantId,
-            encryptedValue: encryptSecret(value, config.dataEncryptionKeyring, "card-key"),
-            valueHash,
-            expiresAt: body.expiresAt ? new Date(body.expiresAt) : null,
-          },
-        });
-        imported += 1;
-      }
-      return { imported, skipped };
-    });
+    const result = await withTenantTransaction(prisma, tenant.id, (tx) =>
+      importCardKeys(tx, config, tenant.id, body),
+    );
     await writeTenantAudit(prisma, tenant.id, auth.user.id, "card_keys.imported", "Product", body.productId, result);
+    return reply.code(201).send(result);
+  });
+
+  app.post("/v1/admin/card-keys/generate", async (req, reply) => {
+    const auth = await requireUser(req, prisma);
+    assertCsrf(req, auth);
+    const tenant = await resolveTenant(req, prisma, config);
+    await requireTenantPermission(prisma, tenant, auth, "products.manage");
+    const body = z.object({
+      productId: z.string().min(1).max(128),
+      variantId: z.string().min(1).max(128).optional(),
+      quantity: z.number().int().min(1).max(1000),
+      prefix: z.string().trim().max(20).regex(/^[A-Za-z0-9_-]*$/, "前缀只能包含字母、数字、连字符和下划线").optional(),
+      length: z.number().int().min(8).max(64).default(16),
+      charset: z.enum(["UPPER_DIGITS", "LETTERS_DIGITS", "DIGITS", "HEX"]).default("UPPER_DIGITS"),
+      groupSize: z.number().int().min(0).max(16).default(4),
+      separator: z.enum(["-", "_", ""]).default("-"),
+      avoidAmbiguous: z.boolean().default(true),
+      expiresAt: z.string().datetime().optional(),
+      exportOnce: z.boolean().default(false),
+    }).parse(req.body);
+    const result = await withTenantTransaction(prisma, tenant.id, (tx) =>
+      generateCardKeys(tx, config, tenant.id, body),
+    );
+    await writeTenantAudit(prisma, tenant.id, auth.user.id, "card_keys.generated", "Product", body.productId, {
+      generated: result.generated,
+      prefix: body.prefix ?? null,
+      length: body.length,
+      charset: body.charset,
+      exportedOnce: body.exportOnce,
+    });
     return reply.code(201).send(result);
   });
 

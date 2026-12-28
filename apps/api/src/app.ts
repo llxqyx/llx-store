@@ -11,6 +11,7 @@ import type { ApiConfig } from "./config.js";
 import { withTenantTransaction } from "./db.js";
 import { AppError, badRequest, conflict } from "./errors.js";
 import { aggregateOrderItems, prepareOrderLines } from "./orders.js";
+import { reserveCardKeysForOrder } from "./card-key-service.js";
 import { checkRedis } from "./redis.js";
 import { registerAdminCatalogRoutes } from "./routes/admin-catalog.js";
 import { registerAdminRoutes } from "./routes/admin.js";
@@ -516,6 +517,8 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
             expiresAt: true,
           },
         });
+
+        await reserveCardKeysForOrder(tx, tenant.id, order.id);
 
         await tx.orderEvent.create({
           data: {

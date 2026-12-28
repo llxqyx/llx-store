@@ -88,6 +88,7 @@ const NAV = [
   { href: "/merchant-admin", label: "概览" },
   { href: "/merchant-admin/products", label: "商品管理" },
   { href: "/merchant-admin/orders", label: "订单处理" },
+  { href: "/merchant-admin/card-keys", label: "卡密库存" },
   { href: "/merchant-admin/settlements", label: "结算中心" },
   { href: "/merchant-admin/withdrawals", label: "提现管理" },
   { href: "/merchant-admin/settings", label: "商家设置" },

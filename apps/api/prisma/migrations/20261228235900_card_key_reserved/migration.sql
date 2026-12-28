@@ -1,0 +1,5 @@
+-- 卡密下单锁定：新增 RESERVED 状态与锁定时间。
+-- AVAILABLE --下单--> RESERVED --确认到账--> DELIVERED；
+-- RESERVED --取消/超时--> AVAILABLE。
+ALTER TYPE "CardKeyStatus" ADD VALUE IF NOT EXISTS 'RESERVED';
+ALTER TABLE "CardKey" ADD COLUMN IF NOT EXISTS "reservedAt" TIMESTAMP(3);

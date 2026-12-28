@@ -17,6 +17,7 @@ import { AppError, badRequest, conflict, notFound } from "../errors.js";
 import { resolveTenant } from "../tenant.js";
 import { calculateCommercePricing } from "../commerce-pricing.js";
 import { adjustPoints } from "../points-service.js";
+import { reserveCardKeysForOrder } from "../card-key-service.js";
 import { convertMinor } from "../currency-service.js";
 import { campaignDiscount, isCampaignActive } from "../campaign-service.js";
 import { isValidReferralCode, normalizeReferralCode } from "../referral-service.js";
@@ -850,6 +851,9 @@ export function registerCartRoutes(
           expiresAt: true,
         },
       });
+
+      // 卡密商品下单即锁定具体卡密，不足回滚整单。
+      await reserveCardKeysForOrder(tx, tenant.id, order.id);
 
       if (selectedCampaign) {
         await tx.marketingCampaign.update({

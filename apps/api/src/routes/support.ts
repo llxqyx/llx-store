@@ -15,6 +15,7 @@ import { withTenantTransaction } from "../db.js";
 import { badRequest, notFound } from "../errors.js";
 import { resolveTenant } from "../tenant.js";
 import { refundPayment } from "../refund-service.js";
+import { reserveCardKeysForOrder } from "../card-key-service.js";
 
 const ticketSchema = z.object({
   subject: z.string().trim().min(2).max(160),
@@ -544,6 +545,7 @@ export function registerSupportRoutes(
           },
           include: { items: true },
         });
+        await reserveCardKeysForOrder(tx, tenant.id, exchangeOrder.id);
         exchangeOrderId = exchangeOrder.id;
         for (const item of exchangeOrder.items) {
           await tx.fulfillmentTask.create({

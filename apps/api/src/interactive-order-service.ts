@@ -5,6 +5,7 @@ import { calculateDiscount, couponValidationError } from "./cart.js";
 import { calculateCommercePricing } from "./commerce-pricing.js";
 import { badRequest, notFound } from "./errors.js";
 import { adjustPoints } from "./points-service.js";
+import { reserveCardKeysForOrder } from "./card-key-service.js";
 
 type Tx = Prisma.TransactionClient;
 
@@ -224,6 +225,8 @@ export async function createInteractiveOrder(
       },
     },
   });
+
+  await reserveCardKeysForOrder(tx, input.tenantId, order.id);
 
   if (pointsUsed > 0) {
     await adjustPoints(tx, {

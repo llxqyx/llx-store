@@ -157,6 +157,7 @@ enum RefundStatus {
 
 enum CardKeyStatus {
   AVAILABLE
+  RESERVED
   DELIVERED
   REVOKED
   EXPIRED
@@ -1653,6 +1654,7 @@ model CardKey {
   valueHash      String
   status         CardKeyStatus   @default(AVAILABLE)
   expiresAt      DateTime?
+  reservedAt     DateTime?
   deliveredAt    DateTime?
   createdAt      DateTime        @default(now())
   updatedAt      DateTime        @updatedAt

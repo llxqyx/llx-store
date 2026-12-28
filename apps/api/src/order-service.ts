@@ -1,6 +1,7 @@
 import type { OrderStatus, Prisma } from "@prisma/client";
 import { badRequest, conflict } from "./errors.js";
 import { adjustPoints } from "./points-service.js";
+import { releaseCardKeysForOrder } from "./card-key-service.js";
 
 export const orderTransitions: Record<OrderStatus, OrderStatus[]> = {
   PENDING_PAYMENT: ["PAID", "CANCELLED", "EXPIRED"],
@@ -63,6 +64,9 @@ export async function releaseOrderReservation(
     include: { items: true },
   });
   if (!order) return;
+
+  // 取消/超时：锁定卡密释放回可用库存（已发出的不动）。
+  await releaseCardKeysForOrder(tx, tenantId, order.id);
 
   for (const item of order.items) {
     if (item.productKind === "SERVICE" || item.productKind === "MEMBERSHIP") continue;

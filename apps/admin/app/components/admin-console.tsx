@@ -2112,6 +2112,42 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
     }
   }
 
+  async function generateCardKeys(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const exportOnce = form.get("exportOnce") === "on";
+    try {
+      const result = await api<{ generated: number; values?: string[] }>("/v1/admin/card-keys/generate", {
+        method: "POST",
+        body: JSON.stringify({
+          productId: form.get("productId"),
+          variantId: form.get("variantId") || undefined,
+          quantity: Number(form.get("quantity") ?? 100),
+          prefix: String(form.get("prefix") ?? "").trim() || undefined,
+          length: Number(form.get("length") ?? 16),
+          charset: form.get("charset"),
+          groupSize: Number(form.get("groupSize") ?? 4),
+          separator: form.get("separator"),
+          avoidAmbiguous: form.get("avoidAmbiguous") === "on",
+          exportOnce,
+        }),
+      });
+      if (exportOnce && result.values?.length) {
+        const blob = new Blob([result.values.join("\n")], { type: "text/plain;charset=utf-8" });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = "card-keys.txt";
+        link.click();
+        URL.revokeObjectURL(url);
+      }
+      setMessage(`卡密自动生成完成：已加密入库 ${result.generated} 个，库存已同步。`);
+      await load();
+    } catch (generateError) {
+      setError(generateError instanceof Error ? generateError.message : "生成卡密失败");
+    }
+  }
+
   async function syncSupplier(supplierId: string) {
     try {
       const result = await api<{ synced: number }>(`/v1/admin/suppliers/${supplierId}/sync-products`, {
@@ -4096,7 +4132,7 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
                     <li key={product.id}>
                       <div>
                         <strong>{product.name}</strong>
-                        <small>{product.sku} · 可用 {available} · 已售 {count("DELIVERED") + count("RESERVED")} · 作废 {count("VOID")}{available <= 5 ? " · 库存不足，请及时补充" : ""}</small>
+                        <small>{product.sku} · 可用 {available} · 已锁定 {count("RESERVED")} · 已售 {count("DELIVERED")} · 作废 {count("REVOKED")} · 已过期 {count("EXPIRED")}{available <= 5 ? " · 库存不足，请及时补充" : ""}</small>
                         <div className="inline-actions"><button onClick={() => void deleteUnusedCardKeys(product.id, product.name)}>删除未使用卡密</button></div>
                       </div>
                       <span className="status">{available} 个可用</span>
@@ -4105,6 +4141,39 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
                 })}
               </ul>
             )}
+
+            <h2>卡密自动生成</h2>
+            <form className="compact-form" onSubmit={generateCardKeys}>
+              <label>商品
+                <select name="productId" required>
+                  {products.map((product) => <option key={product.id} value={product.id}>{product.name}（{product.sku}）</option>)}
+                </select>
+              </label>
+              <label>规格 ID（可选）<input name="variantId" /></label>
+              <label>生成数量<input name="quantity" type="number" min={1} max={1000} defaultValue={100} required /></label>
+              <label>前缀（可选）<input name="prefix" maxLength={20} placeholder="如 LLX" /></label>
+              <label>随机长度<input name="length" type="number" min={8} max={64} defaultValue={16} required /></label>
+              <label>字符集
+                <select name="charset" defaultValue="UPPER_DIGITS">
+                  <option value="UPPER_DIGITS">大写字母+数字</option>
+                  <option value="LETTERS_DIGITS">大小写字母+数字</option>
+                  <option value="DIGITS">纯数字</option>
+                  <option value="HEX">十六进制</option>
+                </select>
+              </label>
+              <label>每组字符数（0 不分组）<input name="groupSize" type="number" min={0} max={16} defaultValue={4} /></label>
+              <label>分隔符
+                <select name="separator" defaultValue="-">
+                  <option value="-">-</option>
+                  <option value="_">_</option>
+                  <option value="">无</option>
+                </select>
+              </label>
+              <label><input name="avoidAmbiguous" type="checkbox" defaultChecked /> 避开易混淆字符（0/O/1/I/l）</label>
+              <label><input name="exportOnce" type="checkbox" /> 生成后导出一次明文（操作记入审计）</label>
+              <p className="muted">生成后直接加密入库并同步商品库存，默认不回显明文。</p>
+              <button className="button button-primary" type="submit">一键生成并入库</button>
+            </form>
             <h2>卡密导入</h2>
             <form className="compact-form" onSubmit={importCardKeys}>
               <label>商品

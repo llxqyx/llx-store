@@ -67,6 +67,7 @@ export default function RegisterPage() {
           <label>邮箱<input name="email" type="email" required autoComplete="email" /></label>
           <label>密码<input name="password" type="password" required minLength={12} autoComplete="new-password" /></label>
           <p className="muted">至少 12 位，并同时包含字母和数字。</p>
+          <p className="muted">注册即表示你已阅读并同意<Link href="/agreement" target="_blank">《用户协议》</Link><Link href="/terms" target="_blank">《服务条款》</Link>与<Link href="/privacy" target="_blank">《隐私政策》</Link>。</p>
           <button className="button button-primary button-wide" type="submit">注册</button>
         </form>
         <p className="muted">已有账号？<Link href="/login">登录</Link></p>

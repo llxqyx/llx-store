@@ -37,6 +37,9 @@ export function Footer() {
           <Link href="/cart">购物车</Link>
           <Link href="/account">客户中心</Link>
           <Link href="/login">登录</Link>
+          <Link href="/privacy">隐私政策</Link>
+          <Link href="/terms">服务条款</Link>
+          <Link href="/agreement">用户协议</Link>
         </nav>
       </div>
       <div className="mall-footer-bottom">

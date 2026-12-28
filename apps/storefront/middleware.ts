@@ -15,10 +15,10 @@ export async function middleware(req: NextRequest) {
     if (!res.ok) return NextResponse.next();
     const data = (await res.json()) as { kind?: string };
     if (data.kind === "unbound" || data.kind === "frozen") {
-      const url = req.nextUrl.clone();
-      url.pathname = "/domain-not-found";
-      url.search = "";
-      return NextResponse.rewrite(url, { status: 404 });
+      return new NextResponse(
+        "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><title>404 - 店铺不存在</title><meta name=\"robots\" content=\"noindex,nofollow\"></head><body style=\"font-family:sans-serif;text-align:center;padding:80px 20px\"><h1>404</h1><p>该域名尚未绑定店铺，或店铺已删除/停用。</p><p>请确认域名是否正确，或联系平台管理员开通。</p></body></html>",
+        { status: 404, headers: { "content-type": "text/html; charset=utf-8" } },
+      );
     }
   } catch {
     return NextResponse.next();

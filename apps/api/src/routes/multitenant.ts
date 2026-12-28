@@ -121,7 +121,8 @@ export function registerMultitenantRoutes(
         brand: {
           ...(brand ?? {}),
           brandName: host.merchant.name,
-          logoUrl: host.merchant.logoUrl ?? brand?.logoUrl ?? null,
+          // 商家未设置自有 logo 时不借用主站品牌图，前台以店名首字占位。
+          logoUrl: host.merchant.logoUrl ?? null,
           footerTitle: host.merchant.footerTitle ?? null,
           footerText: host.merchant.footerText ?? null,
           footerNotice: host.merchant.footerNotice ?? null,

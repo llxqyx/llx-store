@@ -247,7 +247,7 @@ export function MerchantShell({ children }: { children: ReactNode }) {
           <div className="mc-brand">
             {merchant.logoUrl ? (
               // eslint-disable-next-line @next/next/no-img-element
-              <img src={merchant.logoUrl} alt="" />
+              <img src={merchant.logoUrl} alt="" onError={(e) => { e.currentTarget.src = "/icon-192.png?v=20261228c"; }} />
             ) : (
               <img src="/icon-192.png?v=20261228c" alt="LLX Store" />
             )}

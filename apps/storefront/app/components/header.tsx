@@ -85,7 +85,7 @@ export function Header() {
         <Link className="brand" href="/" aria-label={`${brandName}首页`}>
           {logoUrl ? (
             // eslint-disable-next-line @next/next/no-img-element
-            <img className="brand-logo" src={logoUrl} alt={brandName} />
+            <img className="brand-logo" src={logoUrl} alt={brandName} onError={() => setLogoUrl(null)} />
           ) : (
             <span>{brandName.slice(0, 1).toUpperCase()}</span>
           )}

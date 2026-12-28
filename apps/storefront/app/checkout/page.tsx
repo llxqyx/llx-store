@@ -119,7 +119,7 @@ export default function CheckoutPage() {
     // 推广链接 ?ref=推广码 进入结算时自动带入，仍可手动修改/清空。
     const ref = new URLSearchParams(window.location.search).get("ref");
     if (ref) setReferralCode(ref.trim().toUpperCase());
-    // 支付方式预选：码支付（正式收款）与 LLX Pay 并列展示；
+    // 支付方式预选：LLX Pay 扫码支付（PROD）默认推荐，码支付并行备选；
     // 加载失败不阻断下单，订单页仍可选择支付方式。
     void api<{ items: PaymentMethod[] }>("/v1/payment-methods")
       .then((result) => {
@@ -440,8 +440,8 @@ export default function CheckoutPage() {
             />
             <p className="flow-hint">
               {isLlxPay(methods.find((method) => method.code === providerCode))
-                ? "创建订单后将跳转到 LLX Pay 支付页；支付结果以系统通知为准，返回订单页可查看状态。"
-                : "创建订单后在订单页完成付款。"}
+                ? "创建订单后将跳转到 LLX Pay 收银台扫码付款；核验到账后自动发货，返回订单页可查看状态。"
+                : "创建订单后在订单页扫码付款并提交凭证。"}
             </p>
           </section>
 
@@ -464,10 +464,13 @@ export default function CheckoutPage() {
           </details>
 
           <button className="button button-primary button-wide flow-submit" type="submit" disabled={submitting}>
-            {submitting ? "正在创建订单…" : isLlxPay(methods.find((method) => method.code === providerCode)) ? "创建订单并前往 LLX Pay 支付" : "创建待支付订单"}
+            {submitting ? "正在创建订单…" : isLlxPay(methods.find((method) => method.code === providerCode)) ? "创建订单并前往 LLX Pay 扫码支付" : "创建待支付订单"}
           </button>
           <p className="flow-hint flow-submit-note">
-            创建订单不等于已付款，库存预留 30 分钟。LLX Pay 测试模式不产生真实扣款。
+            创建订单不等于已付款，库存预留 30 分钟。
+            {methods.find((method) => method.code === providerCode)?.llxPayMode === "TEST"
+              ? "当前 LLX Pay 为测试模式，不产生真实扣款。"
+              : ""}
           </p>
         </form>
 

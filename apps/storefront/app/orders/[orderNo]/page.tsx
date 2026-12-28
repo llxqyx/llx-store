@@ -98,8 +98,8 @@ export default function OrderPage({
       ]);
       setOrder({...orderResult,items:orderResult.items??[],payments:orderResult.payments??[],refunds:orderResult.refunds??[],deliveries:orderResult.deliveries??[],fulfillmentTasks:orderResult.fulfillmentTasks??[],shipments:orderResult.shipments??[],events:orderResult.events??[]});
       setMethods(methodResult.items);
-      // 保留客户已选方式；首次进入优先结算页预选，其次正式收款的码支付，
-      // 不默认落到测试模式的 LLX Pay。
+      // 保留客户已选方式；首次进入优先结算页预选，其次默认推荐
+      // （PROD LLX Pay 扫码支付，其次码支付），不默认落到测试模式。
       setProviderCode((current) =>
         methodResult.items.some((method) => method.code === current)
           ? current
@@ -375,8 +375,8 @@ export default function OrderPage({
               <PaymentMethodList methods={methods} value={providerCode} onChange={setProviderCode} />
               {hasPendingLlxPay ? (
                 <div className="payment-pending-note" role="status">
-                  已有 LLX Pay 支付单待确认。支付结果以 LLX Pay 通知入账为准，
-                  本页会自动刷新状态；如已在支付页完成付款，请稍候，不要重复支付。
+                  已有 LLX Pay 支付单待核验确认。核验到账后系统自动入账，
+                  本页会自动刷新状态；如已在收银台完成付款并提交凭证，请稍候，不要重复支付。
                   <div style={{ marginTop: 8 }}>
                     <button className="button button-secondary" type="button" onClick={() => void load()}>
                       刷新订单状态
@@ -392,12 +392,12 @@ export default function OrderPage({
                 {paying
                   ? "正在处理…"
                   : isLlxPay(methods.find((method) => method.code === providerCode))
-                    ? "前往 LLX Pay 支付"
+                    ? "前往 LLX Pay 扫码支付"
                     : "立即支付"}
               </button>
               {methods.find((method) => method.code === providerCode)?.type === "QR_CODE" ? (
                 <div className="qr-payment-box">
-                  <h3>扫码支付</h3>
+                  <h3>码支付扫码</h3>
                   <p>应付金额：<strong>{formatPrice(order.totalMinor, order.currency)}</strong></p>
                   {methods.find((method) => method.code === providerCode)?.accountName ? <p>收款账户：{methods.find((method) => method.code === providerCode)?.accountName}</p> : null}
                   {methods.find((method) => method.code === providerCode)?.qrInstructions ? <p className="muted">{methods.find((method) => method.code === providerCode)?.qrInstructions}</p> : null}

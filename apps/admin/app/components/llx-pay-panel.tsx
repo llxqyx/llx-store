@@ -162,7 +162,7 @@ export function LlxPayPanel({
       return;
     }
     if (mode === "PROD" && !window.confirm(
-      "切换到 PROD 正式模式前，请确认已在 LLX Pay 后台配置真实上游支付渠道。未配置上游时正式模式无法完成真实收款。确认保存？",
+      "切换到 PROD 正式模式前，请确认已在 LLX Pay 后台启用自有收款码渠道（收款码已上传、核验人已安排）。未启用时正式模式无法完成真实收款，客户下单会被拒绝。确认保存？",
     )) return;
     setSaving(true);
     setError(null);
@@ -263,19 +263,21 @@ export function LlxPayPanel({
         </span>
       </div>
       <p className="muted">
-        当前店铺的 LLX Pay 配置，与其他店铺隔离。客户在结算页选择 LLX Pay 后跳转到
-        LLX Pay 支付页付款，支付结果以异步通知入账为准。
+        当前店铺的 LLX Pay 配置，与其他店铺隔离。客户在结算页选择「LLX Pay 扫码支付」后
+        跳转到 LLX Pay 收银台扫自有收款码付款，核验到账后以异步通知入账；
+        与本店「码支付」（订单页扫码提交凭证、本店核验）并行，互不影响。
       </p>
 
       {mode === "TEST" ? (
         <div className="llx-pay-notice" role="note">
-          当前无真实支付渠道，启用 TEST 仅供联调，不产生真实扣款，正式收款请保持码支付。
-          切 PROD 前需在 LLX Pay 后台配置上游渠道。
+          当前为 TEST 测试模式，启用仅供联调，不产生真实扣款，正式收款请保持码支付。
+          在 LLX Pay 后台启用自有收款码渠道后，再切 PROD 并启用，结算页将默认推荐 LLX Pay 扫码支付。
         </div>
       ) : (
         <div className="llx-pay-notice" role="note">
-          当前为 PROD 正式模式。启用前请确认已在 LLX Pay 后台配置真实上游支付渠道；
-          未配置上游时无法完成真实收款，正式收款请保持码支付。
+          当前为 PROD 正式模式（自有收款码渠道）。启用后结算页默认推荐 LLX Pay 扫码支付，
+          码支付保留并行备选；待核验凭证需在 LLX Pay 后台核验，核验通过自动入账发货。
+          退款为人工登记：收款账户人工退回后到 LLX Pay 后台登记，系统自动同步。
         </div>
       )}
 
@@ -303,7 +305,7 @@ export function LlxPayPanel({
             disabled={!canManage}
           >
             <option value="TEST">TEST 测试模式（不产生真实扣款）</option>
-            <option value="PROD">PROD 正式模式（需已配置上游渠道）</option>
+            <option value="PROD">PROD 正式模式（自有收款码渠道）</option>
           </select>
         </label>
         <label>

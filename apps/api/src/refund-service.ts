@@ -324,6 +324,9 @@ interface OutcomeInput {
   failureMessage?: string | null;
   actorUserId?: string;
   source: string;
+  /** 渠道说明（如自有收款码退款待人工登记），落支付日志。 */
+  notice?: string;
+  manualPending?: boolean;
 }
 
 /**
@@ -427,13 +430,17 @@ export async function applyRefundOutcomeInTx(
             ? "退款被网关拒绝或确定性失败，预留额度已释放"
             : outcome.status === "UNKNOWN"
               ? "退款结果未知，额度继续占用，等待查退款对账"
-              : "退款状态已更新",
+              : outcome.manualPending
+                ? (outcome.notice ?? "退款待人工登记，登记成功后自动同步状态")
+                : "退款状态已更新",
         detail: {
           refundId: refund.id,
           amountMinor: refund.amountMinor,
           status: outcome.status,
           source: outcome.source,
           failureCode: outcome.failureCode ?? undefined,
+          notice: outcome.notice ?? undefined,
+          manualPending: outcome.manualPending ?? undefined,
         },
       },
     });
@@ -629,6 +636,8 @@ export async function refundPaymentWithMeta(
     providerRefundId: result.providerRefundId,
     failureCode: result.failureCode ?? null,
     failureMessage: result.failureMessage ?? null,
+    notice: result.notice,
+    manualPending: result.manualPending,
     actorUserId: input.actorUserId,
     source: "gateway_submit",
   });
@@ -715,6 +724,8 @@ export async function syncRefund(
     providerRefundId: result.providerRefundId,
     failureCode: result.failureCode ?? null,
     failureMessage: result.failureMessage ?? null,
+    notice: result.notice,
+    manualPending: result.manualPending,
     actorUserId,
     source: "gateway_query",
   });

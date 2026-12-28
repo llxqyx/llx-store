@@ -45,7 +45,9 @@ import { decryptSecret, encryptSecret } from "./secret.js";
  * 不改动全部统计口径的前提下把测试订单排除出正式财务。因此 TEST
  * 通知/对账只置支付单 PAID（method=llx-pay-test 标记），不改订单
  * 状态、不发积分、不写 order.paid outbox、不履约、不入账本；
- * 订单仍可走正式渠道支付。TEST 退款成功时退款单照常入账（支付单
+ * 订单仍可走正式渠道支付。模式按支付单创建时锁定（method 标记），
+ * 网关 TEST↔PROD 切换后迟到的通知/对账仍按创建模式处置：测试单
+ * 永不因切 PROD 误入账，正式单不因切回 TEST 被吞。TEST 退款成功时退款单照常入账（支付单
  * 维度），后台销售统计排除 method=llx-pay-test 的退款（见
  * analytics 路由）。PROD 模式走与支付宝通知一致的完整入账路径。
  */
@@ -55,6 +57,32 @@ export const LLX_PAY_NOTIFY_PATH = "/v1/payments/llx-pay/notify";
 export const LLX_PAY_RECONCILE_MIN_AGE_MS = 5 * 60 * 1000;
 /** 支付单有效期与下单 expiresAt 一致；超期未付关单并置 FAILED。 */
 export const LLX_PAY_PAYMENT_TTL_MS = 30 * 60 * 1000;
+
+/**
+ * 支付单创建时锁定的模式：创建时 TEST 单 method=llx-pay-test，
+ * PROD 单 method=alipay/wxpay（见支付路由）。通知/对账/后台查单
+ * 一律以此为准，不看网关当前 mode——切 PROD 后迟到的测试单通知
+ * 不能误入账发货，切回 TEST 后正式单到账也不能被当测试单吞掉。
+ */
+export function llxPayPaymentMode(payment: { method: string | null }): LlxPayMode {
+  return payment.method === "llx-pay-test" ? "TEST" : "PROD";
+}
+
+/** 渠道代码与支付单模式是否冲突（TEST 通道只对应测试单）。 */
+export function llxPayChannelMismatch(
+  mode: LlxPayMode,
+  channelCode: string | null | undefined,
+): boolean {
+  if (!channelCode) return false;
+  return mode === "PROD" ? channelCode === "TEST" : channelCode !== "TEST";
+}
+
+/** 自有收款码渠道待核验事件（客户已提交凭证，等管理员在 LLX Pay 后台核验）。 */
+export const LLX_PAY_PROOF_SUBMITTED_EVENTS = [
+  "PAY_PROOF_SUBMITTED",
+  "PAYMENT_PROOF_SUBMITTED",
+  "PAY_PENDING_REVIEW",
+] as const;
 
 type Tx = Prisma.TransactionClient;
 
@@ -421,7 +449,10 @@ export async function processLlxPayNotify(
   if (!signatureValid) {
     return reject("INVALID_SIGNATURE_OR_TIMESTAMP", 401, false);
   }
-  if (payload.event !== "PAY_SUCCESS") {
+  const isProofSubmitted = (LLX_PAY_PROOF_SUBMITTED_EVENTS as readonly string[]).includes(
+    String(payload.event),
+  );
+  if (payload.event !== "PAY_SUCCESS" && !isProofSubmitted) {
     // 未知/退款类事件：验签已通过，记录后确认收悉，不入账。
     await persistLlxPayNotifyRejection(prisma, auditContext, {
       reason: `UNSUPPORTED_EVENT:${String(payload.event).slice(0, 40)}`,
@@ -435,6 +466,26 @@ export async function processLlxPayNotify(
   }
   if (String(payload.merchant_id) !== parsed.llxMerchantId) {
     return reject("MERCHANT_MISMATCH", 400, true);
+  }
+  // 模式以支付单创建时锁定为准；渠道代码下发时再交叉核对，
+  // PROD 单收到 TEST 通道结果一律拒绝，防测试单冒充正式到账。
+  const paymentMode = llxPayPaymentMode(payment);
+  if (llxPayChannelMismatch(paymentMode, payload.channel_code)) {
+    return reject("CHANNEL_MODE_MISMATCH", 400, true);
+  }
+  if (isProofSubmitted) {
+    if (
+      typeof payload.amount_fen === "number" &&
+      (payload.amount_fen !== payment.amountMinor || payment.currency !== "CNY")
+    ) {
+      return reject("AMOUNT_MISMATCH", 400, true);
+    }
+    return processLlxPayProofSubmitted(prisma, tenant, {
+      auditContext,
+      payment,
+      mode: paymentMode,
+      llxOrderNo: String(payload.order_no),
+    });
   }
   if (payload.status !== "PAID") {
     return reject("STATUS_NOT_PAID", 400, true);
@@ -471,18 +522,18 @@ export async function processLlxPayNotify(
             where: { id: existing.id },
             data: {
               ...fields, status: "RECEIVED", attempts: { increment: 1 },
-              detail: { outcome: "RECEIVED", mode: parsed.mode } as never,
+              detail: { outcome: "RECEIVED", mode: paymentMode, gatewayMode: parsed.mode } as never,
             },
           })
         : await tx.llxPayNotifyEvent.create({
-            data: { ...fields, status: "RECEIVED", detail: { outcome: "RECEIVED", mode: parsed.mode } as never },
+            data: { ...fields, status: "RECEIVED", detail: { outcome: "RECEIVED", mode: paymentMode, gatewayMode: parsed.mode } as never },
           });
       const paidAt = payload.paid_at ? new Date(payload.paid_at) : now;
       const applied = await applyLlxPayPaidInTx(tx, {
         tenant,
         provider,
         payment,
-        mode: parsed.mode,
+        mode: paymentMode,
         llxOrderNo: String(payload.order_no),
         paidAt: Number.isNaN(paidAt.getTime()) ? now : paidAt,
         source: "notify",
@@ -494,8 +545,8 @@ export async function processLlxPayNotify(
           status: applied.duplicate ? "DUPLICATE" : "PROCESSED",
           processedAt: new Date(),
           detail: {
-            outcome: applied.duplicate ? "ALREADY_PAID" : parsed.mode === "TEST" ? "TEST_PAID" : "PAID",
-            mode: parsed.mode,
+            outcome: applied.duplicate ? "ALREADY_PAID" : paymentMode === "TEST" ? "TEST_PAID" : "PAID",
+            mode: paymentMode,
             orderNo: payment.order.orderNo,
             paymentId: payment.id,
           } as never,
@@ -532,6 +583,106 @@ export async function processLlxPayNotify(
       }
     }
     await persistLlxPayNotifyRejection(prisma, auditContext, {
+      reason: "PROCESSING_FAILED", httpStatus: 500, signatureValid: true,
+    }).catch(() => undefined);
+    return { ack: false, httpStatus: 500, duplicate: false, fulfillOrderId: null };
+  }
+}
+
+/**
+ * 自有收款码待核验通知：只提醒、不入账。复用既有
+ * payment.qr_proof_submitted outbox 事件——管理员已勾选的「扫码付款
+ * 凭证待核验」渠道直接覆盖，客户收到等待核验邮件；dedupeKey 按
+ * LLX Pay 订单号唯一，重复通知不重复提醒。TEST 单/已支付单不提醒
+ * （支付成功另有 order.paid 通知，不重复）。
+ */
+async function processLlxPayProofSubmitted(
+  prisma: PrismaClient,
+  tenant: Tenant,
+  input: {
+    auditContext: NotifyAuditContext;
+    payment: Payment & { order: { id: string; orderNo: string; status: string } };
+    mode: LlxPayMode;
+    llxOrderNo: string;
+  },
+): Promise<LlxPayNotifyOutcome> {
+  const fields = notifyEventFields(input.auditContext, true);
+  const shouldNotify = input.mode === "PROD" && input.payment.status === "PENDING";
+  try {
+    return await withTenantTransaction(prisma, tenant.id, async (tx) => {
+      const existing = await tx.llxPayNotifyEvent.findUnique({
+        where: { orderNo_eventType: { orderNo: fields.orderNo, eventType: fields.eventType } },
+      });
+      if (existing && existing.tenantId !== tenant.id) {
+        return { ack: false, httpStatus: 409, duplicate: false, fulfillOrderId: null };
+      }
+      if (existing && (existing.status === "PROCESSED" || existing.status === "DUPLICATE")) {
+        await tx.llxPayNotifyEvent.update({
+          where: { id: existing.id },
+          data: { attempts: { increment: 1 } },
+        });
+        return { ack: true, httpStatus: 200, duplicate: true, fulfillOrderId: null };
+      }
+      const event = existing
+        ? await tx.llxPayNotifyEvent.update({
+            where: { id: existing.id },
+            data: { ...fields, status: "RECEIVED", attempts: { increment: 1 } },
+          })
+        : await tx.llxPayNotifyEvent.create({
+            data: { ...fields, status: "RECEIVED" },
+          });
+      if (shouldNotify) {
+        await tx.outboxEvent.create({
+          data: {
+            tenantId: tenant.id,
+            aggregateType: "ORDER",
+            aggregateId: input.payment.order.id,
+            eventType: "payment.qr_proof_submitted",
+            dedupeKey: `llx-pay-proof:${input.payment.id}:${input.llxOrderNo}`,
+            payload: {
+              orderId: input.payment.order.id,
+              orderNo: input.payment.order.orderNo,
+              paymentId: input.payment.id,
+              provider: LLX_PAY_PROVIDER_CODE,
+              llxOrderNo: input.llxOrderNo,
+            },
+          },
+        });
+        await tx.paymentLog.create({
+          data: {
+            tenantId: tenant.id,
+            paymentId: input.payment.id,
+            level: "info",
+            event: "llx_pay.proof_submitted",
+            message: "LLX Pay 自有收款码凭证已提交，等待管理员在 LLX Pay 后台核验到账",
+            detail: { llxOrderNo: input.llxOrderNo, orderNo: input.payment.order.orderNo } as never,
+          },
+        });
+      }
+      await tx.llxPayNotifyEvent.update({
+        where: { id: event.id },
+        data: {
+          status: "PROCESSED",
+          processedAt: new Date(),
+          detail: {
+            outcome: shouldNotify ? "PROOF_SUBMITTED_NOTIFIED" : "PROOF_SUBMITTED_IGNORED",
+            mode: input.mode,
+            paymentStatus: input.payment.status,
+          } as never,
+        },
+      });
+      return { ack: true, httpStatus: 200, duplicate: !shouldNotify, fulfillOrderId: null };
+    });
+  } catch (error) {
+    const code =
+      typeof error === "object" && error !== null && "code" in error
+        ? String((error as { code: unknown }).code)
+        : null;
+    // outbox 去重键冲突 = 已提醒过，按重复确认止重试。
+    if (code === "P2002") {
+      return { ack: true, httpStatus: 200, duplicate: true, fulfillOrderId: null };
+    }
+    await persistLlxPayNotifyRejection(prisma, input.auditContext, {
       reason: "PROCESSING_FAILED", httpStatus: 500, signatureValid: true,
     }).catch(() => undefined);
     return { ack: false, httpStatus: 500, duplicate: false, fulfillOrderId: null };
@@ -575,6 +726,13 @@ async function reconcileOnePayment(
     ).catch(() => undefined);
   };
 
+  const paymentMode = llxPayPaymentMode(payment);
+  if (queried.status === "PAID" && llxPayChannelMismatch(paymentMode, queried.channelCode)) {
+    await log("llx_pay.reconcile_failed", "LLX Pay 对账渠道与支付单模式不一致，未入账", {
+      mode: paymentMode, channelCode: queried.channelCode ?? null,
+    });
+    return "error";
+  }
   if (queried.status === "PAID") {
     if (queried.amountMinor !== undefined && queried.amountMinor !== payment.amountMinor) {
       await log("llx_pay.reconcile_failed", "LLX Pay 对账金额与支付单不一致，未入账", {
@@ -585,7 +743,7 @@ async function reconcileOnePayment(
     try {
       const outcome = await withTenantTransaction(prisma, tenant.id, (tx) =>
         applyLlxPayPaidInTx(tx, {
-          tenant, provider, payment, mode: adapter.mode,
+          tenant, provider, payment, mode: paymentMode,
           llxOrderNo: queried.providerOrderNo ?? payment.llxPayOrderNo,
           paidAt: now, source: "reconcile", now,
         }),
@@ -594,7 +752,7 @@ async function reconcileOnePayment(
         await fulfillLlxPayOrder(prisma, config, tenant, outcome.fulfillOrderId);
       }
       await log("llx_pay.reconcile_paid", "LLX Pay 对账确认支付成功", {
-        mode: adapter.mode, duplicate: outcome.duplicate,
+        mode: paymentMode, duplicate: outcome.duplicate,
       });
       return "paid";
     } catch (error) {
@@ -734,12 +892,15 @@ export async function queryAndCorrectLlxPayPayment(
   const queried = await adapter.queryPayment(payment.providerTradeId ?? payment.id);
   let corrected = false;
   if (queried.status === "PAID" && payment.status === "PENDING") {
+    if (llxPayChannelMismatch(llxPayPaymentMode(payment), queried.channelCode)) {
+      throw new AppError(409, "LLX_PAY_CHANNEL_MISMATCH", "LLX Pay 查单渠道与支付单模式不一致，未修正");
+    }
     if (queried.amountMinor !== undefined && queried.amountMinor !== payment.amountMinor) {
       throw new AppError(409, "AMOUNT_MISMATCH", "LLX Pay 查单金额与支付单不一致，未修正");
     }
     const outcome = await withTenantTransaction(prisma, tenant.id, (tx) =>
       applyLlxPayPaidInTx(tx, {
-        tenant, provider, payment, mode: adapter.mode,
+        tenant, provider, payment, mode: llxPayPaymentMode(payment),
         llxOrderNo: queried.providerOrderNo ?? payment.llxPayOrderNo,
         paidAt: new Date(), source: "admin_query", now: new Date(),
       }),
@@ -816,7 +977,7 @@ async function lastProvisionLog(prisma: PrismaClient, tenantId: string) {
 /**
  * 为租户在 LLX Pay 开通商户并回填网关配置（幂等）：
  * 已配置完整直接返回；新建商户 secret 加密存 encryptedSecret，
- * config.mode 默认 TEST、enabled 默认 false（无真实上游不对客户
+ * config.mode 默认 TEST、enabled 默认 false（自有收款码未启用不对客户
  * 收款，总部后台手动启用）。Pay 侧已有商户但本地无 secret 时
  * 无法找回密钥（只在新建时返回一次），明确报错需后台轮换后手工填入。
  */

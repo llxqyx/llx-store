@@ -394,7 +394,7 @@ export interface LlxPayProviderConfig {
 
 /**
  * 解析 LLX Pay 网关配置。apiBaseUrl 缺省 https://pay.llxqy.me，
- * mode 缺省 TEST（无真实上游时默认测试通道，不对客户真实收款）；
+ * mode 缺省 TEST（自有收款码未启用时默认测试通道，不对客户真实收款）；
  * llxMerchantId 可由 merchantId 列兜底。API secret 不在 config 中，
  * 只存 encryptedSecret，由调用方以 hasSecret 参与完整性判断。
  */
@@ -551,7 +551,7 @@ export function integrationInfoFor(
         realIntegration: "BLOCKED",
         simulated: true,
         requiredForRealIntegration: [
-          "LLX Pay 接入真实上游渠道并完成小额真实下单/回调/退款联调后，后台切换 mode=PROD",
+          "在 LLX Pay 后台启用自有收款码渠道并完成小额真实下单/核验/回调/退款联调后，后台切换 mode=PROD",
         ],
       };
     }
@@ -726,6 +726,8 @@ export interface QueryPaymentResult {
   notFound?: boolean;
   /** LLX Pay 订单号 order_no。 */
   providerOrderNo?: string;
+  /** LLX Pay 渠道代码（TEST 为测试通道，其余为正式渠道如自有收款码）。 */
+  channelCode?: string | null;
 }
 
 export interface RefundInput {
@@ -747,6 +749,10 @@ export interface RefundResult {
   integrationMode: IntegrationMode;
   failureCode?: string;
   failureMessage?: string;
+  /** 渠道说明（如自有收款码退款待人工登记），落支付日志供管理员处理。 */
+  notice?: string;
+  /** true 表示退款不会自动到账，须人工在收款账户退回并登记后才收敛。 */
+  manualPending?: boolean;
 }
 
 export interface QueryRefundInput {
@@ -1809,7 +1815,7 @@ export class LlxPayPaymentAdapter implements PaymentAdapter {
       throw new AppError(
         502,
         "LLX_PAY_CHANNEL_MISMATCH",
-        "LLX Pay 正式模式返回测试通道或缺少支付地址，拒绝收款（请确认支付中心已接入真实上游）",
+        "LLX Pay 正式模式返回测试通道或缺少支付地址，拒绝收款（请确认支付中心已启用自有收款码渠道）",
         { providerTradeId: outTradeNo },
       );
     }
@@ -1857,6 +1863,7 @@ export class LlxPayPaymentAdapter implements PaymentAdapter {
         amountMinor: result.amount_fen,
         currency: "CNY",
         providerOrderNo: result.order_no,
+        channelCode: result.channel_code ?? null,
       };
     } catch (error) {
       if (error instanceof LlxPayApiError && error.status === 404) {
@@ -1894,11 +1901,29 @@ export class LlxPayPaymentAdapter implements PaymentAdapter {
     return `rf-${createHash("sha256").update(`llx-pay:${seed}`).digest("hex").slice(0, 32)}`;
   }
 
-  private refundStatus(status: string): RefundResult["status"] {
-    if (status === "SUCCESS") return "SUCCEEDED";
-    if (status === "FAILED") return "FAILED";
-    if (status === "CREATED") return "PENDING";
-    return "PROCESSING";
+  /**
+   * 自有收款码渠道退款为人工登记：支付中心受理后停在
+   * MANUAL_PENDING/CREATED/PENDING，管理员在收款账户人工退回并在
+   * LLX Pay 后台登记后才转 SUCCESS。映射为 PENDING（待人工处理）
+   * 并标注 manualPending，绝不冒充已到账；查退款对账收敛终态。
+   */
+  private refundOutcome(result: { status: string; notice?: string }): {
+    status: RefundResult["status"];
+    notice?: string;
+    manualPending?: boolean;
+  } {
+    if (result.status === "SUCCESS") return { status: "SUCCEEDED" };
+    if (result.status === "FAILED") return { status: "FAILED" };
+    if (["CREATED", "PENDING", "MANUAL_PENDING", "WAITING_MANUAL"].includes(result.status)) {
+      return {
+        status: "PENDING",
+        manualPending: true,
+        notice:
+          result.notice ??
+          "自有收款码退款待人工登记：请在收款账户人工退回后到 LLX Pay 后台登记，登记成功后系统自动同步退款状态",
+      };
+    }
+    return { status: "PROCESSING", notice: result.notice };
   }
 
   async refund(input: RefundInput): Promise<RefundResult> {
@@ -1916,7 +1941,7 @@ export class LlxPayPaymentAdapter implements PaymentAdapter {
       });
       return {
         providerRefundId: outRefundNo,
-        status: this.refundStatus(result.status),
+        ...this.refundOutcome(result),
         simulated: this.mode === "TEST",
         integrationMode: this.mode === "TEST" ? "SIMULATED" : "REAL",
       };
@@ -1951,7 +1976,7 @@ export class LlxPayPaymentAdapter implements PaymentAdapter {
     };
     try {
       const result = await this.client.queryRefund(outRefundNo);
-      return { ...base, status: this.refundStatus(result.status) };
+      return { ...base, ...this.refundOutcome(result) };
     } catch {
       return { ...base, status: "UNKNOWN" };
     }

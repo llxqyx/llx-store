@@ -42,6 +42,10 @@ interface MockPay {
   orders: Map<string, { orderNo: string; amountFen: number; status: string }>;
   provisionCount: number;
   failProvision: boolean;
+  /** TEST 测试通道 / OWN_QR 自有收款码正式渠道。 */
+  channel: "TEST" | "OWN_QR";
+  refundStatus: string;
+  queryRefundStatus: string;
 }
 
 function createMockPay(): MockPay {
@@ -50,6 +54,9 @@ function createMockPay(): MockPay {
     orders: new Map(),
     provisionCount: 0,
     failProvision: false,
+    channel: "TEST",
+    refundStatus: "SUCCESS",
+    queryRefundStatus: "SUCCESS",
     fetch: async (input, init) => {
       const url = new URL(String(input));
       const method = init?.method ?? "GET";
@@ -101,8 +108,10 @@ function createMockPay(): MockPay {
         mock.orders.set(outTradeNo, { orderNo, amountFen: Number(body.amount_fen), status: "PAYING" });
         return json(200, {
           order_no: orderNo, out_trade_no: outTradeNo, status: "PAYING",
-          amount_fen: Number(body.amount_fen), channel_code: "TEST", duplicated: false,
-          dispatch: { type: "test", test_pay_url: `/pay/test/${orderNo}` },
+          amount_fen: Number(body.amount_fen), channel_code: mock.channel, duplicated: false,
+          dispatch: mock.channel === "TEST"
+            ? { type: "test", test_pay_url: `/pay/test/${orderNo}` }
+            : { type: "own_qr", pay_url: `/pay/cashier/${orderNo}` },
         });
       }
       const queryMatch = /^\/api\/v1\/payments\/(.+)$/.exec(url.pathname);
@@ -112,7 +121,7 @@ function createMockPay(): MockPay {
         if (!order) return json(404, null, "订单不存在");
         return json(200, {
           order_no: order.orderNo, out_trade_no: outTradeNo, status: order.status,
-          amount_fen: order.amountFen, channel_code: "TEST", paid_at: null, upstream_trade_no: null,
+          amount_fen: order.amountFen, channel_code: mock.channel, paid_at: null, upstream_trade_no: null,
         });
       }
       const closeMatch = /^\/api\/v1\/payments\/(.+)\/close$/.exec(url.pathname);
@@ -123,11 +132,11 @@ function createMockPay(): MockPay {
         return json(200, { order_no: order.orderNo, status: "CLOSED" });
       }
       if (method === "POST" && url.pathname === "/api/v1/refunds") {
-        return json(200, { refund_no: "LLXR1", status: "SUCCESS" });
+        return json(200, { refund_no: "LLXR1", status: mock.refundStatus });
       }
       const refundMatch = /^\/api\/v1\/refunds\/(.+)$/.exec(url.pathname);
       if (method === "GET" && refundMatch) {
-        return json(200, { refund_no: "LLXR1", status: "SUCCESS", amount_fen: 1234 });
+        return json(200, { refund_no: "LLXR1", status: mock.queryRefundStatus, amount_fen: 1234 });
       }
       return json(404, null, "not found");
     },
@@ -533,6 +542,138 @@ describe("LLX Pay 商户开通与后台接口", () => {
     expect(testConnection.json()).toMatchObject({ ok: true });
     expect(typeof testConnection.json().latencyMs).toBe("number");
     expect(JSON.stringify(testConnection.json())).not.toContain(API_SECRET);
+  });
+});
+
+describe("LLX Pay 自有收款码 PROD 启用准备", () => {
+  it("PROD 自有收款码下单返回收银台 pay_url，非模拟、method 非测试标记", async () => {
+    const h = await harness({ mode: "PROD" });
+    h.mock.channel = "OWN_QR";
+    const response = await createPayment(h);
+    expect(response.statusCode, response.body).toBe(201);
+    expect(response.json()).toMatchObject({
+      simulated: false, integrationMode: "REAL", llxPayMode: "PROD", method: "alipay",
+    });
+    expect(response.json().checkoutUrl).toBe(`${PAY_BASE}/pay/cashier/LLXP1`);
+    const methods = await h.app.inject({ method: "GET", url: "/v1/payment-methods", headers });
+    expect((methods.json().items as Array<Record<string, unknown>>)
+      .find((row) => row.code === "llx-pay"))
+      .toMatchObject({ integrationMode: "REAL", simulated: false, llxPayMode: "PROD" });
+  });
+
+  it("模式按支付单锁定：TEST 单在网关切 PROD 后迟到通知仍隔离不入账", async () => {
+    const h = await harness();
+    await createPayment(h);
+    h.fake.tables.paymentProviderConfig[0].config = {
+      apiBaseUrl: PAY_BASE, credentialId: CREDENTIAL_ID, llxMerchantId: MERCHANT_ID, mode: "PROD",
+    };
+    const notify = await notifyRequest(h);
+    expect(notify.statusCode, notify.body).toBe(200);
+    expect(h.fake.tables.payment[0]).toMatchObject({ status: "PAID", method: "llx-pay-test" });
+    expect(h.fake.tables.order[0].status).toBe("PENDING_PAYMENT");
+    expect((h.fake.tables.outboxEvent ?? []).filter((row) => row.eventType === "order.paid")).toHaveLength(0);
+  });
+
+  it("模式按支付单锁定：PROD 单在网关切回 TEST 后通知仍完整入账", async () => {
+    const h = await harness({ mode: "TEST" });
+    h.fake.seed("payment", [
+      {
+        id: "payment-prod2", tenantId: "tenant-1", orderId: "order-1",
+        providerConfigId: "provider-llx-pay", provider: "llx-pay", method: "alipay",
+        providerTradeId: "LLXORDER1.payment-prod2", llxPayOrderNo: "LLXP-PROD2",
+        amountMinor: 1234, refundedMinor: 0, currency: "CNY", status: "PENDING",
+        idempotencyKey: "pay-prod2-key", expiresAt: new Date(Date.now() + 30 * 60 * 1000),
+      },
+    ]);
+    const notify = await notifyRequest(h, { channel_code: "OWN_QR" });
+    expect(notify.statusCode, notify.body).toBe(200);
+    expect(h.fake.tables.order[0].status).toBe("PAID");
+  });
+
+  it("PROD 单收到 TEST 通道通知拒绝入账", async () => {
+    const h = await harness({ mode: "PROD" });
+    h.fake.seed("payment", [
+      {
+        id: "payment-prod3", tenantId: "tenant-1", orderId: "order-1",
+        providerConfigId: "provider-llx-pay", provider: "llx-pay", method: "alipay",
+        providerTradeId: "LLXORDER1.payment-prod3", llxPayOrderNo: "LLXP-PROD3",
+        amountMinor: 1234, refundedMinor: 0, currency: "CNY", status: "PENDING",
+        idempotencyKey: "pay-prod3-key", expiresAt: new Date(Date.now() + 30 * 60 * 1000),
+      },
+    ]);
+    const notify = await notifyRequest(h, { channel_code: "TEST" });
+    expect(notify.statusCode).toBe(400);
+    expect(h.fake.tables.payment[0].status).toBe("PENDING");
+    expect(h.fake.tables.order[0].status).toBe("PENDING_PAYMENT");
+  });
+
+  it("待核验通知只提醒不入账，重复不重复提醒，核验通过后支付成功只入账一次", async () => {
+    const h = await harness({ mode: "PROD" });
+    h.mock.channel = "OWN_QR";
+    await createPayment(h);
+    const proof = await notifyRequest(h, {
+      event: "PAY_PROOF_SUBMITTED", status: "PAYING", channel_code: "OWN_QR",
+    });
+    expect(proof.statusCode, proof.body).toBe(200);
+    expect(h.fake.tables.payment[0].status).toBe("PENDING");
+    expect(h.fake.tables.order[0].status).toBe("PENDING_PAYMENT");
+    const proofEvents = () => (h.fake.tables.outboxEvent ?? [])
+      .filter((row) => row.eventType === "payment.qr_proof_submitted");
+    expect(proofEvents()).toHaveLength(1);
+    expect(proofEvents()[0].dedupeKey).toContain("llx-pay-proof:");
+
+    const duplicate = await notifyRequest(h, {
+      event: "PAY_PROOF_SUBMITTED", status: "PAYING", channel_code: "OWN_QR",
+    });
+    expect(duplicate.statusCode).toBe(200);
+    expect(proofEvents()).toHaveLength(1);
+
+    const paid = await notifyRequest(h, { channel_code: "OWN_QR" });
+    expect(paid.statusCode, paid.body).toBe(200);
+    expect(h.fake.tables.order[0].status).toBe("PAID");
+    expect((h.fake.tables.outboxEvent ?? []).filter((row) => row.eventType === "order.paid")).toHaveLength(1);
+    // 已支付后再来待核验通知不再提醒。
+    const lateProof = await notifyRequest(h, {
+      event: "PAY_PENDING_REVIEW", status: "PAYING", channel_code: "OWN_QR",
+    });
+    expect(lateProof.statusCode).toBe(200);
+    expect(proofEvents()).toHaveLength(1);
+  });
+
+  it("自有收款码退款待人工登记：受理停 PENDING 不冒充到账，登记后查退款收敛", async () => {
+    const h = await harness({ mode: "PROD" });
+    h.mock.channel = "OWN_QR";
+    h.mock.refundStatus = "MANUAL_PENDING";
+    h.mock.queryRefundStatus = "MANUAL_PENDING";
+    await createPayment(h);
+    await notifyRequest(h, { channel_code: "OWN_QR" });
+    expect(h.fake.tables.order[0].status).toBe("PAID");
+    const paymentId = h.fake.tables.payment[0].id;
+    const refund = await h.app.inject({
+      method: "POST",
+      url: `/v1/admin/payments/${paymentId}/refund`,
+      headers: { ...adminHeaders, "idempotency-key": "llx-refund-manual-1" },
+      payload: { reason: "自有码退款" },
+    });
+    expect(refund.statusCode, refund.body).toBe(201);
+    expect(refund.json()).toMatchObject({ status: "PENDING", amountMinor: 1234 });
+    expect(h.fake.tables.payment[0].status).toBe("PAID");
+    expect(h.fake.tables.order[0].status).toBe("PAID");
+    const logs = (h.fake.tables.paymentLog ?? []).filter(
+      (row) => row.event === "refund.pending",
+    );
+    expect(logs.some((row) => String(row.message).includes("人工登记"))).toBe(true);
+
+    h.mock.queryRefundStatus = "SUCCESS";
+    const sync = await h.app.inject({
+      method: "POST",
+      url: `/v1/admin/refunds/${refund.json().id}/sync`,
+      headers: adminHeaders,
+      payload: {},
+    });
+    expect(sync.statusCode, sync.body).toBe(200);
+    expect(sync.json().refund).toMatchObject({ status: "SUCCEEDED" });
+    expect(h.fake.tables.payment[0]).toMatchObject({ status: "REFUNDED", refundedMinor: 1234 });
   });
 });
 

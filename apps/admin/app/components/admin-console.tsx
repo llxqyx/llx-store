@@ -1735,12 +1735,22 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
 
   async function refundPayment(paymentId: string) {
     try {
-      await api(`/v1/admin/payments/${paymentId}/refund`, {
+      const refund = await api<{ status?: string }>(`/v1/admin/payments/${paymentId}/refund`, {
         method: "POST",
         headers: { "idempotency-key": crypto.randomUUID() },
         body: JSON.stringify({ reason: "管理后台退款" }),
       });
-      setMessage("退款已提交并更新订单状态。");
+      // 自有收款码等人工渠道受理后停在 PENDING：必须提示人工登记，
+      // 不能报「已更新订单状态」误导管理员以为已到账。
+      setMessage(
+        refund.status === "SUCCEEDED"
+          ? "退款已成功并更新订单状态。"
+          : refund.status === "PENDING"
+            ? "退款已受理，待人工登记：请在收款账户人工退回后到 LLX Pay 后台登记，登记成功后系统自动同步退款状态。"
+            : refund.status === "FAILED"
+              ? "退款被渠道拒绝，未产生退款，请查看支付记录后重试。"
+              : "退款处理中，系统将自动对账同步状态，请勿重复提交。",
+      );
       await load();
     } catch (refundError) {
       setError(refundError instanceof Error ? refundError.message : "退款失败");

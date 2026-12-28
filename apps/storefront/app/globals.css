@@ -1637,13 +1637,13 @@ body:not(:has(.merchant-console)) .variant.active {
   width: 20px; height: 20px; min-height: 20px; flex: 0 0 auto;
   margin: 2px 0 0; accent-color: var(--cyan);
 }
-.payment-method-main { display: grid; gap: 4px; min-width: 0; }
+.payment-method-main { display: grid; gap: 4px; min-width: 0; flex: 1 1 auto; }
 .payment-method-title { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .payment-method-title strong { font-size: 16px; line-height: 1.35; }
 .payment-method-main small { line-height: 1.55; overflow-wrap: anywhere; }
 .payment-method-badge {
   padding: 2px 8px; border: 1px solid var(--border); border-radius: 999px;
-  font-size: 12px; font-weight: 650; line-height: 1.6; white-space: nowrap;
+  font-size: 12px; font-weight: 650; line-height: 1.6; max-width: 100%; overflow-wrap: anywhere;
 }
 .payment-method-badge-test { border-color: #fedf89; background: #fffaeb; color: #b54708; }
 .payment-method-badge-formal { border-color: #a6f4c5; background: #ecfdf3; color: #067647; }

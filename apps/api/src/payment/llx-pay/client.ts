@@ -13,6 +13,8 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypt
  * {event:"PAY_SUCCESS",order_no,out_trade_no,merchant_id,amount_fen,
  * status,paid_at}，头 x-llxp-timestamp / x-llxp-sign（nonce=order_no），
  * 签名串同上（PATH 为 notify_url 的 pathname，body 为原始报文）。
+ * 自有收款码渠道客户提交凭证待核验时发 PAY_PROOF_SUBMITTED（同签名），
+ * Store 据此提醒管理员去 LLX Pay 后台核验；核验通过后另发 PAY_SUCCESS 入账。
  * LLX Pay 当前不发退款通知，退款状态以查退款对账为准。
  */
 
@@ -64,6 +66,8 @@ export interface LlxPayNotifyPayload {
   amount_fen: number;
   status: string;
   paid_at?: string | null;
+  /** 渠道代码（如 TEST 测试通道 / 自有收款码渠道）；下发时与支付单创建模式核对。 */
+  channel_code?: string | null;
 }
 
 /**

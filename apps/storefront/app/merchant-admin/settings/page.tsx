@@ -18,6 +18,11 @@ export default function MerchantSettingsPage() {
       : [],
   );
   const [method, setMethod] = useState(merchant.payoutMethod ?? "BANK");
+  const [shareImage, setShareImage] = useState<UploadedImage[]>(
+    merchant.shareImageUrl
+      ? [{ assetId: imageAssetIdFromUrl(merchant.shareImageUrl), url: merchant.shareImageUrl }]
+      : [],
+  );
   const [saving, setSaving] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
@@ -55,6 +60,21 @@ export default function MerchantSettingsPage() {
       defaultCarrier: String(form.get("defaultCarrier") ?? "").trim() || null,
       ...(logoChanged ? { logoAssetId: logo[0]?.assetId ?? null } : {}),
     }, "商家资料已保存。");
+  }
+
+  async function saveShare(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const imageChanged = (shareImage[0]?.url ?? null) !== (merchant.shareImageUrl ?? null);
+    if (imageChanged && shareImage[0] && !shareImage[0].assetId) {
+      setError("分享图无效，请移除后重新上传再保存。");
+      return;
+    }
+    await save("share", {
+      shareTitle: String(form.get("shareTitle") ?? "").trim() || null,
+      shareDescription: String(form.get("shareDescription") ?? "").trim() || null,
+      ...(imageChanged ? { shareImageAssetId: shareImage[0]?.assetId ?? null } : {}),
+    }, "分享设置已保存，微信/QQ 分享店铺链接时显示。");
   }
 
   async function savePayout(event: FormEvent<HTMLFormElement>) {
@@ -166,6 +186,38 @@ export default function MerchantSettingsPage() {
                 清除默认账号
               </button>
             ) : null}
+          </div>
+        </form>
+      </section>
+
+      <section className="mc-card">
+        <div className="mc-card-head"><h2>分享设置</h2><small>微信/QQ 分享店铺链接时显示</small></div>
+        <p className="mc-muted">
+          留空时自动用商家名称、店铺公告和店标。分享图建议 1200×630，从本机直接上传。
+        </p>
+        <form className="mc-form" onSubmit={saveShare}>
+          <div className="mc-form-grid">
+            <div className="mc-field">
+              <span>分享图（可选）</span>
+              <ImageUploader images={shareImage} onChange={setShareImage} max={1} disabled={frozen}
+                hint="建议 1200×630 横图，显示在分享卡片上。" />
+            </div>
+            <label>
+              分享标题（可选）
+              <input name="shareTitle" maxLength={120} placeholder={merchant.name}
+                defaultValue={merchant.shareTitle ?? ""} disabled={frozen} />
+            </label>
+            <label className="mc-wide">
+              分享介绍（可选）
+              <textarea name="shareDescription" maxLength={300} rows={3}
+                placeholder="一句话介绍你的店铺，分享时显示在标题下方"
+                defaultValue={merchant.shareDescription ?? ""} disabled={frozen} />
+            </label>
+          </div>
+          <div className="mc-actions">
+            <button type="submit" className="mc-btn mc-btn-primary" disabled={frozen || saving === "share"}>
+              {saving === "share" ? "正在保存…" : "保存分享设置"}
+            </button>
           </div>
         </form>
       </section>

@@ -191,9 +191,13 @@ const fieldLabels: Record<string, string> = {
   requireSsl: "要求启用 SSL",
   reservedLabels: "保留的系统域名前缀",
   robots: "Robots 规则",
-  seoDescription: "SEO 描述",
+  seoDescription: "分享/SEO 介绍",
   seoKeywords: "SEO 关键词",
-  seoTitle: "SEO 标题",
+  seoTitle: "分享/SEO 标题",
+  shareImageUrl: "分享图 URL（微信/QQ 卡片图）",
+  faviconUrl: "Favicon URL",
+  notFoundTitle: "404 标题",
+  notFoundBody: "404 文案",
   sslAutoRenew: "SSL 自动续期",
   systemDomainSuffix: "系统域名后缀",
   title: "SEO 标题",
@@ -502,23 +506,18 @@ export function DomainCenter({
   );
   const policy = useMemo(() => asRecord(data?.policy), [data]);
   const seoOriginal = useMemo<UnknownRecord>(() => {
-    if (!selectedItem) return {};
-    const nested = asRecord(selectedItem.seo);
-    if (Object.keys(nested).length) return nested;
-    const flat: UnknownRecord = {};
-    for (const key of ["seoTitle", "seoDescription", "seoKeywords", "canonicalUrl", "ogTitle", "ogDescription", "ogImageUrl", "robots"]) {
-      if (selectedItem[key] !== undefined) flat[key] = selectedItem[key];
-    }
-    if (Object.keys(flat).length) return flat;
+    // 字段名与接口一致（seoTitle/seoDescription/shareImageUrl 等），
+    // 分享标题/介绍/分享图即微信/QQ 分享卡片内容，留空用店铺名/简介/品牌图。
+    const nested = asRecord(selectedItem?.seo);
+    const source = { ...asRecord(selectedItem), ...nested };
     return {
-      title: "",
-      description: "",
-      keywords: "",
-      canonicalUrl: "",
-      ogTitle: "",
-      ogDescription: "",
-      ogImageUrl: "",
-      robots: "",
+      seoTitle: text(source.seoTitle) || text(source.title),
+      seoDescription: text(source.seoDescription) || text(source.description),
+      seoKeywords: text(source.seoKeywords) || text(source.keywords),
+      shareImageUrl: text(source.shareImageUrl),
+      faviconUrl: text(source.faviconUrl),
+      notFoundTitle: text(source.notFoundTitle),
+      notFoundBody: text(source.notFoundBody),
     };
   }, [selectedItem]);
   const stats = useMemo(() => flattenStats(data?.stats), [data]);

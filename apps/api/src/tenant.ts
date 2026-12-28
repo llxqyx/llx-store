@@ -151,17 +151,27 @@ async function resolveHostShopContextUncached(
         if (merchant.status !== "ACTIVE") {
           return { kind: "frozen", hostname, tenant: null, merchant: null, message: "该商家店铺已停用，暂时无法访问", seo: null };
         }
-        return { kind: "merchant", hostname, tenant: parent, merchant, message: null, seo: buildDomainSeo(domain, { name: merchant.name }) };
+        return { kind: "merchant", hostname, tenant: parent, merchant, message: null, seo: buildDomainSeo(domain, { name: merchant.name, description: merchant.announcement || merchant.businessScope, shareImageUrl: merchant.logoUrl }) };
       }
     }
   }
+  const brand = await withTenantTransaction(prisma, shopTenant.id, (tx) =>
+    tx.tenantBrand.findUnique({
+      where: { tenantId: shopTenant.id },
+      select: { brandName: true, footerText: true, logoUrl: true, backgroundImageUrl: true },
+    }),
+  ).catch(() => null);
   return {
     kind: shopTenant.parentTenantId ? "branch" : "main",
     hostname,
     tenant: shopTenant,
     merchant: null,
     message: null,
-    seo: buildDomainSeo(domain, shopTenant),
+    seo: buildDomainSeo(domain, {
+      name: brand?.brandName || shopTenant.name,
+      description: brand?.footerText,
+      shareImageUrl: brand?.backgroundImageUrl || brand?.logoUrl,
+    }),
   };
 }
 

@@ -617,7 +617,7 @@ export function validateDomainSeo(input: DomainSeoInput): Required<DomainSeoInpu
  */
 export function buildDomainSeo(
   domain: DomainLike & DomainSeoInput,
-  tenant: { name: string },
+  tenant: { name: string; description?: string | null; shareImageUrl?: string | null },
 ): {
   hostname: string;
   canonicalUrl: string;
@@ -635,10 +635,15 @@ export function buildDomainSeo(
     hostname: domain.hostname,
     canonicalUrl: `${scheme}://${domain.hostname}/`,
     title: domain.seoTitle?.trim() || tenant.name,
-    description: domain.seoDescription?.trim() || null,
+    // 分享介绍默认用店铺简介，未配置时生成店铺名介绍，保证微信/QQ 分享有卡片文案。
+    description:
+      domain.seoDescription?.trim() ||
+      tenant.description?.trim() ||
+      `${tenant.name}官方店铺，商品、价格与服务以店铺页面为准，欢迎进店选购。`,
     keywords: normalizeSeoKeywords(domain.seoKeywords),
     faviconUrl: domain.faviconUrl ?? null,
-    shareImageUrl: domain.shareImageUrl ?? null,
+    // 分享图默认用店铺品牌图（店标/横幅），商家/分站可在后台直传覆盖。
+    shareImageUrl: domain.shareImageUrl ?? tenant.shareImageUrl ?? null,
     notFoundTitle: domain.notFoundTitle?.trim() || "页面不存在",
     notFoundBody: domain.notFoundBody?.trim() || null,
     indexable: domain.domainStatus === "ACTIVE" && domain.verificationStatus === "VERIFIED",

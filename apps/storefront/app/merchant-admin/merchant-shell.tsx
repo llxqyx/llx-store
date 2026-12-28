@@ -47,6 +47,9 @@ export interface MerchantProfile {
   status: string;
   hostname?: string | null;
   backendUrl?: string | null;
+  shareTitle?: string | null;
+  shareDescription?: string | null;
+  shareImageUrl?: string | null;
   commissionRateBps: number;
   frozenReason: string | null;
   approvedAt: string | null;

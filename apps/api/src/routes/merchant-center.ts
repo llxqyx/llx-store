@@ -163,7 +163,7 @@ export function registerMerchantCenterRoutes(
   app.get("/v1/merchant/profile", async (req) => {
     const auth = await requireUser(req, prisma);
     const tenant = await resolveTenant(req, prisma, config);
-    return withTenantTransaction(prisma, tenant.id, async (tx) => {
+    const result = await withTenantTransaction(prisma, tenant.id, async (tx) => {
       const [merchant, application] = await Promise.all([
         tx.merchant.findFirst({ where: { tenantId: tenant.id, userId: auth.user.id } }),
         tx.merchantApplication.findFirst({
@@ -178,6 +178,19 @@ export function registerMerchantCenterRoutes(
         scope: MERCHANT_SCOPE,
       };
     });
+    if (result.merchant?.hostname) {
+      const domain = await prisma.tenantDomain.findUnique({
+        where: { hostname: result.merchant.hostname },
+        select: { seoTitle: true, seoDescription: true, shareImageUrl: true },
+      }).catch(() => null);
+      result.merchant = {
+        ...result.merchant,
+        shareTitle: domain?.seoTitle ?? null,
+        shareDescription: domain?.seoDescription ?? null,
+        shareImageUrl: domain?.shareImageUrl ?? null,
+      };
+    }
+    return result;
   });
 
   app.get("/v1/merchant/me", async (req) => {
@@ -329,7 +342,18 @@ export function registerMerchantCenterRoutes(
   // 店标只接受直传资产 id，默认收款账号加密存储且只回显末四位。
   app.get("/v1/merchant/settings", async (req) => {
     const { merchant } = await requireMerchant(req);
-    return serializeMerchant(merchant);
+    const domain = merchant.hostname
+      ? await prisma.tenantDomain.findUnique({
+          where: { hostname: merchant.hostname },
+          select: { seoTitle: true, seoDescription: true, shareImageUrl: true },
+        }).catch(() => null)
+      : null;
+    return {
+      ...serializeMerchant(merchant),
+      shareTitle: domain?.seoTitle ?? null,
+      shareDescription: domain?.seoDescription ?? null,
+      shareImageUrl: domain?.shareImageUrl ?? null,
+    };
   });
 
   app.patch("/v1/merchant/settings", async (req) => {
@@ -346,6 +370,10 @@ export function registerMerchantCenterRoutes(
         defaultCarrier: optionalText(80).nullable().optional(),
         // 店标直传资产 id；null 表示移除店标。不接受 logoUrl 链接字段。
         logoAssetId: z.string().trim().min(1).max(128).nullable().optional(),
+        // 分享卡片（微信/QQ）：标题/介绍/分享图，写入商家域名 SEO；留空用店铺名/简介/店标。
+        shareTitle: optionalText(120).nullable().optional(),
+        shareDescription: optionalText(300).nullable().optional(),
+        shareImageAssetId: z.string().trim().min(1).max(128).nullable().optional(),
         // 默认收款：整体设置或整体清除（null），不做部分更新，
         // 避免方式/户名/账号三者不一致。
         payout: z
@@ -361,6 +389,7 @@ export function registerMerchantCenterRoutes(
       .strict()
       .refine((value) => Object.keys(value).length > 0, "至少提供一个要更新的字段")
       .parse(req.body);
+    let resolvedShareImageUrl: string | null | undefined;
     const updated = await withTenantTransaction(prisma, tenant.id, async (tx) => {
       const data: Record<string, unknown> = {};
       if (body.name !== undefined) data.name = body.name;
@@ -392,13 +421,59 @@ export function registerMerchantCenterRoutes(
           data.payoutAccountLast4 = body.payout.account.slice(-4);
         }
       }
-      return tx.merchant.update({ where: { id: merchant.id }, data });
+      const updatedMerchant = await tx.merchant.update({ where: { id: merchant.id }, data });
+      if (
+        merchant.hostname &&
+        (body.shareTitle !== undefined ||
+          body.shareDescription !== undefined ||
+          body.shareImageAssetId !== undefined)
+      ) {
+        const shareImageUrl =
+          body.shareImageAssetId === undefined
+            ? undefined
+            : body.shareImageAssetId
+              ? (await resolveOwnImageAssets(tx, tenant.id, auth.user.id, [body.shareImageAssetId]))[0]
+                  .publicUrl
+              : null;
+        resolvedShareImageUrl = shareImageUrl;
+      }
+      return updatedMerchant;
     });
+    if (
+      merchant.hostname &&
+      (body.shareTitle !== undefined ||
+        body.shareDescription !== undefined ||
+        body.shareImageAssetId !== undefined)
+    ) {
+      // 商家域名记录归属商家子租户，平台租户事务的隔离规则会拦截；
+      // 商家身份已校验，只按其自有 hostname 更新分享字段。
+      await prisma.tenantDomain.updateMany({
+        where: { hostname: merchant.hostname },
+        data: {
+          ...(body.shareTitle !== undefined ? { seoTitle: body.shareTitle ?? null } : {}),
+          ...(body.shareDescription !== undefined
+            ? { seoDescription: body.shareDescription ?? null }
+            : {}),
+          ...(resolvedShareImageUrl !== undefined ? { shareImageUrl: resolvedShareImageUrl } : {}),
+        },
+      });
+    }
     await writeTenantAudit(prisma, tenant.id, auth.user.id, "merchant.settings_updated", "Merchant", merchant.id, {
       merchantId: merchant.id,
       changedFields: Object.keys(body),
     });
-    return serializeMerchant(updated);
+    const domain = updated.hostname
+      ? await prisma.tenantDomain.findUnique({
+          where: { hostname: updated.hostname },
+          select: { seoTitle: true, seoDescription: true, shareImageUrl: true },
+        }).catch(() => null)
+      : null;
+    return {
+      ...serializeMerchant(updated),
+      shareTitle: domain?.seoTitle ?? null,
+      shareDescription: domain?.seoDescription ?? null,
+      shareImageUrl: domain?.shareImageUrl ?? null,
+    };
   });
 
   app.get("/v1/merchant/overview", async (req) => {

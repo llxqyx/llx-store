@@ -2,13 +2,27 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { FormEvent, useState } from "react";
+import { FormEvent, useEffect, useState } from "react";
+import OAuthLogin from "../components/oauth-login";
 import { api } from "../lib/api";
 import { loginWithPasskey } from "../lib/passkey";
 
 export default function LoginPage() {
   const router = useRouter();
   const [error, setError] = useState<string | null>(null);
+
+  // 第三方登录回调失败时 API 跳回 /login?error=中文提示，这里展示
+  // 并清掉地址栏参数，避免刷新后重复提示。
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const callbackError = params.get("error");
+    if (callbackError) {
+      setError(callbackError.slice(0, 200));
+      params.delete("error");
+      const query = params.toString();
+      window.history.replaceState(null, "", query ? `/login?${query}` : "/login");
+    }
+  }, []);
 
   async function login(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -54,6 +68,7 @@ export default function LoginPage() {
         <button className="button button-secondary button-wide" type="button" onClick={() => void passkeyLogin()}>
           使用 Passkey 登录
         </button>
+        <OAuthLogin />
         <p className="muted">还没有账号？<Link href="/register">注册</Link></p>
       </section>
     </main>

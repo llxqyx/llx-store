@@ -422,12 +422,17 @@ describe("Passkey / OAuth 统一风险审计", () => {
         TEST_AUTH_HASH_KEY,
       ),
     )}`;
-    const callback = () =>
+    const callback = (accept?: string) =>
       h.app.inject({
         method: "GET",
         url: `/v1/auth/providers/google/callback?code=auth-code&state=${state}`,
         remoteAddress: "198.51.100.42",
-        headers: { cookie, "x-tenant-slug": "demo", "user-agent": FIREFOX },
+        headers: {
+          cookie,
+          "x-tenant-slug": "demo",
+          "user-agent": FIREFOX,
+          ...(accept ? { accept } : {}),
+        },
       });
     return { h, callback };
   }
@@ -462,6 +467,43 @@ describe("Passkey / OAuth 统一风险审计", () => {
       outcome: "allowed",
     });
     expect(JSON.stringify(audit)).not.toContain("owner@example.com");
+  });
+
+  it("OAuth 浏览器回调成功 302 到 /account 并下发会话 Cookie", async () => {
+    const { h, callback } = await oauthHarness({
+      sub: "google-sub-1",
+      email: "owner@example.com",
+      email_verified: true,
+      name: "Owner",
+    });
+    h.fake.seed("userIdentity", [
+      {
+        id: "identity-1",
+        userId: h.userId,
+        provider: "GOOGLE",
+        providerSubject: "google-sub-1",
+        email: "owner@example.com",
+      },
+    ]);
+    const response = await callback("text/html,application/xhtml+xml");
+    expect(response.statusCode).toBe(302);
+    expect(response.headers.location).toBe("/account");
+    expect(String(response.headers["set-cookie"])).toContain("llx_session=");
+    expect(h.fake.tables.session).toHaveLength(2);
+  });
+
+  it("OAuth 浏览器回调失败 302 到 /login 并带中文提示", async () => {
+    const { h, callback } = await oauthHarness({
+      sub: "google-sub-attacker",
+      email: "owner@example.com",
+      email_verified: false,
+    });
+    const response = await callback("text/html,application/xhtml+xml");
+    expect(response.statusCode).toBe(302);
+    const location = String(response.headers.location);
+    expect(location.startsWith("/login?error=")).toBe(true);
+    expect(decodeURIComponent(location.slice("/login?error=".length))).toContain("邮箱尚未验证");
+    expect(h.fake.tables.session).toHaveLength(1);
   });
 
   it("OAuth 未验证邮箱不得绑定既有账户：403、无会话、无绑定、失败审计", async () => {

@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { FormEvent, useState } from "react";
+import OAuthLogin from "../components/oauth-login";
 import { api } from "../lib/api";
 
 export default function RegisterPage() {
@@ -70,6 +71,7 @@ export default function RegisterPage() {
           <p className="muted">注册即表示你已阅读并同意<Link href="/agreement" target="_blank">《用户协议》</Link><Link href="/terms" target="_blank">《服务条款》</Link>与<Link href="/privacy" target="_blank">《隐私政策》</Link>。</p>
           <button className="button button-primary button-wide" type="submit">注册</button>
         </form>
+        <OAuthLogin />
         <p className="muted">已有账号？<Link href="/login">登录</Link></p>
       </section>
     </main>

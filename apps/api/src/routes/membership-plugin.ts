@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import type { PrismaClient } from "@prisma/client";
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import {
   assertCsrf,
@@ -631,7 +631,7 @@ export function registerMembershipPluginRoutes(
           type: { in: ["GOOGLE_OIDC", "QQ_LOGIN", "LLX_ID"] },
         },
         orderBy: { createdAt: "asc" },
-        select: { code: true, name: true, type: true, enabled: true, config: true },
+        select: { code: true, name: true, type: true, enabled: true, config: true, encryptedSecret: true },
       }),
     );
     return {
@@ -642,6 +642,9 @@ export function registerMembershipPluginRoutes(
         enabled: plugin.enabled,
         configured: (() => {
           if (plugin.type !== "GOOGLE_OIDC" && plugin.type !== "LLX_ID") return false;
+          // Client Secret 未保存时 start/callback 必然失败，前台不应
+          // 显示登录按钮（只判断存在性，不回显密文）。
+          if (!plugin.encryptedSecret) return false;
           try {
             const record =
               plugin.config && typeof plugin.config === "object" && !Array.isArray(plugin.config)
@@ -724,10 +727,37 @@ export function registerMembershipPluginRoutes(
     };
   });
 
+  // OIDC 回调：浏览器整页跳转回来（Accept 含 text/html）时成功
+  // 302 到 /account、失败 302 到 /login?error=中文提示；API 调用
+  // 保持 JSON 响应。state/nonce/PKCE 校验不变。
   app.get("/v1/auth/providers/:code/callback", async (req, reply) => {
+    const wantsHtml = (req.headers.accept ?? "").includes("text/html");
+    try {
+      return await handleOidcCallback(req, reply, wantsHtml);
+    } catch (error) {
+      if (!wantsHtml) throw error;
+      const message =
+        error instanceof AppError ? error.message : "第三方登录失败，请重试或使用邮箱登录";
+      return reply.redirect(`/login?error=${encodeURIComponent(message)}`, 302);
+    }
+  });
+
+  async function handleOidcCallback(req: FastifyRequest, reply: FastifyReply, wantsHtml: boolean) {
     const tenant = await resolveTenant(req, prisma, config);
     const params = z.object({ code: z.string().min(1).max(80) }).parse(req.params);
-    const query = z.object({ code: z.string().min(1), state: z.string().min(1) }).parse(req.query);
+    const query = z
+      .object({
+        code: z.string().min(1).optional(),
+        state: z.string().min(1).optional(),
+        error: z.string().max(80).optional(),
+      })
+      .parse(req.query);
+    if (query.error || !query.code || !query.state) {
+      await loginRisk.recordLoginFailure(req, { reason: "oauth_cancelled", method: "OAUTH" });
+      throw badRequest("第三方登录未完成，请重试或使用邮箱登录");
+    }
+    const authCode = query.code;
+    const authState = query.state;
     const cookieHeader = req.headers.cookie ?? "";
     const stateCookie = cookieHeader
       .split(";")
@@ -748,7 +778,7 @@ export function registerMembershipPluginRoutes(
       await loginRisk.recordLoginFailure(req, { reason: "oauth_state_missing", method: "OAUTH" });
       throw badRequest("OIDC 登录状态已过期，请重新登录");
     }
-    if (saved.state !== query.state || saved.code !== params.code || saved.tenantId !== tenant.id) {
+    if (saved.state !== authState || saved.code !== params.code || saved.tenantId !== tenant.id) {
       await loginRisk.recordLoginFailure(req, { reason: "oauth_state_mismatch", method: "OAUTH" });
       throw badRequest("OIDC 登录状态校验失败");
     }
@@ -778,7 +808,7 @@ export function registerMembershipPluginRoutes(
     try {
       tokenData = await exchangeAuthorizationCode({
         discovery,
-        code: query.code,
+        code: authCode,
         redirectUri,
         clientId,
         clientSecret: decryptSecret(plugin.encryptedSecret, config.dataEncryptionKeyring, "plugin-secret"),
@@ -897,10 +927,11 @@ export function registerMembershipPluginRoutes(
     await ensureTenantCustomer(prisma, tenant, identity.user);
     const token = await createSession(prisma, identity.user, req, config);
     setSessionCookie(reply, token, config);
+    if (wantsHtml) return reply.redirect("/account", 302);
     return {
       ok: true,
       user: { id: identity.user.id, email: identity.user.email },
       security: { riskLevel: risk.level, method: "OAUTH", provider },
     };
-  });
+  }
 }

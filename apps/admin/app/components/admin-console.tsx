@@ -4159,8 +4159,8 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
                 plugin.code === "telegram-shop" ? [["chatId", "Telegram 频道/群 Chat ID", "@频道用户名或 -100 开头 ID"], ["shopUrl", "商城地址", "https://shop.example.com"], ["botUsername", "Bot 用户名", ""]] :
                 plugin.code === "notify-admin-email" ? [["recipients", "管理员邮箱（多个用逗号分隔）", "admin@example.com"]] :
                 plugin.code.startsWith("notify-") ? [] :
-                plugin.type === "GOOGLE_OIDC" || plugin.type === "LLX_ID" ? [["issuer", "Issuer 地址", ""], ["clientId", "Client ID", ""], ["redirectUri", "回调地址", "https://shop.example.com/v1/auth/oauth/callback"]] :
-                plugin.type === "QQ_LOGIN" ? [["appId", "QQ App ID", ""], ["redirectUri", "回调地址", "https://shop.example.com/v1/auth/qq/callback"]] :
+                plugin.type === "GOOGLE_OIDC" || plugin.type === "LLX_ID" ? [["issuer", "Issuer 地址", ""], ["clientId", "Client ID", ""], ["redirectUri", "回调地址", `https://商城域名/v1/auth/providers/${plugin.code}/callback`]] :
+                plugin.type === "QQ_LOGIN" ? [["appId", "QQ App ID", ""], ["redirectUri", "回调地址", `https://商城域名/v1/auth/providers/${plugin.code}/callback`]] :
                 plugin.code === "smtp" ? [["host", "SMTP 服务器", "smtp.example.com"], ["port", "端口", "465"], ["username", "发件邮箱账号", ""], ["fromName", "发件人名称", "集解"], ["fromEmail", "发件邮箱", ""], ["secure", "SSL（true/false）", "true"]] :
                 plugin.code === "payment-epay" ? [["apiBaseUrl", "易支付接口地址", "https://pay.example.com"], ["merchantId", "商户 ID（PID）", ""], ["notifyUrl", "异步回调地址", ""], ["returnUrl", "同步返回地址", ""]] :
                 plugin.code === "payment-qr" ? [["accountName", "收款账户名", ""], ["instructions", "付款说明", "付款时请备注订单号"]] :

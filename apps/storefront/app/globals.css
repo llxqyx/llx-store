@@ -1656,3 +1656,15 @@ body:not(:has(.merchant-console)) .variant.active {
 .qr-payment-box label { text-align: left; min-width: 0; }
 .qr-payment-box input[type="file"] { max-width: 100%; }
 .qr-payment-box .qr-proof-submit { min-height: 48px; width: 100%; }
+
+/* 第三方登录（LLX ID / Google）入口：实色企业风，无渐变。 */
+.oauth-login { display: grid; gap: 12px; margin-top: 16px; }
+.oauth-divider {
+  display: flex; align-items: center; gap: 12px;
+  color: var(--muted); font-size: 13px;
+}
+.oauth-divider::before, .oauth-divider::after {
+  content: ""; flex: 1; height: 1px; background: var(--border);
+}
+.oauth-button { min-height: 46px; font-weight: 650; }
+.oauth-button:disabled { opacity: .6; cursor: wait; }

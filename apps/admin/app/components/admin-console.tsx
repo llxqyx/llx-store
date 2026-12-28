@@ -2788,7 +2788,7 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
       <main className="admin-layout">
         <aside className="admin-sidebar" aria-label={tr("common.adminSidebar")}>
           <div className="sidebar-brand">
-            <span className="sidebar-logo">L</span>
+            <span className="sidebar-logo"><img src="/icon-192.png?v=20261228c" alt="LLX Store" width={30} height={30} /></span>
             <div className="sidebar-brand-text"><strong>LLX Store</strong><small>{tr("common.hqCenter")}</small></div>
           </div>
           <nav aria-label={tr("common.adminNav")}>
@@ -3005,7 +3005,7 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
       ) : null}
       <aside className="admin-sidebar" aria-label={tr("common.adminSidebar")}>
         <div className="sidebar-brand">
-          <span className="sidebar-logo">L</span>
+          <span className="sidebar-logo"><img src="/icon-192.png?v=20261228c" alt="LLX Store" width={30} height={30} /></span>
           <div className="sidebar-brand-text"><strong>LLX Store</strong><small>{me.consoleType === "branch" ? `分站后台${me.subscription ? ` · ${me.subscription.planName}` : ""}` : tr("common.hqCenter")}</small></div>
           <button
             type="button"

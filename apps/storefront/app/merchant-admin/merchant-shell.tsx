@@ -239,7 +239,7 @@ export function MerchantShell({ children }: { children: ReactNode }) {
               // eslint-disable-next-line @next/next/no-img-element
               <img src={merchant.logoUrl} alt="" />
             ) : (
-              <span aria-hidden="true">{merchant.name.slice(0, 1)}</span>
+              <img src="/icon-192.png?v=20261228c" alt="LLX Store" />
             )}
             <div>
               <strong>{merchant.name}</strong>

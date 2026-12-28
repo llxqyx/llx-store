@@ -3,6 +3,7 @@ import type { PrismaClient, Tenant, TenantDomain } from "@prisma/client";
 import type { FastifyRequest } from "fastify";
 import type { ApiConfig } from "./config.js";
 import {
+  buildDomainSeo,
   checkDomainServable,
   effectivePolicy,
   normalizeHostname,
@@ -85,6 +86,7 @@ export interface HostShopContext {
     status: string;
   } | null;
   message: string | null;
+  seo: ReturnType<typeof buildDomainSeo> | null;
 }
 
 const hostContextCache = new WeakMap<object, Promise<HostShopContext>>();
@@ -111,14 +113,14 @@ async function resolveHostShopContextUncached(
 ): Promise<HostShopContext> {
   const hostname = requestHostname(req);
   if (!hostname) {
-    return { kind: "unbound", hostname, tenant: null, merchant: null, message: "域名未绑定店铺" };
+    return { kind: "unbound", hostname, tenant: null, merchant: null, message: "域名未绑定店铺", seo: null };
   }
   const domain = await prisma.tenantDomain.findUnique({
     where: { hostname },
     include: { tenant: true },
   }).catch(() => null);
   if (!domain) {
-    return { kind: "unbound", hostname, tenant: null, merchant: null, message: "该域名尚未绑定店铺，请确认域名是否正确，或联系平台管理员开通" };
+    return { kind: "unbound", hostname, tenant: null, merchant: null, message: "该域名尚未绑定店铺，请确认域名是否正确，或联系平台管理员开通", seo: null };
   }
   const servable = checkDomainServable(domain, domain.tenant.status);
   if (!servable.servable) {
@@ -129,6 +131,7 @@ async function resolveHostShopContextUncached(
       tenant: null,
       merchant: null,
       message: frozen ? "该店铺已停用，暂时无法访问" : "该域名尚未开通完成，请稍后再试或联系平台管理员",
+      seo: null,
     };
   }
   const shopTenant = domain.tenant;
@@ -146,9 +149,9 @@ async function resolveHostShopContextUncached(
       ).catch(() => null);
       if (merchant) {
         if (merchant.status !== "ACTIVE") {
-          return { kind: "frozen", hostname, tenant: null, merchant: null, message: "该商家店铺已停用，暂时无法访问" };
+          return { kind: "frozen", hostname, tenant: null, merchant: null, message: "该商家店铺已停用，暂时无法访问", seo: null };
         }
-        return { kind: "merchant", hostname, tenant: parent, merchant, message: null };
+        return { kind: "merchant", hostname, tenant: parent, merchant, message: null, seo: buildDomainSeo(domain, { name: merchant.name }) };
       }
     }
   }
@@ -158,6 +161,7 @@ async function resolveHostShopContextUncached(
     tenant: shopTenant,
     merchant: null,
     message: null,
+    seo: buildDomainSeo(domain, shopTenant),
   };
 }
 

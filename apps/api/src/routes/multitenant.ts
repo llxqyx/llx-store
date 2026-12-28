@@ -104,6 +104,7 @@ export function registerMultitenantRoutes(
           }
         : null,
       message: host.message,
+      seo: host.seo,
     };
   });
 

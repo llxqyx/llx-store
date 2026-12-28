@@ -45,7 +45,12 @@ export async function generateMetadata(): Promise<Metadata> {
     keywords: seo?.keywords?.trim() || undefined,
     alternates: seo?.canonicalUrl ? { canonical: seo.canonicalUrl } : undefined,
     robots: seo && !seo.indexable ? { index: false, follow: false } : undefined,
-    icons: { icon: seo?.faviconUrl?.trim() || "/favicon.ico" },
+    icons: {
+      icon: seo?.faviconUrl?.trim()
+        ? seo.faviconUrl.trim() + (seo.faviconUrl.includes("?") ? "&v=20261228b" : "?v=20261228b")
+        : "/favicon.ico?v=20261228b",
+      apple: "/icon-192.png?v=20261228b",
+    },
     openGraph: {
       title,
       description,

@@ -6,6 +6,10 @@ import "./globals.css";
 export const metadata: Metadata = {
   title: "商城管理后台",
   description: "商城管理后台",
+  icons: {
+    icon: "/favicon.ico?v=20261228b",
+    apple: "/icon-192.png?v=20261228b",
+  },
 };
 
 export default function RootLayout({ children }: Readonly<{ children: ReactNode }>) {

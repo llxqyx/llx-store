@@ -130,6 +130,26 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     },
   );
 
+  // 表单回调解析：支付宝官方异步通知与易支付通道回调均为
+  // application/x-www-form-urlencoded，Fastify 本身不带该解析器
+  // （未注册时返回 415）。重复键保留为数组，由各回调处理层决定
+  // 拒绝（支付宝通知防参数污染）或取首项（易支付 stringParams）。
+  app.addContentTypeParser(
+    "application/x-www-form-urlencoded",
+    { parseAs: "string" },
+    (_req, body, done) => {
+      const text = typeof body === "string" ? body : body.toString("utf8");
+      const parsed: Record<string, string | string[]> = {};
+      for (const [name, value] of new URLSearchParams(text)) {
+        const existing = parsed[name];
+        if (existing === undefined) parsed[name] = value;
+        else if (Array.isArray(existing)) existing.push(value);
+        else parsed[name] = [existing, value];
+      }
+      return done(null, parsed);
+    },
+  );
+
   await app.register(helmet, {
     contentSecurityPolicy: {
       directives: {

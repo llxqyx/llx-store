@@ -55,8 +55,10 @@ const UNIQUE_CONSTRAINTS: Record<string, string[][]> = {
   refund: [
     ["tenantId", "idempotencyKey"],
     ["tenantId", "providerRefundId"],
+    ["tenantId", "providerRequestNo"],
   ],
   webhookEvent: [["tenantId", "provider", "eventId"]],
+  alipayNotifyEvent: [["notifyId"]],
   storePlan: [["code"]],
   systemDomainSuffix: [["suffix"]],
   forbiddenWord: [["word"]],
@@ -119,6 +121,10 @@ const RELATIONS: Record<string, Record<string, [string, string, boolean]>> = {
   refund: {
     payment: ["payment", "paymentId", true],
     order: ["order", "orderId", true],
+  },
+  alipayNotifyEvent: {
+    payment: ["payment", "paymentId", true],
+    providerConfig: ["paymentProviderConfig", "providerConfigId", true],
   },
   qrCallbackEvent: {
     payment: ["payment", "paymentId", true],
@@ -425,7 +431,10 @@ export function createFakePrisma(): FakePrisma {
       ...(model === "session" ? { lastSeenAt: new Date(), revokedAt: null } : {}),
       ...(model === "webhookEvent" ? { receivedAt: new Date(), processedAt: null } : {}),
       ...(model === "payment"
-        ? { qrState: null, qrProofAssetId: null, qrSubmittedAt: null, qrStateVersion: 0, qrVerifyClaimedAt: null, qrVerifyClaimedByDeviceId: null, qrLastCallbackAt: null, qrProofUrl: null, qrReference: null, qrReviewNote: null, qrReviewedAt: null, providerTradeId: null, checkoutUrl: null, paidAt: null, expiresAt: null }
+        ? { qrState: null, qrProofAssetId: null, qrSubmittedAt: null, qrStateVersion: 0, qrVerifyClaimedAt: null, qrVerifyClaimedByDeviceId: null, qrLastCallbackAt: null, qrProofUrl: null, qrReference: null, qrReviewNote: null, qrReviewedAt: null, providerTradeId: null, checkoutUrl: null, paidAt: null, expiresAt: null, alipayAppId: null, alipaySellerId: null, alipayBuyerId: null }
+        : {}),
+      ...(model === "alipayNotifyEvent"
+        ? { providerConfigId: null, paymentId: null, notifyType: null, notifyTime: null, tradeStatus: null, outTradeNo: null, tradeNo: null, appId: null, sellerId: null, buyerId: null, totalAmountMinor: null, signatureValid: false, status: "RECEIVED", detail: null, attempts: 1, receivedAt: new Date(), processedAt: null }
         : {}),
       ...(model === "qrListenerDevice"
         ? { status: "ACTIVE", secretVersion: 1, createdById: null, lastSeenAt: null, lastCallbackAt: null, rotatedAt: null, revokedAt: null, revokedById: null }
@@ -437,7 +446,7 @@ export function createFakePrisma(): FakePrisma {
         ? { visibility: "PRIVATE", status: "PENDING", bucket: null, sha256: null, publicUrl: null, createdById: null, orderId: null }
         : {}),
       ...(model === "refund"
-        ? { status: "CREATED", stateVersion: 0, attemptCount: 0, providerRefundId: null, failureCode: null, failureMessage: null, submittedAt: null, completedAt: null, nextRetryAt: null }
+        ? { status: "CREATED", stateVersion: 0, attemptCount: 0, providerRefundId: null, providerRequestNo: null, failureCode: null, failureMessage: null, submittedAt: null, completedAt: null, nextRetryAt: null }
         : {}),
       ...(model === "epayMerchant"
         ? { status: "ACTIVE", isMallInternal: false, feeBpsOverride: null, groupId: null, inviteCodeUsed: null, balanceMinor: 0, frozenMinor: 0, keyVersion: 1, keyRotatedAt: null, contactName: null, contactEmail: null, encryptedSettleAccount: null, settleAccountMasked: null, remark: null }

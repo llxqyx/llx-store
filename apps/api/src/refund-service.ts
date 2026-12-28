@@ -587,6 +587,9 @@ export async function refundPaymentWithMeta(
     const ok = await casRefundStatus(tx, current, "SUBMITTING", {
       attemptCount: { increment: 1 },
       submittedAt: new Date(),
+      // 网关退款请求号（支付宝 out_request_no）提交前落库并恒定：
+      // 同一退款单重试/查退款以此定位，防生成多个请求号重复退款。
+      providerRequestNo: current.providerRequestNo ?? current.id,
     });
     return ok ? tx.refund.findFirst({ where: { id: refund.id, tenantId: tenant.id } }) : null;
   });
@@ -607,6 +610,7 @@ export async function refundPaymentWithMeta(
       reason: input.reason ?? claimed.reason ?? undefined,
       refundId: claimed.id,
       idempotencyKey: claimed.idempotencyKey,
+      outTradeNo: claimed.paymentId,
     });
   } catch (error) {
     const classified = classifyGatewayError(error);
@@ -694,6 +698,7 @@ export async function syncRefund(
       providerRefundId: refund.providerRefundId,
       refundId: refund.id,
       idempotencyKey: refund.idempotencyKey,
+      outTradeNo: refund.paymentId,
     });
   } catch (error) {
     const classified = classifyGatewayError(error);

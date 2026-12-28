@@ -60,6 +60,8 @@ interface PaymentMethod {
   integrationMode?: string;
   simulated?: boolean;
   realIntegration?: string;
+  alipayProduct?: string | null;
+  alipayEnvironment?: string | null;
 }
 
 
@@ -85,6 +87,7 @@ export default function OrderPage({
   const [methods, setMethods] = useState<PaymentMethod[]>([]);
   const [providerCode, setProviderCode] = useState("mock");
   const [qrPayment, setQrPayment] = useState<{ id: string; checkoutUrl: string | null } | null>(null);
+  const [alipayQr, setAlipayQr] = useState<{ paymentId: string; imageUrl: string } | null>(null);
   const [qrReference, setQrReference] = useState("");
   const [qrProofFile, setQrProofFile] = useState<File | null>(null);
   const [message, setMessage] = useState<string | null>(null);
@@ -100,6 +103,19 @@ export default function OrderPage({
       setOrder({...orderResult,items:orderResult.items??[],payments:orderResult.payments??[],refunds:orderResult.refunds??[],deliveries:orderResult.deliveries??[],fulfillmentTasks:orderResult.fulfillmentTasks??[],shipments:orderResult.shipments??[],events:orderResult.events??[]});
       setMethods(methodResult.items);
       if (methodResult.items[0]) setProviderCode(methodResult.items[0].code);
+      // 刷新页面后恢复未过期的支付宝当面付二维码（码串存在 checkoutUrl）。
+      const precreateCodes = new Set(
+        methodResult.items.filter((method) => method.alipayProduct === "precreate").map((method) => method.code),
+      );
+      const pendingAlipay = [...(orderResult.payments ?? [])].reverse()
+        .find((payment) => payment.status === "PENDING" && precreateCodes.has(payment.provider) && payment.checkoutUrl);
+      if (pendingAlipay?.checkoutUrl) {
+        const QRCode = (await import("qrcode")).default;
+        setAlipayQr({
+          paymentId: pendingAlipay.id,
+          imageUrl: await QRCode.toDataURL(pendingAlipay.checkoutUrl, { width: 280, margin: 1 }),
+        });
+      }
     } catch (loadError) {
       setError(loadError instanceof Error ? loadError.message : "订单加载失败");
     }
@@ -107,11 +123,17 @@ export default function OrderPage({
 
   useEffect(() => { void load(); }, [load]);
 
+  async function showAlipayQr(paymentId: string, qrCode: string) {
+    const QRCode = (await import("qrcode")).default;
+    const imageUrl = await QRCode.toDataURL(qrCode, { width: 280, margin: 1 });
+    setAlipayQr({ paymentId, imageUrl });
+  }
+
   async function pay() {
     setError(null);
     setMessage(null);
     try {
-      const payment = await api<{ id: string; provider: string; checkoutUrl: string | null }>(
+      const payment = await api<{ id: string; provider: string; checkoutUrl: string | null; qrCode?: string | null; product?: string | null }>(
         `/v1/orders/${encodeURIComponent(orderNo)}/payments`,
         {
           method: "POST",
@@ -138,6 +160,11 @@ export default function OrderPage({
       } else if (methods.find((method) => method.code === providerCode)?.type === "QR_CODE") {
         setQrPayment(payment);
         setMessage("请扫码支付订单金额，付款后提交付款凭证，管理员确认到账后自动发货。");
+        await load();
+      } else if (payment.qrCode) {
+        // 支付宝当面付：码串在本地渲染为二维码，支付结果以异步通知为准。
+        await showAlipayQr(payment.id, payment.qrCode);
+        setMessage("请使用支付宝扫码支付，支付完成后点击刷新订单状态。");
         await load();
       } else if (payment.checkoutUrl) {
         window.location.href = payment.checkoutUrl;
@@ -291,7 +318,7 @@ export default function OrderPage({
                 支付方式
                 <select value={providerCode} onChange={(event) => setProviderCode(event.target.value)}>
                   {methods.map((method) => (
-                    <option key={method.code} value={method.code}>{method.name}{method.simulated ? "（模拟）" : ""}</option>
+                    <option key={method.code} value={method.code}>{method.name}{method.simulated ? "（模拟）" : method.alipayEnvironment === "sandbox" ? "（沙箱环境）" : ""}</option>
                   ))}
                 </select>
               </label>
@@ -310,6 +337,16 @@ export default function OrderPage({
                   <label>付款流水号 / 付款备注<input value={qrReference} onChange={(event) => setQrReference(event.target.value)} placeholder="填写付款单号，或付款备注中的订单号" /></label>
                   <label>付款截图（可选，私有上传）<input type="file" accept="image/jpeg,image/png,image/webp,image/gif,image/avif" onChange={(event) => setQrProofFile(event.target.files?.[0] ?? null)} /></label>
                   <button className="button button-primary button-wide" type="button" onClick={() => void submitQrProof()}>我已付款，提交凭证</button>
+                </div>
+              ) : null}
+              {alipayQr ? (
+                <div className="qr-payment-box">
+                  <h3>支付宝扫码支付</h3>
+                  <p>应付金额：<strong>{formatPrice(order.totalMinor, order.currency)}</strong></p>
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img className="qr-code-image" src={alipayQr.imageUrl} alt="支付宝付款二维码" />
+                  <p className="muted">请使用支付宝扫一扫付款，二维码 30 分钟内有效；支付结果以支付宝异步通知为准。</p>
+                  <button className="button button-primary button-wide" type="button" onClick={() => void load()}>我已支付，刷新订单状态</button>
                 </div>
               ) : null}
               <button className="button button-secondary button-wide" onClick={() => void cancel()}>取消订单</button>

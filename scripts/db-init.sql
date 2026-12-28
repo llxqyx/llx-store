@@ -71,6 +71,8 @@
 --     商家中心四表 Merchant/MerchantSettlement/MerchantWithdrawal/
 --     MerchantOrderNote（迁移 20261227010000）只授 SELECT/INSERT/UPDATE
 --     （商家与账务记录不可删，冻结/审核状态流转代替删除）；
+--     支付宝通知事件 AlipayNotifyEvent（迁移 20261228120000）只授
+--     SELECT/INSERT/UPDATE（不可删，保留通知审计与幂等记录）；
 --   - llx_platform 只授平台路径实际需要的表与权限（B 类 5 表、
 --     Tenant/TenantDomain/StorePlan/PlatformAuditLog、
 --     StoreApplication 表级 SELECT + status/hostname/createdTenantId/
@@ -302,6 +304,7 @@ BEGIN
              WHEN 'MerchantSubOrder' THEN 'SELECT, INSERT, UPDATE'
              WHEN 'QrListenerDevice' THEN 'SELECT, INSERT, UPDATE'
              WHEN 'QrCallbackEvent' THEN 'SELECT, INSERT, UPDATE'
+             WHEN 'AlipayNotifyEvent' THEN 'SELECT, INSERT, UPDATE' -- 支付宝通知审计不可删（迁移 20261228120000）
              WHEN 'QrCallbackNonce' THEN 'SELECT, INSERT, DELETE'
              WHEN 'UserAvatarAsset' THEN 'SELECT, INSERT, UPDATE'
              ELSE 'SELECT, INSERT, UPDATE, DELETE'

@@ -69,6 +69,7 @@
 | POST | `/v1/payments/mock/complete` | 开发 Mock 支付完成 |
 | POST | `/v1/payments/simulated/complete` | 模拟渠道支付完成（仅非生产，支付宝/微信/易支付模拟模式） |
 | POST | `/v1/payments/webhooks/:providerConfigId` | 支付/退款 Webhook（签名头 `x-llx-signature`、`x-llx-timestamp`） |
+| POST | `/v1/payments/alipay/notify` | 支付宝官方异步通知（RSA2 验签入账，应答纯文本 success/fail） |
 | GET | `/v1/payment-methods` | 客户可见支付方式（含 `integrationMode`/`simulated`/`realIntegration`，BLOCKED 网关不展示） |
 | GET | `/v1/downloads/:token` | 数字文件限时下载 |
 
@@ -120,8 +121,14 @@
 共用下单/查单/回调验签/退款/查退款接口
 （`apps/api/src/payment-adapters.ts`）。
 
-**真实联调 BLOCKED**：支付宝、微信支付、易支付均未取得官方文档、
-商户凭据与沙箱联调记录，真实模式下单/查单/退款返回
+**支付宝官方模式**：网关配置 `integrationMode=REAL` 且配置完整
+（`appId`、支付宝公钥 `alipayPublicKey`、`sellerId`、密钥字段中的应用
+私钥）才可启用；`environment` 默认 `sandbox` 沙箱，`production` 正式
+网关仅生产环境可启用；`product` 为 `page`/`wap`/`precreate`。下单
+`out_trade_no` 为 Payment.id，入账只认 `POST /v1/payments/alipay/notify`
+异步通知验签。代码已实现但**尚无凭据完成沙箱/正式联调**，详见
+`docs/支付宝官方支付接口文档.md` 与 `docs/支付宝沙箱测试报告.md`。
+微信支付、易支付适配器真实模式仍 BLOCKED，下单/查单/退款返回
 `501 REAL_INTEGRATION_BLOCKED`，生产环境禁止启用。非生产环境可将
 网关配置 `integrationMode` 设为 `SIMULATED` 并配置至少 32 字符的
 模拟签名密钥（加密存储），走内部 HMAC-SHA256 模拟签名（按渠道域
@@ -195,7 +202,7 @@
 
 未取得官方资料时，以下调用会返回明确的未配置错误，而不是模拟成功：
 
-- 真实支付宝、微信支付、易支付（真实联调 BLOCKED，见 4.2）
+- 真实微信支付、易支付适配器（真实联调 BLOCKED，见 4.2）；支付宝官方模式已实现但未联调，配置不完整时明确拒绝启用
 - 真实供应商
 - S+T API
 - QQ/Telegram 登录

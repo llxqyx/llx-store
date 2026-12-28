@@ -30,9 +30,18 @@ import {
   assertProviderEnableAllowed,
   canonicalJson,
   integrationInfoFor,
+  parseAlipayProviderConfig,
+  providerConfigRecord,
   type MockPaymentAdapter,
   type PaymentWebhookPayload,
 } from "../payment-adapters.js";
+import {
+  ALIPAY_NOTIFY_FAILURE,
+  ALIPAY_NOTIFY_SUCCESS,
+  checkAlipayNotify,
+  parseAlipayNotify,
+  type AlipayNotifyParams,
+} from "../payment/alipay/notify.js";
 import {
   cancelRefund,
   processRefundCallback,
@@ -41,7 +50,7 @@ import {
   resolveRefundManually,
   syncRefund,
 } from "../refund-service.js";
-import { encryptSecret } from "../secret.js";
+import { decryptSecret, encryptSecret } from "../secret.js";
 import { decodeDeliveryContent, processPaidOrderFulfillment } from "../fulfillment-service.js";
 import { processResellerOrder } from "../reseller-service.js";
 import { resolveTenant } from "../tenant.js";
@@ -185,7 +194,8 @@ async function assertOrderAccess(
 }
 
 // 适配器构造统一走 payment-adapters 工厂（支付/退款/回调同一口径）：
-// 支付宝/微信/易支付真实联调 BLOCKED，非生产模拟模式才可下单/退款。
+// 支付宝官方模式（REAL，配置完整、默认沙箱）与模拟模式并存；
+// 微信/易支付真实联调 BLOCKED，非生产模拟模式才可下单/退款。
 const adapterForProvider = adapterForProviderConfig;
 
 async function ensureMockProvider(
@@ -760,6 +770,632 @@ async function processWebhook(
   }
 }
 
+/**
+ * 支付宝官方异步通知（POST /v1/payments/alipay/notify）。
+ *
+ * 网关配置约定（PaymentProviderConfig type=ALIPAY）：
+ * - config.appId：开放平台应用 app_id；
+ * - config.sellerId 或 merchantId：收款方 seller_id（2088 开头 PID）；
+ * - config.alipayPublicKey：支付宝公钥（PEM 或无头尾 Base64），验签用；
+ * - encryptedSecret：应用私钥密文（下单/退款签名用，通知路径不解密）。
+ * out_trade_no 约定为商城 Payment.id（全局唯一、便于定位支付单），
+ * 兼容按订单 orderNo 定位该订单最新一笔本网关支付单。
+ *
+ * 入账口径与 processWebhook 一致：验签与 app_id/seller_id/金额/
+ * 币种/状态核对全部通过后，在同一租户事务内建 AlipayNotifyEvent
+ * （notify_id 全局唯一幂等）、支付单与订单置 PAID、积分、订单事件、
+ * PaymentLog 与 order.paid outbox（dedupeKey 兜底）；事务提交后
+ * 走现有履约 processPaidOrderFulfillment / processResellerOrder。
+ * 拒绝审计在独立事务落库（主事务回滚不丢审计），detail 只写白名单
+ * 字段；未验签拒绝不锁死 notify_id，已验签拒绝为终态。
+ * 应答恒为纯文本 success / fail（支付宝以此决定是否重试）。
+ */
+interface AlipayProviderSettings {
+  appId: string | null;
+  sellerId: string | null;
+  alipayPublicKey: string | null;
+}
+
+function alipayProviderSettings(provider: PaymentProviderConfig): AlipayProviderSettings {
+  const parsed = parseAlipayProviderConfig(provider.config, provider.merchantId);
+  return {
+    appId: parsed.appId,
+    sellerId: parsed.sellerId,
+    alipayPublicKey: parsed.alipayPublicKey,
+  };
+}
+
+/** config JSON 会在后台回显，应用私钥绝不能写进 config，只能走密钥字段。 */
+function assertNoPrivateKeyInConfig(type: string, config: unknown): void {
+  if (type !== "ALIPAY") return;
+  const cfg = providerConfigRecord(config);
+  for (const key of ["privateKey", "appPrivateKey", "private_key", "app_private_key"]) {
+    if (typeof cfg[key] === "string" && cfg[key].trim()) {
+      throw badRequest("支付宝应用私钥不能写入 config，请填入密钥字段（加密存储、不回显）");
+    }
+  }
+}
+
+/** 启用校验用密钥明文：优先本次提交，其次已保存密文解密（仅校验格式）。 */
+function providerSecretForValidation(
+  config: ApiConfig,
+  submitted: string | undefined,
+  encryptedSecret: string | null | undefined,
+): string | null {
+  if (submitted) return submitted;
+  if (!encryptedSecret) return null;
+  try {
+    return decryptSecret(encryptedSecret, config.dataEncryptionKeyring, "payment-provider-secret");
+  } catch {
+    return null;
+  }
+}
+
+class AlipayNotifyRejection extends Error {
+  readonly reason: string;
+  readonly httpStatus: number;
+  readonly signatureValid: boolean;
+  readonly paymentId?: string;
+  readonly detailExtra?: Record<string, unknown>;
+
+  constructor(input: {
+    reason: string;
+    httpStatus: number;
+    signatureValid: boolean;
+    paymentId?: string;
+    detailExtra?: Record<string, unknown>;
+  }) {
+    super(`支付宝异步通知已拒绝：${input.reason}`);
+    this.reason = input.reason;
+    this.httpStatus = input.httpStatus;
+    this.signatureValid = input.signatureValid;
+    this.paymentId = input.paymentId;
+    this.detailExtra = input.detailExtra;
+  }
+}
+
+interface AlipayNotifyAuditContext {
+  tenant: Tenant;
+  providerConfigId: string | null;
+  paymentId: string | null;
+  params: AlipayNotifyParams;
+  totalAmountMinor: number | null;
+}
+
+/** 通知时间（yyyy-MM-dd HH:mm:ss，Asia/Shanghai）转 Date；不合法返回 null。 */
+function parseAlipayDateTime(value: string | undefined): Date | null {
+  if (!value) return null;
+  const match = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})$/.exec(value.trim());
+  if (!match) return null;
+  const [, year, month, day, hour, minute, second] = match;
+  const date = new Date(
+    Date.UTC(
+      Number(year), Number(month) - 1, Number(day),
+      Number(hour) - 8, Number(minute), Number(second),
+    ),
+  );
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
+function alipayNotifyPayloadHash(params: AlipayNotifyParams): string {
+  const { sign: _sign, ...rest } = params;
+  return createHash("sha256").update(canonicalJson(rest)).digest("hex");
+}
+
+function alipayNotifyEventFields(
+  context: AlipayNotifyAuditContext,
+  signatureValid: boolean,
+) {
+  const { params } = context;
+  return {
+    tenantId: context.tenant.id,
+    providerConfigId: context.providerConfigId,
+    paymentId: context.paymentId,
+    notifyId: params.notify_id,
+    notifyType: params.notify_type?.slice(0, 80) ?? null,
+    notifyTime: parseAlipayDateTime(params.notify_time),
+    tradeStatus: params.trade_status?.slice(0, 40) ?? null,
+    outTradeNo: params.out_trade_no?.slice(0, 128) ?? null,
+    tradeNo: params.trade_no?.slice(0, 128) ?? null,
+    appId: params.app_id?.slice(0, 80) ?? null,
+    sellerId: params.seller_id?.slice(0, 80) ?? null,
+    buyerId: params.buyer_id?.slice(0, 80) ?? null,
+    totalAmountMinor: context.totalAmountMinor,
+    signatureValid,
+    payloadHash: alipayNotifyPayloadHash(params),
+  };
+}
+
+async function persistAlipayNotifyRejection(
+  prisma: PrismaClient,
+  context: AlipayNotifyAuditContext,
+  rejection: AlipayNotifyRejection,
+  retried = false,
+): Promise<void> {
+  const fields = alipayNotifyEventFields(context, rejection.signatureValid);
+  const detail = {
+    reason: rejection.reason,
+    httpStatus: rejection.httpStatus,
+    ...(rejection.detailExtra ?? {}),
+  };
+  try {
+    await withTenantTransaction(prisma, context.tenant.id, async (tx) => {
+      const existing = await tx.alipayNotifyEvent.findUnique({
+        where: { notifyId: context.params.notify_id },
+      });
+      if (existing) {
+        if (existing.tenantId !== context.tenant.id) return;
+        await tx.alipayNotifyEvent.update({
+          where: { id: existing.id },
+          data: {
+            // 已处理/已判重复的事件不因后续伪造重放被降级，只记尝试次数。
+            status: existing.status === "RECEIVED" ? "REJECTED" : existing.status,
+            signatureValid: existing.signatureValid || rejection.signatureValid,
+            payloadHash: rejection.signatureValid ? fields.payloadHash : existing.payloadHash,
+            paymentId: existing.paymentId ?? context.paymentId,
+            providerConfigId: existing.providerConfigId ?? context.providerConfigId,
+            attempts: { increment: 1 },
+            detail: detail as never,
+          },
+        });
+        return;
+      }
+      const event = await tx.alipayNotifyEvent.create({
+        data: { ...fields, status: "REJECTED", detail: detail as never },
+      });
+      if (context.paymentId) {
+        await tx.paymentLog.create({
+          data: {
+            tenantId: context.tenant.id,
+            paymentId: context.paymentId,
+            level: "error",
+            event: "alipay.notify_rejected",
+            message: "支付宝异步通知已拒绝",
+            detail: { reason: rejection.reason, notifyId: context.params.notify_id } as never,
+          },
+        });
+      }
+      await tx.auditLog.create({
+        data: {
+          tenantId: context.tenant.id,
+          actorType: "ALIPAY_NOTIFY",
+          actorId: context.params.app_id?.slice(0, 80) ?? null,
+          action: "payment.alipay_notify_rejected",
+          targetType: "AlipayNotifyEvent",
+          targetId: event.id,
+          detail: {
+            reason: rejection.reason,
+            notifyId: context.params.notify_id,
+            outTradeNo: context.params.out_trade_no ?? null,
+            signatureValid: rejection.signatureValid,
+          } as never,
+        },
+      });
+    });
+  } catch (error) {
+    const code =
+      typeof error === "object" && error !== null && "code" in error
+        ? String((error as { code: unknown }).code)
+        : null;
+    // 并发同 notify_id 抢建审计行：唯一约束冲突后重试一次走更新分支；
+    // 跨租户同 notify_id 在 RLS 下不可见、更新不到行时静默放弃审计，
+    // 应答仍为 fail，不泄露对方租户信息。
+    if (code === "P2002" && !retried) {
+      return persistAlipayNotifyRejection(prisma, context, rejection, true).catch(
+        () => undefined,
+      );
+    }
+    if (code === "P2025") return;
+    throw error;
+  }
+}
+
+interface AlipayNotifyOutcome {
+  /** 是否回 success（false 回 fail，支付宝将重试）。 */
+  ack: boolean;
+  httpStatus: number;
+  /** 需在事务外走履约的订单（新入账或重复通知补履约）。 */
+  fulfillOrderId: string | null;
+}
+
+async function processAlipayNotify(
+  prisma: PrismaClient,
+  tenant: Tenant,
+  params: AlipayNotifyParams,
+  now: Date = new Date(),
+): Promise<AlipayNotifyOutcome> {
+  const providers = await withTenantTransaction(prisma, tenant.id, (tx) =>
+    tx.paymentProviderConfig.findMany({
+      where: { tenantId: tenant.id, type: "ALIPAY" },
+      orderBy: [{ enabled: "desc" }, { createdAt: "asc" }],
+    }),
+  );
+  const provider =
+    providers.find((item) => alipayProviderSettings(item).appId === params.app_id) ??
+    (providers.length === 1 ? providers[0] : null);
+  const auditContext: AlipayNotifyAuditContext = {
+    tenant,
+    providerConfigId: provider?.id ?? null,
+    paymentId: null,
+    params,
+    totalAmountMinor: null,
+  };
+  const reject = async (rejection: AlipayNotifyRejection): Promise<AlipayNotifyOutcome> => {
+    await persistAlipayNotifyRejection(prisma, auditContext, rejection).catch(
+      () => undefined,
+    );
+    return { ack: false, httpStatus: rejection.httpStatus, fulfillOrderId: null };
+  };
+
+  if (!provider) {
+    return reject(new AlipayNotifyRejection({
+      reason: "PROVIDER_NOT_FOUND_OR_APP_MISMATCH",
+      httpStatus: 404,
+      signatureValid: false,
+    }));
+  }
+  const settings = alipayProviderSettings(provider);
+  if (!settings.appId || !settings.alipayPublicKey) {
+    return reject(new AlipayNotifyRejection({
+      reason: "ALIPAY_CONFIG_NOT_READY",
+      httpStatus: 501,
+      signatureValid: false,
+    }));
+  }
+
+  // 定位支付单：out_trade_no 优先按 Payment.id，其次按订单号取
+  // 本网关最新一笔（待支付优先由状态排序兜底，见下方状态核对）。
+  const located = await withTenantTransaction(prisma, tenant.id, async (tx) => {
+    const byPaymentId = await tx.payment.findFirst({
+      where: {
+        id: params.out_trade_no,
+        tenantId: tenant.id,
+        providerConfigId: provider.id,
+      },
+      include: { order: true },
+    });
+    if (byPaymentId) return { payment: byPaymentId, expectedOutTradeNo: byPaymentId.id };
+    const order = await tx.order.findFirst({
+      where: { tenantId: tenant.id, orderNo: params.out_trade_no },
+    });
+    if (!order) return null;
+    const payments = await tx.payment.findMany({
+      where: { tenantId: tenant.id, orderId: order.id, providerConfigId: provider.id },
+      orderBy: { createdAt: "desc" },
+      include: { order: true },
+    });
+    // 待支付优先（新通知入账目标），其次已支付（重复通知幂等确认），
+    // 其余状态最后（走状态核对拒绝并审计）。
+    const payment =
+      payments.find((item) => item.status === "PENDING") ??
+      payments.find((item) => item.status === "PAID") ??
+      payments[0];
+    return payment ? { payment, expectedOutTradeNo: order.orderNo } : null;
+  });
+  if (!located) {
+    // 支付单不存在也先验签再审计：签名有效记终态拒绝，无效不锁死。
+    const check = checkAlipayNotify(
+      params,
+      {
+        appId: settings.appId,
+        sellerId: settings.sellerId ?? undefined,
+        outTradeNo: params.out_trade_no,
+        totalAmountMinor: 0,
+        acceptedTradeStatuses: ["TRADE_SUCCESS", "TRADE_FINISHED", "WAIT_BUYER_PAY", "TRADE_CLOSED"],
+      },
+      settings.alipayPublicKey,
+    );
+    auditContext.totalAmountMinor = check.totalAmountMinor;
+    const signatureValid = !check.errors.some(
+      (code) => code === "INVALID_SIGNATURE" || code === "INVALID_SIGN_TYPE",
+    );
+    return reject(new AlipayNotifyRejection({
+      reason: "PAYMENT_NOT_FOUND_OR_CROSS_TENANT",
+      httpStatus: 404,
+      signatureValid,
+      detailExtra: { checkErrors: check.errors },
+    }));
+  }
+
+  const { payment, expectedOutTradeNo } = located;
+  auditContext.paymentId = payment.id;
+  const check = checkAlipayNotify(
+    params,
+    {
+      appId: settings.appId,
+      sellerId: settings.sellerId ?? undefined,
+      outTradeNo: expectedOutTradeNo,
+      totalAmountMinor: payment.amountMinor,
+      acceptedTradeStatuses: ["TRADE_SUCCESS", "TRADE_FINISHED", "WAIT_BUYER_PAY", "TRADE_CLOSED"],
+    },
+    settings.alipayPublicKey,
+  );
+  auditContext.totalAmountMinor = check.totalAmountMinor;
+  const signatureValid = !check.errors.some(
+    (code) => code === "INVALID_SIGNATURE" || code === "INVALID_SIGN_TYPE",
+  );
+  if (!check.ok) {
+    return reject(new AlipayNotifyRejection({
+      reason: check.errors.join(","),
+      httpStatus: signatureValid ? 400 : 401,
+      signatureValid,
+      paymentId: payment.id,
+      detailExtra: {
+        checkErrors: check.errors,
+        expectedAmountMinor: payment.amountMinor,
+        actualAmountMinor: check.totalAmountMinor,
+      },
+    }));
+  }
+  if (payment.currency !== "CNY") {
+    return reject(new AlipayNotifyRejection({
+      reason: "CURRENCY_NOT_SUPPORTED",
+      httpStatus: 400,
+      signatureValid: true,
+      paymentId: payment.id,
+      detailExtra: { currency: payment.currency },
+    }));
+  }
+  if (
+    payment.providerTradeId &&
+    payment.providerTradeId !== payment.id &&
+    params.trade_no &&
+    payment.providerTradeId !== params.trade_no
+  ) {
+    return reject(new AlipayNotifyRejection({
+      reason: "TRADE_NO_MISMATCH",
+      httpStatus: 409,
+      signatureValid: true,
+      paymentId: payment.id,
+    }));
+  }
+
+  const fields = alipayNotifyEventFields(auditContext, true);
+  try {
+    return await withTenantTransaction(prisma, tenant.id, async (tx) => {
+      const existing = await tx.alipayNotifyEvent.findUnique({
+        where: { notifyId: params.notify_id },
+      });
+      if (existing && existing.tenantId !== tenant.id) {
+        throw new AlipayNotifyRejection({
+          reason: "NOTIFY_ID_CONFLICT",
+          httpStatus: 409,
+          signatureValid: true,
+          paymentId: payment.id,
+        });
+      }
+      if (existing && (existing.status === "PROCESSED" || existing.status === "DUPLICATE")) {
+        await tx.alipayNotifyEvent.update({
+          where: { id: existing.id },
+          data: { attempts: { increment: 1 } },
+        });
+        // 重复通知仍回 success 止重试；订单已支付时顺带补履约，
+        // 覆盖首次履约失败后靠支付宝重试恢复的路径（履约可重入）。
+        const paid = payment.status === "PAID" || payment.order.status !== "PENDING_PAYMENT";
+        return {
+          ack: true,
+          httpStatus: 200,
+          fulfillOrderId: paid ? payment.order.id : null,
+        };
+      }
+      if (existing?.status === "REJECTED" && existing.signatureValid) {
+        await tx.alipayNotifyEvent.update({
+          where: { id: existing.id },
+          data: { attempts: { increment: 1 } },
+        });
+        return { ack: false, httpStatus: 400, fulfillOrderId: null };
+      }
+
+      // 验签与核对全部通过后才在主事务内建/更新事件行，与账务同事务提交；
+      // 此前未验签的拒绝行在此被真实通知接管。
+      const event = existing
+        ? await tx.alipayNotifyEvent.update({
+            where: { id: existing.id },
+            data: {
+              ...fields,
+              status: "RECEIVED",
+              attempts: { increment: 1 },
+              detail: { outcome: "RECEIVED" } as never,
+            },
+          })
+        : await tx.alipayNotifyEvent.create({
+            data: { ...fields, status: "RECEIVED", detail: { outcome: "RECEIVED" } as never },
+          });
+      const markEvent = async (status: "PROCESSED" | "DUPLICATE", outcome: string) => {
+        await tx.alipayNotifyEvent.update({
+          where: { id: event.id },
+          data: {
+            status,
+            processedAt: new Date(),
+            detail: { outcome, orderNo: payment.order.orderNo, paymentId: payment.id } as never,
+          },
+        });
+      };
+
+      if (check.tradeStatus === "WAIT_BUYER_PAY") {
+        // 尚未付款：确认收悉止重试，后续支付成功以新 notify_id 通知入账。
+        await markEvent("PROCESSED", "WAIT_BUYER_PAY");
+        return { ack: true, httpStatus: 200, fulfillOrderId: null };
+      }
+      if (check.tradeStatus === "TRADE_CLOSED") {
+        if (payment.status === "PENDING") {
+          await tx.payment.updateMany({
+            where: { id: payment.id, tenantId: tenant.id, status: "PENDING" },
+            data: {
+              status: "FAILED",
+              providerTradeId: params.trade_no || payment.providerTradeId,
+              failureCode: "ALIPAY_TRADE_CLOSED",
+              failureMessage: "支付宝交易已关闭",
+              alipayAppId: params.app_id,
+              alipaySellerId: params.seller_id ?? null,
+              alipayBuyerId: params.buyer_id ?? null,
+            },
+          });
+        }
+        await markEvent("PROCESSED", "TRADE_CLOSED");
+        return { ack: true, httpStatus: 200, fulfillOrderId: null };
+      }
+
+      // TRADE_SUCCESS / TRADE_FINISHED：入账。
+      if (payment.status === "PAID" && payment.order.status !== "PENDING_PAYMENT") {
+        await markEvent("DUPLICATE", "ALREADY_PAID");
+        return { ack: true, httpStatus: 200, fulfillOrderId: payment.order.id };
+      }
+      if (payment.status !== "PENDING") {
+        throw new AlipayNotifyRejection({
+          reason: "PAYMENT_NOT_PENDING",
+          httpStatus: 409,
+          signatureValid: true,
+          paymentId: payment.id,
+          detailExtra: { paymentStatus: payment.status },
+        });
+      }
+      if (payment.order.status !== "PENDING_PAYMENT") {
+        throw new AlipayNotifyRejection({
+          reason: "ORDER_NOT_PAYABLE",
+          httpStatus: 409,
+          signatureValid: true,
+          paymentId: payment.id,
+          detailExtra: { orderStatus: payment.order.status },
+        });
+      }
+      const paymentExpired =
+        payment.expiresAt !== null && payment.expiresAt.getTime() < now.getTime();
+      const orderExpired =
+        payment.order.expiresAt !== null && payment.order.expiresAt.getTime() < now.getTime();
+      if (paymentExpired || orderExpired) {
+        // 过期通知只拒绝并审计，不复活已释放库存的订单；
+        // 已实际扣款的需人工核对退款（与 processWebhook 同口径）。
+        throw new AlipayNotifyRejection({
+          reason: "ORDER_OR_PAYMENT_EXPIRED",
+          httpStatus: 409,
+          signatureValid: true,
+          paymentId: payment.id,
+          detailExtra: { paymentExpired, orderExpired },
+        });
+      }
+
+      const paidAt = parseAlipayDateTime(params.gmt_payment) ?? now;
+      assertOrderTransition(payment.order.status, "PAID");
+      // CAS 置 PAID：并发不同 notify_id 只允许一笔入账，其余按重复处置。
+      const claimed = await tx.payment.updateMany({
+        where: { id: payment.id, tenantId: tenant.id, status: "PENDING" },
+        data: {
+          status: "PAID",
+          providerTradeId: params.trade_no || payment.providerTradeId,
+          paidAt,
+          alipayAppId: params.app_id,
+          alipaySellerId: params.seller_id ?? null,
+          alipayBuyerId: params.buyer_id ?? null,
+        },
+      });
+      if (claimed.count !== 1) {
+        await markEvent("DUPLICATE", "ALREADY_PAID");
+        return { ack: true, httpStatus: 200, fulfillOrderId: payment.order.id };
+      }
+      const pointsEarned = payment.order.userId
+        ? pointsForAmount(payment.order.totalMinor)
+        : 0;
+      await tx.order.update({
+        where: { id: payment.order.id },
+        data: { status: "PAID", paidAt, pointsEarned },
+      });
+      if (payment.order.userId && pointsEarned > 0) {
+        await adjustPoints(tx, {
+          tenantId: tenant.id,
+          userId: payment.order.userId,
+          points: pointsEarned,
+          type: "ORDER_EARNED",
+          orderId: payment.order.id,
+          description: `订单 ${payment.order.orderNo} 消费积分`,
+          dedupeKey: `order-points-earned:${payment.order.id}`,
+        });
+      }
+      await recordOrderEvent(tx, {
+        tenantId: tenant.id,
+        orderId: payment.order.id,
+        fromStatus: payment.order.status,
+        toStatus: "PAID",
+        actorType: "ALIPAY_NOTIFY",
+        actorId: provider.code,
+        reason: "支付宝异步通知确认支付成功",
+        detail: {
+          paymentId: payment.id,
+          tradeNo: params.trade_no ?? null,
+          notifyId: params.notify_id,
+        },
+      });
+      await tx.paymentLog.create({
+        data: {
+          tenantId: tenant.id,
+          paymentId: payment.id,
+          level: "info",
+          event: "alipay.notify_succeeded",
+          message: "支付宝异步通知验签成功，订单已标记为已支付",
+          detail: { tradeNo: params.trade_no ?? null, notifyId: params.notify_id } as never,
+        },
+      });
+      await tx.outboxEvent.create({
+        data: {
+          tenantId: tenant.id,
+          aggregateType: "ORDER",
+          aggregateId: payment.order.id,
+          eventType: "order.paid",
+          dedupeKey: `order-paid:${payment.order.id}`,
+          payload: {
+            orderId: payment.order.id,
+            orderNo: payment.order.orderNo,
+            paymentId: payment.id,
+          },
+        },
+      });
+      await markEvent("PROCESSED", "PAID");
+      return { ack: true, httpStatus: 200, fulfillOrderId: payment.order.id };
+    });
+  } catch (error) {
+    if (error instanceof AlipayNotifyRejection) {
+      // 主事务已回滚；审计在独立事务落库后再回 fail。
+      return reject(error);
+    }
+    const code =
+      typeof error === "object" && error !== null && "code" in error
+        ? String((error as { code: unknown }).code)
+        : null;
+    if (code === "P2002") {
+      // 并发同 notify_id 或 order.paid 去重键冲突：另一请求已入账，
+      // 按重复通知回 success 并补履约，不重复账务。
+      const existing = await withTenantTransaction(prisma, tenant.id, (tx) =>
+        tx.alipayNotifyEvent.findUnique({ where: { notifyId: params.notify_id } }),
+      ).catch(() => null);
+      if (
+        existing &&
+        existing.tenantId === tenant.id &&
+        (existing.status === "PROCESSED" || existing.status === "DUPLICATE")
+      ) {
+        return { ack: true, httpStatus: 200, fulfillOrderId: payment.order.id };
+      }
+      return reject(new AlipayNotifyRejection({
+        reason: "NOTIFY_CONFLICT",
+        httpStatus: 409,
+        signatureValid: true,
+        paymentId: payment.id,
+      }));
+    }
+    await persistAlipayNotifyRejection(
+      prisma,
+      auditContext,
+      new AlipayNotifyRejection({
+        reason: "PROCESSING_FAILED",
+        httpStatus: 500,
+        signatureValid: true,
+        paymentId: payment.id,
+        detailExtra: { errorCode: code ?? "UNKNOWN" },
+      }),
+    ).catch(() => undefined);
+    return { ack: false, httpStatus: 500, fulfillOrderId: null };
+  }
+}
+
 export function registerPaymentRoutes(
   app: FastifyInstance,
   prisma: PrismaClient,
@@ -771,7 +1407,7 @@ export function registerPaymentRoutes(
       tx.paymentProviderConfig.findMany({
         where: { tenantId: tenant.id, enabled: true },
         orderBy: { createdAt: "asc" },
-        select: { code: true, name: true, type: true, config: true },
+        select: { code: true, name: true, type: true, config: true, merchantId: true, encryptedSecret: true },
       }),
     );
     const items = providers
@@ -779,7 +1415,10 @@ export function registerPaymentRoutes(
         const cfg = provider.config && typeof provider.config === "object" && !Array.isArray(provider.config)
           ? provider.config as Record<string, unknown>
           : {};
-        const integration = integrationInfoFor(provider.type, provider.config, config.nodeEnv);
+        const integration = integrationInfoFor(provider.type, provider.config, config.nodeEnv, {
+          merchantId: provider.merchantId,
+          hasSecret: Boolean(provider.encryptedSecret),
+        });
         return {
           code: provider.code,
           name: provider.name,
@@ -787,10 +1426,13 @@ export function registerPaymentRoutes(
           qrCodeUrl: typeof cfg.qrCodeUrl === "string" ? cfg.qrCodeUrl : null,
           qrInstructions: typeof cfg.qrInstructions === "string" ? cfg.qrInstructions : null,
           accountName: typeof cfg.accountName === "string" ? cfg.accountName : null,
-          // 集成状态随支付方式下发：模拟渠道明确标注，真实联调 BLOCKED。
+          // 集成状态随支付方式下发：模拟渠道明确标注，支付宝官方模式
+          // 下发产品与环境（沙箱明确标注），配置与密钥永不下发。
           integrationMode: integration.mode,
           simulated: integration.simulated,
           realIntegration: integration.realIntegration,
+          alipayProduct: integration.mode === "REAL" ? integration.product ?? null : null,
+          alipayEnvironment: integration.mode === "REAL" ? integration.environment ?? null : null,
         };
       })
       // BLOCKED 网关（真实联调未完成）与生产环境的测试支付不对客户展示。
@@ -802,6 +1444,7 @@ export function registerPaymentRoutes(
         qrCodeUrl: null, qrInstructions: null, accountName: null,
         integrationMode: "SIMULATED" as const, simulated: true,
         realIntegration: "NOT_APPLICABLE" as const,
+        alipayProduct: null, alipayEnvironment: null,
       });
     }
     return { items };
@@ -894,7 +1537,42 @@ export function registerPaymentRoutes(
       if (existing.orderId !== refreshed.order.id || existing.provider !== provider.code) {
         throw conflict("Idempotency-Key 已用于不同的支付请求");
       }
-      return reply.code(200).send(existing);
+      return reply.code(200).send({
+        ...existing,
+        simulated: adapter.integration.simulated,
+        integrationMode: adapter.integration.mode,
+        product: adapter.integration.product ?? null,
+        environment: adapter.integration.environment ?? null,
+        qrCode:
+          adapter.integration.mode === "REAL" && adapter.integration.product === "precreate"
+            ? existing.checkoutUrl
+            : null,
+      });
+    }
+
+    // 支付宝官方模式：异步通知必须落在店铺域名下才能解析租户，
+    // 未在网关配置 notifyUrl 时按当前请求域名派生；同步返回默认
+    // 回订单页，外部 returnUrl 只允许店铺域名或前台域名，防开放重定向。
+    let notifyUrl = `/v1/payments/webhooks/${provider.id}`;
+    let returnUrl = body.returnUrl;
+    if (provider.type === "ALIPAY" && adapter.integration.mode === "REAL") {
+      const alipayConfig = parseAlipayProviderConfig(provider.config, provider.merchantId);
+      const origin = `${req.protocol}://${req.hostname}`;
+      notifyUrl = alipayConfig.notifyUrl ?? `${origin}/v1/payments/alipay/notify`;
+      if (returnUrl) {
+        const returnHost = new URL(returnUrl).hostname;
+        const storefrontHost = (() => {
+          try { return new URL(config.publicStorefrontUrl).hostname; } catch { return null; }
+        })();
+        const configuredHost = alipayConfig.returnUrl
+          ? new URL(alipayConfig.returnUrl).hostname
+          : null;
+        if (![req.hostname, storefrontHost, configuredHost].includes(returnHost)) {
+          throw badRequest("支付宝同步返回地址域名不属于本店铺");
+        }
+      } else {
+        returnUrl = alipayConfig.returnUrl ?? `${origin}/orders/${encodeURIComponent(refreshed.order.orderNo)}`;
+      }
     }
 
     const payment = await withTenantTransaction(prisma, tenant.id, (tx) =>
@@ -923,8 +1601,8 @@ export function registerPaymentRoutes(
         amountMinor: payment.amountMinor,
         currency: payment.currency,
         method: body.method,
-        notifyUrl: `/v1/payments/webhooks/${provider.id}`,
-        returnUrl: body.returnUrl,
+        notifyUrl,
+        returnUrl,
       });
       const updated = await withTenantTransaction(prisma, tenant.id, async (tx) => {
         const value = await tx.payment.update({
@@ -951,6 +1629,9 @@ export function registerPaymentRoutes(
         ...updated,
         simulated: result.simulated,
         integrationMode: result.integrationMode,
+        qrCode: result.qrCode ?? null,
+        product: result.product ?? null,
+        environment: result.environment ?? null,
       });
     } catch (error) {
       // 下单超时/结果未知：支付单保持 PENDING 待查单对账，不误标失败；
@@ -1165,6 +1846,49 @@ export function registerPaymentRoutes(
     return result;
   });
 
+  // 支付宝官方异步通知：form 表单接收，验签核对后幂等置 PAID 并走
+  // 现有履约；应答纯文本 success / fail。租户由通知域名解析，
+  // notify_url 须配置为店铺域名下的本路径。
+  app.post(
+    "/v1/payments/alipay/notify",
+    { config: { rateLimit: { max: 120, timeWindow: "1 minute" } } },
+    async (req, reply) => {
+      const text = (body: string, status = 200) =>
+        reply.code(status).type("text/plain; charset=utf-8").send(body);
+      let tenant: Tenant;
+      try {
+        tenant = await resolveTenant(req, prisma, config);
+      } catch {
+        return text(ALIPAY_NOTIFY_FAILURE, 404);
+      }
+      let params: AlipayNotifyParams;
+      try {
+        params = parseAlipayNotify(
+          (req.body ?? {}) as Record<string, unknown>,
+        );
+      } catch {
+        return text(ALIPAY_NOTIFY_FAILURE, 400);
+      }
+      if (!params.notify_id || !params.out_trade_no || !params.sign) {
+        return text(ALIPAY_NOTIFY_FAILURE, 400);
+      }
+      const outcome = await processAlipayNotify(prisma, tenant, params);
+      if (!outcome.ack) return text(ALIPAY_NOTIFY_FAILURE, outcome.httpStatus);
+      if (outcome.fulfillOrderId) {
+        try {
+          await processPaidOrderFulfillment(prisma, config, tenant, outcome.fulfillOrderId);
+          await processResellerOrder(prisma, tenant, outcome.fulfillOrderId);
+        } catch (error) {
+          // 入账已提交、履约失败：回 fail 让支付宝重试，重复通知
+          // 分支会补履约；不回滚已确认的支付入账。
+          req.log.error({ err: error }, "alipay notify fulfillment failed");
+          return text(ALIPAY_NOTIFY_FAILURE, 500);
+        }
+      }
+      return text(ALIPAY_NOTIFY_SUCCESS);
+    },
+  );
+
   app.get("/v1/admin/orders", async (req) => {
     const auth = await requireUser(req, prisma);
     const tenant = await resolveTenant(req, prisma, config);
@@ -1292,9 +2016,12 @@ export function registerPaymentRoutes(
       items: providers.map(({ encryptedSecret, ...provider }) => ({
         ...provider,
         hasSecret: Boolean(encryptedSecret),
-        // 后台明确展示集成状态：支付宝/微信/易支付真实联调 BLOCKED，
-        // 模拟模式仅非生产可用，启用校验与适配器行为同口径。
-        integration: integrationInfoFor(provider.type, provider.config, config.nodeEnv),
+        // 后台明确展示集成状态：支付宝官方模式（默认沙箱、配置完整
+        // 才可用）/模拟模式/微信易支付 BLOCKED，与适配器行为同口径。
+        integration: integrationInfoFor(provider.type, provider.config, config.nodeEnv, {
+          merchantId: provider.merchantId,
+          hasSecret: Boolean(encryptedSecret),
+        }),
       })),
     };
   });
@@ -1311,12 +2038,15 @@ export function registerPaymentRoutes(
         select: { encryptedSecret: true },
       }),
     );
+    assertNoPrivateKeyInConfig(body.type, body.config);
     assertProviderEnableAllowed({
       type: body.type,
       enabled: body.enabled,
       config: body.config,
       nodeEnv: config.nodeEnv,
       hasSecret: Boolean(body.secret || existingProvider?.encryptedSecret),
+      merchantId: body.merchantId,
+      secret: providerSecretForValidation(config, body.secret, existingProvider?.encryptedSecret),
     });
     const provider = await withTenantTransaction(prisma, tenant.id, (tx) =>
       tx.paymentProviderConfig.upsert({
@@ -1343,7 +2073,10 @@ export function registerPaymentRoutes(
     return reply.code(201).send({
       ...safeProvider,
       hasSecret: Boolean(encryptedSecret),
-      integration: integrationInfoFor(provider.type, provider.config, config.nodeEnv),
+      integration: integrationInfoFor(provider.type, provider.config, config.nodeEnv, {
+        merchantId: provider.merchantId,
+        hasSecret: Boolean(encryptedSecret),
+      }),
     });
   });
 
@@ -1361,12 +2094,15 @@ export function registerPaymentRoutes(
       if (!existing) throw notFound("支付网关不存在");
       const type = body.type ?? existing.type;
       const enabled = body.enabled ?? existing.enabled;
+      assertNoPrivateKeyInConfig(type, body.config ?? existing.config);
       assertProviderEnableAllowed({
         type,
         enabled,
         config: body.config ?? existing.config,
         nodeEnv: config.nodeEnv,
         hasSecret: Boolean(body.secret || existing.encryptedSecret),
+        merchantId: body.merchantId ?? existing.merchantId,
+        secret: providerSecretForValidation(config, body.secret, existing.encryptedSecret),
       });
       return tx.paymentProviderConfig.update({
         where: { id: existing.id },
@@ -1389,7 +2125,10 @@ export function registerPaymentRoutes(
     return {
       ...safeProvider,
       hasSecret: Boolean(encryptedSecret),
-      integration: integrationInfoFor(provider.type, provider.config, config.nodeEnv),
+      integration: integrationInfoFor(provider.type, provider.config, config.nodeEnv, {
+        merchantId: provider.merchantId,
+        hasSecret: Boolean(encryptedSecret),
+      }),
     };
   });
 
@@ -2607,7 +3346,7 @@ export function registerPaymentRoutes(
     let providerStatus: string = "UNKNOWN";
     let providerErrorCode: string | undefined;
     try {
-      const queried = await adapter.queryPayment(payment.providerTradeId ?? payment.id);
+      const queried = await adapter.queryPayment(payment.providerTradeId ?? payment.id, { outTradeNo: payment.id });
       providerStatus = queried.status;
     } catch (error) {
       providerErrorCode = error instanceof AppError ? error.code : "PROVIDER_QUERY_ERROR";

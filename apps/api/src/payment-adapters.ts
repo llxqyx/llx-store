@@ -1,5 +1,24 @@
-import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import {
+  createHash,
+  createHmac,
+  createPrivateKey,
+  createPublicKey,
+  timingSafeEqual,
+} from "node:crypto";
 import { AppError, badRequest } from "./errors.js";
+import {
+  AlipayApiError,
+  AlipayClient,
+  AlipayResponseError,
+  type AlipayEnvironment,
+  type AlipayFetch,
+} from "./payment/alipay/client.js";
+import { normalizePrivateKey, normalizePublicKey } from "./payment/alipay/sign.js";
+import {
+  isValidCertificate,
+  resolveAlipayCertificates,
+  type AlipayCertificateConfig,
+} from "./payment/alipay/cert.js";
 import { decryptSecret, type EncryptionKeyring } from "./secret.js";
 
 /**
@@ -10,11 +29,20 @@ import { decryptSecret, type EncryptionKeyring } from "./secret.js";
  * 下单 createPayment、查单 queryPayment、回调验签/解析
  * verifyWebhook/parseCallback、退款 refund、查退款 queryRefund。
  *
- * 真实联调状态（BLOCKED 标记，禁止把模拟说成真实支付）：
- * - 支付宝 / 微信支付 / 易支付的真实协议均未联调：没有官方文档版本确认、
- *   沙箱/生产商户号、证书与密钥、回调地址白名单等资料，真实模式一律
- *   返回 501 REAL_INTEGRATION_BLOCKED，不虚构任何一家服务商的协议字段。
- * - 三者仅提供「模拟模式」：配置 integrationMode="SIMULATED" 且非生产
+ * 真实联调状态（禁止把模拟或未联调说成已真实收款）：
+ * - 支付宝已接官方开放平台客户端（payment/alipay/client）：配置
+ *   integrationMode="REAL" 且配置完整（appId、支付宝公钥、sellerId、
+ *   encryptedSecret 中的应用私钥）才可启用；config.environment
+ *   默认 sandbox（沙箱网关），production（正式网关）必须显式选择且
+ *   只能在生产环境（NODE_ENV=production）启用。config.product 决定
+ *   下单产品：page 电脑网站 / wap 手机网站 / precreate 当面付预下单。
+ *   代码已按官方接口实现下单/查单/退款/查退款与异步通知验签，但
+ *   尚无商户凭据做沙箱或正式联调（见 docs 支付宝沙箱测试报告），
+ *   配置完整不等于联调通过。
+ * - 微信支付 / 易支付真实协议仍未联调：真实模式一律返回
+ *   501 REAL_INTEGRATION_BLOCKED，不虚构服务商协议字段；易支付的
+ *   独立系统见 epay-service，与本适配器的 EPAY 模拟渠道互不影响。
+ * - 三者均保留「模拟模式」：配置 integrationMode="SIMULATED" 且非生产
  *   环境时，用本系统内部的 HMAC-SHA256 模拟签名（与支付宝 RSA2、微信
  *   支付 API v3、易支付各服务商签名均无关）跑通下单/查询/回调/退款的
  *   状态机与幂等逻辑。模拟网关状态只存在于本进程内存，重启即失，
@@ -36,24 +64,43 @@ export const PAYMENT_PROVIDER_TYPES: PaymentProviderType[] = [
 
 export const SIMULATED_CHANNELS: SimulatedChannel[] = ["EPAY", "ALIPAY", "WECHAT_PAY"];
 
-export type IntegrationMode = "SIMULATED" | "MANUAL" | "BLOCKED";
+export type IntegrationMode = "SIMULATED" | "MANUAL" | "BLOCKED" | "REAL";
+
+/** 支付宝下单产品：电脑网站 / 手机网站 / 当面付预下单。 */
+export type AlipayProduct = "page" | "wap" | "precreate";
+export const ALIPAY_PRODUCTS: AlipayProduct[] = ["page", "wap", "precreate"];
+export type { AlipayEnvironment };
 
 export interface PaymentIntegrationInfo {
   /** 当前适配器实际运行模式。 */
   mode: IntegrationMode;
-  /** 真实资金联调状态：BLOCKED 表示未取得资料、未联调，禁止启用真实收款。 */
-  realIntegration: "BLOCKED" | "MANUAL_CONFIRMATION" | "NOT_APPLICABLE";
+  /**
+   * 真实资金联调状态：BLOCKED 表示不可真实收款；CONFIGURED 表示
+   * 支付宝官方模式配置完整可启用，但不代表已完成沙箱/正式联调。
+   */
+  realIntegration:
+    | "BLOCKED"
+    | "MANUAL_CONFIRMATION"
+    | "NOT_APPLICABLE"
+    | "CONFIGURED";
   simulated: boolean;
   blockedReason?: string;
   requiredForRealIntegration: string[];
+  /** 支付宝官方模式：网关环境（默认 sandbox）与下单产品。 */
+  environment?: AlipayEnvironment;
+  product?: AlipayProduct;
+  /** 支付宝官方模式配置是否完整（私钥以 hasSecret 是否提供为准）。 */
+  configComplete?: boolean;
+  /** 配置不完整时缺失/不合法的字段说明（不含任何密钥内容）。 */
+  missingConfig?: string[];
 }
 
 const REAL_INTEGRATION_REQUIREMENTS: Record<SimulatedChannel, string[]> = {
   ALIPAY: [
-    "支付宝开放平台应用 APPID 与签约产品（电脑网站/手机网站/当面付）确认",
-    "应用私钥、支付宝公钥或证书（RSA2）及沙箱环境凭据",
-    "官方接口文档版本：下单、查单、退款、查退款、异步通知字段与验签规则",
-    "公网 HTTPS 回调地址与沙箱下单/回调/退款到账联调记录",
+    "支付宝开放平台应用 appId 与签约产品（电脑网站/手机网站/当面付）确认",
+    "应用私钥（填入密钥字段加密存储）、支付宝公钥（RSA2）与 sellerId",
+    "后台选择 integrationMode=REAL、environment（默认沙箱）与 product",
+    "公网 HTTPS 异步通知地址与沙箱下单/回调/退款到账联调记录",
   ],
   WECHAT_PAY: [
     "微信支付商户号、API v3 密钥、商户证书序列号与私钥、平台证书",
@@ -86,6 +133,20 @@ export interface ProviderAdapterConfig {
   integrationMode?: unknown;
   simulatedScenario?: unknown;
   qrCodeUrl?: unknown;
+  /** 支付宝官方模式：sandbox（默认）/ production。 */
+  environment?: unknown;
+  /** 支付宝官方模式：page / wap / precreate。 */
+  product?: unknown;
+  appId?: unknown;
+  /** 密钥模式：key 普通公钥（默认）/ cert 证书模式。 */
+  signMode?: unknown;
+  alipayPublicKey?: unknown;
+  appCert?: unknown;
+  alipayPublicCert?: unknown;
+  alipayRootCert?: unknown;
+  sellerId?: unknown;
+  notifyUrl?: unknown;
+  returnUrl?: unknown;
   [key: string]: unknown;
 }
 
@@ -95,15 +156,228 @@ export function providerConfigRecord(config: unknown): ProviderAdapterConfig {
     : {};
 }
 
+function configText(value: unknown): string | null {
+  return typeof value === "string" && value.trim() ? value.trim() : null;
+}
+
+/** RSA 密钥可解析且位数达标（支付宝 RSA2 为 2048 位）。 */
+function rsaKeyUsable(key: string, kind: "private" | "public"): boolean {
+  try {
+    const parsed =
+      kind === "private"
+        ? createPrivateKey(normalizePrivateKey(key))
+        : createPublicKey(normalizePublicKey(key));
+    if (parsed.asymmetricKeyType !== "rsa") return false;
+    const modulusLength = parsed.asymmetricKeyDetails?.modulusLength;
+    return typeof modulusLength === "number" && modulusLength >= 2048;
+  } catch {
+    return false;
+  }
+}
+
+/** 校验应用私钥（PEM 或无头尾 Base64，RSA 2048 位以上）。 */
+export function isValidAlipayPrivateKey(key: string): boolean {
+  return rsaKeyUsable(key, "private");
+}
+
+/** 校验支付宝公钥（PEM 或无头尾 Base64，RSA 2048 位以上）。 */
+export function isValidAlipayPublicKey(key: string): boolean {
+  return rsaKeyUsable(key, "public");
+}
+
+function absoluteHttpUrl(value: string | null): URL | null {
+  if (!value) return null;
+  try {
+    const url = new URL(value);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+    if (url.username || url.password) return null;
+    return url;
+  } catch {
+    return null;
+  }
+}
+
+export interface AlipayProviderConfig {
+  environment: AlipayEnvironment;
+  product: AlipayProduct;
+  appId: string | null;
+  signMode: "key" | "cert";
+  alipayPublicKey: string | null;
+  certificates: AlipayCertificateConfig | null;
+  sellerId: string | null;
+  notifyUrl: string | null;
+  returnUrl: string | null;
+  quitUrl: string | null;
+  subject: string | null;
+  timeoutExpress: string | null;
+  /** 缺失或不合法的必填字段说明（不含密钥内容）。 */
+  missing: string[];
+}
+
+const ALIPAY_PRODUCT_ALIASES: Record<string, AlipayProduct> = {
+  page: "page",
+  wap: "wap",
+  precreate: "precreate",
+  fast_instant_trade_pay: "page",
+  quick_wap_way: "wap",
+  face_to_face_payment: "precreate",
+};
+
 /**
- * 由网关类型 + 配置 + 环境推导集成状态。生产环境下支付宝/微信/易支付
- * 恒为 BLOCKED（模拟模式被强制关闭），与适配器实际行为一致，
+ * 解析支付宝官方模式配置。environment 缺省为 sandbox、product 缺省
+ * 为 page；appId / alipayPublicKey / sellerId 必填且做格式校验，
+ * sellerId 可由网关 merchantId 兜底（与异步通知核对口径一致）。
+ * 应用私钥不在 config 中，只存 encryptedSecret，由调用方以
+ * hasSecret / secret 参与完整性判断，绝不写入 config JSON。
+ */
+export function parseAlipayProviderConfig(
+  config: unknown,
+  merchantId?: string | null,
+): AlipayProviderConfig {
+  const cfg = providerConfigRecord(config);
+  const missing: string[] = [];
+
+  const rawEnvironment = configText(cfg.environment)?.toLowerCase();
+  let environment: AlipayEnvironment = "sandbox";
+  if (rawEnvironment === "production") {
+    environment = "production";
+  } else if (rawEnvironment && rawEnvironment !== "sandbox") {
+    missing.push("environment 只能是 sandbox（沙箱）或 production（正式）");
+  }
+
+  const rawProduct = configText(cfg.product)?.toLowerCase();
+  let product: AlipayProduct = "page";
+  if (rawProduct) {
+    const mapped = ALIPAY_PRODUCT_ALIASES[rawProduct];
+    if (mapped) product = mapped;
+    else missing.push("product 只能是 page（电脑网站）、wap（手机网站）或 precreate（当面付）");
+  }
+
+  const appId = configText(cfg.appId) ?? configText(cfg.app_id);
+  if (!appId) missing.push("appId（开放平台应用 ID）");
+  else if (!/^\d{8,32}$/.test(appId)) missing.push("appId 格式不合法（应为开放平台数字应用 ID）");
+
+  const rawSignMode = configText(cfg.signMode)?.toLowerCase();
+  let signMode: "key" | "cert" = "key";
+  if (rawSignMode === "cert" || rawSignMode === "certificate") {
+    signMode = "cert";
+  } else if (rawSignMode && rawSignMode !== "key") {
+    missing.push("signMode 只能是 key（普通公钥）或 cert（证书模式）");
+  }
+
+  let alipayPublicKey =
+    configText(cfg.alipayPublicKey) ?? configText(cfg.alipay_public_key);
+  let certificates: AlipayCertificateConfig | null = null;
+  if (signMode === "cert") {
+    const appCert = configText(cfg.appCert);
+    const alipayPublicCert = configText(cfg.alipayPublicCert);
+    const alipayRootCert = configText(cfg.alipayRootCert);
+    if (!appCert) missing.push("appCert（应用公钥证书）");
+    else if (!isValidCertificate(appCert)) missing.push("appCert 不是有效的 PEM 证书");
+    if (!alipayPublicCert) missing.push("alipayPublicCert（支付宝公钥证书）");
+    else if (!isValidCertificate(alipayPublicCert)) missing.push("alipayPublicCert 不是有效的 PEM 证书");
+    if (!alipayRootCert) missing.push("alipayRootCert（支付宝根证书）");
+    else if (!isValidCertificate(alipayRootCert)) missing.push("alipayRootCert 不是有效的 PEM 证书");
+    if (appCert && alipayPublicCert && alipayRootCert) {
+      try {
+        const resolved = resolveAlipayCertificates({
+          appCert,
+          alipayPublicCert,
+          alipayRootCert,
+        });
+        certificates = { appCert, alipayPublicCert, alipayRootCert };
+        // 通知验签公钥由支付宝公钥证书提取，与客户端口径一致。
+        alipayPublicKey = resolved.alipayPublicKey;
+      } catch (error) {
+        missing.push(
+          error instanceof Error ? error.message : "支付宝证书解析失败",
+        );
+      }
+    }
+  } else if (!alipayPublicKey) {
+    missing.push("alipayPublicKey（支付宝公钥）");
+  } else if (!isValidAlipayPublicKey(alipayPublicKey)) {
+    missing.push("alipayPublicKey 不是有效的 RSA 公钥（须填支付宝公钥，不是应用公钥）");
+  }
+
+  const sellerId =
+    configText(cfg.sellerId) ?? configText(cfg.seller_id) ?? configText(merchantId);
+  if (!sellerId) missing.push("sellerId（收款方 PID，2088 开头）");
+  else if (!/^2088\d{12}$/.test(sellerId)) {
+    missing.push("sellerId 格式不合法（应为 2088 开头的 16 位 PID）");
+  }
+
+  const notifyUrl = configText(cfg.notifyUrl);
+  if (notifyUrl) {
+    const parsed = absoluteHttpUrl(notifyUrl);
+    if (!parsed) missing.push("notifyUrl 必须是 http/https 绝对地址");
+    else if (environment === "production" && parsed.protocol !== "https:") {
+      missing.push("正式环境 notifyUrl 必须使用 https");
+    }
+  }
+  const returnUrl = configText(cfg.returnUrl);
+  if (returnUrl && !absoluteHttpUrl(returnUrl)) {
+    missing.push("returnUrl 必须是 http/https 绝对地址");
+  }
+
+  return {
+    environment,
+    product,
+    appId,
+    signMode,
+    alipayPublicKey,
+    certificates,
+    sellerId,
+    notifyUrl,
+    returnUrl,
+    quitUrl: configText(cfg.quitUrl),
+    subject: configText(cfg.subject),
+    timeoutExpress: configText(cfg.timeoutExpress),
+    missing,
+  };
+}
+
+/**
+ * 支付宝官方模式完整性：config 字段齐全 + 应用私钥已配置
+ * （secret 提供时进一步校验私钥可解析；仅 hasSecret 时以存在为准，
+ * 适配器构造时再做私钥解析校验，下单前失败而不是下单后失败）。
+ */
+export function alipayConfigMissing(input: {
+  config: unknown;
+  merchantId?: string | null;
+  hasSecret?: boolean;
+  secret?: string | null;
+}): { parsed: AlipayProviderConfig; missing: string[]; complete: boolean } {
+  const parsed = parseAlipayProviderConfig(input.config, input.merchantId);
+  const missing = [...parsed.missing];
+  if (input.secret) {
+    if (!isValidAlipayPrivateKey(input.secret)) {
+      missing.push("应用私钥不是有效的 RSA 私钥（填入密钥字段，加密存储）");
+    }
+  } else if (!input.hasSecret) {
+    missing.push("应用私钥（填入密钥字段，加密存储、不回显）");
+  }
+  return { parsed, missing, complete: missing.length === 0 };
+}
+
+export interface IntegrationInfoOptions {
+  merchantId?: string | null;
+  /** 网关是否已保存加密密钥；支付宝官方模式完整性判断必需。 */
+  hasSecret?: boolean;
+}
+
+/**
+ * 由网关类型 + 配置 + 环境推导集成状态，与适配器实际行为一致，
  * 供后台列表、支付方式列表与报告统一引用，避免各处口径漂移。
+ * 支付宝：SIMULATED 仅非生产；REAL 须配置完整，environment 默认
+ * sandbox，正式网关（production）仅 NODE_ENV=production 可用，
+ * 非生产环境选正式网关一律 BLOCKED，防止开发/测试误连真实资金。
  */
 export function integrationInfoFor(
   type: PaymentProviderType,
   config: unknown,
   nodeEnv: string,
+  options: IntegrationInfoOptions = {},
 ): PaymentIntegrationInfo {
   if (type === "MOCK") {
     return {
@@ -122,12 +396,48 @@ export function integrationInfoFor(
     };
   }
   const cfg = providerConfigRecord(config);
+  if (type === "ALIPAY" && cfg.integrationMode === "REAL") {
+    const { parsed, missing, complete } = alipayConfigMissing({
+      config,
+      merchantId: options.merchantId,
+      hasSecret: options.hasSecret,
+    });
+    const base = {
+      simulated: false,
+      environment: parsed.environment,
+      product: parsed.product,
+      configComplete: complete,
+      missingConfig: missing,
+      requiredForRealIntegration: REAL_INTEGRATION_REQUIREMENTS.ALIPAY,
+    };
+    if (!complete) {
+      return {
+        ...base,
+        mode: "BLOCKED",
+        realIntegration: "BLOCKED",
+        blockedReason: `支付宝官方模式配置不完整，禁止启用：缺少或不合法 ${missing.join("、")}。`,
+      };
+    }
+    if (parsed.environment === "production" && nodeEnv !== "production") {
+      return {
+        ...base,
+        mode: "BLOCKED",
+        realIntegration: "BLOCKED",
+        blockedReason:
+          "支付宝正式网关（environment=production）只能在生产环境启用；非生产环境请使用默认的 sandbox 沙箱网关。",
+      };
+    }
+    return { ...base, mode: "REAL", realIntegration: "CONFIGURED", requiredForRealIntegration: [] };
+  }
   const simulated = cfg.integrationMode === "SIMULATED" && nodeEnv !== "production";
   return {
     mode: simulated ? "SIMULATED" : "BLOCKED",
     realIntegration: "BLOCKED",
     simulated,
-    blockedReason: `${CHANNEL_LABEL[type]}真实联调未完成（BLOCKED）：未取得官方文档、商户凭据与沙箱联调记录，禁止真实收款；当前仅支持非生产环境的内部模拟签名流程。`,
+    blockedReason:
+      type === "ALIPAY"
+        ? "支付宝未启用官方模式：请在后台选择 integrationMode=REAL 并补齐 appId、支付宝公钥、sellerId 与应用私钥（environment 默认沙箱）；非生产环境也可选择 SIMULATED 模拟模式验证流程。"
+        : `${CHANNEL_LABEL[type]}真实联调未完成（BLOCKED）：未取得官方文档、商户凭据与沙箱联调记录，禁止真实收款；当前仅支持非生产环境的内部模拟签名流程。`,
     requiredForRealIntegration: REAL_INTEGRATION_REQUIREMENTS[type],
   };
 }
@@ -135,8 +445,11 @@ export function integrationInfoFor(
 /**
  * 启用网关前的统一校验（后台新建/修改共用）：
  * - MOCK 生产禁止启用（既有口径）；
- * - 支付宝/微信/易支付生产禁止启用；非生产启用必须显式选择模拟模式
- *   并已配置模拟签名密钥，否则明确拒绝而不是启用后下单才失败。
+ * - 支付宝官方模式（REAL）：配置完整才允许启用（appId、支付宝公钥、
+ *   sellerId、应用私钥），environment 默认 sandbox；正式网关仅生产
+ *   环境可启用，沙箱网关在生产环境可启用（不产生真实资金）；
+ * - 支付宝模拟模式与微信/易支付：生产禁止启用，非生产须显式模拟
+ *   模式并已配置模拟签名密钥，否则明确拒绝而不是启用后下单才失败。
  */
 export function assertProviderEnableAllowed(input: {
   type: PaymentProviderType;
@@ -144,6 +457,9 @@ export function assertProviderEnableAllowed(input: {
   config: unknown;
   nodeEnv: string;
   hasSecret: boolean;
+  merchantId?: string | null;
+  /** 本次提交或已保存解密出的密钥明文（仅校验格式，不记录）。 */
+  secret?: string | null;
 }): void {
   if (!input.enabled) return;
   if (input.type === "MOCK" && input.nodeEnv === "production") {
@@ -151,22 +467,49 @@ export function assertProviderEnableAllowed(input: {
   }
   if (!isSimulatedChannel(input.type)) return;
   const label = CHANNEL_LABEL[input.type];
+  const cfg = providerConfigRecord(input.config);
+  if (input.type === "ALIPAY" && cfg.integrationMode === "REAL") {
+    const { parsed, missing, complete } = alipayConfigMissing({
+      config: input.config,
+      merchantId: input.merchantId,
+      hasSecret: input.hasSecret,
+      secret: input.secret,
+    });
+    if (!complete) {
+      throw new AppError(
+        400,
+        "ALIPAY_CONFIG_INCOMPLETE",
+        `支付宝官方模式配置不完整，禁止启用：缺少或不合法 ${missing.join("、")}。`,
+      );
+    }
+    if (parsed.environment === "production" && input.nodeEnv !== "production") {
+      throw new AppError(
+        400,
+        "ALIPAY_PRODUCTION_GATEWAY_FORBIDDEN",
+        "支付宝正式网关（environment=production）只能在生产环境启用；非生产环境请使用默认的 sandbox 沙箱网关。",
+      );
+    }
+    return;
+  }
   if (input.nodeEnv === "production") {
     throw new AppError(
       400,
       "REAL_INTEGRATION_BLOCKED",
-      `${label}真实联调未完成（BLOCKED），生产环境禁止启用；取得官方文档、商户凭据并完成沙箱联调后另行评审上线。`,
+      input.type === "ALIPAY"
+        ? "支付宝生产环境仅可启用配置完整的官方模式（integrationMode=REAL，environment 默认沙箱）；模拟模式在生产环境禁止启用。"
+        : `${label}真实联调未完成（BLOCKED），生产环境禁止启用；取得官方文档、商户凭据并完成沙箱联调后另行评审上线。`,
     );
   }
-  const cfg = providerConfigRecord(input.config);
   if (cfg.integrationMode !== "SIMULATED") {
     throw new AppError(
       400,
       "REAL_INTEGRATION_BLOCKED",
-      `${label}真实联调未完成（BLOCKED）；如需在非生产环境验证流程，请将配置 integrationMode 设为 SIMULATED（内部模拟签名，不产生真实资金）。`,
+      input.type === "ALIPAY"
+        ? "支付宝请显式选择模式：官方模式 integrationMode=REAL 并补齐配置，或非生产模拟模式 integrationMode=SIMULATED（内部模拟签名，不产生真实资金）。"
+        : `${label}真实联调未完成（BLOCKED）；如需在非生产环境验证流程，请将配置 integrationMode 设为 SIMULATED（内部模拟签名，不产生真实资金）。`,
     );
   }
-  if (!input.hasSecret) {
+  if (!input.hasSecret || (input.secret != null && input.secret.length < 32)) {
     throw badRequest(`${label}模拟模式必须配置模拟签名密钥（至少 32 个字符，加密存储、不回显）`);
   }
 }
@@ -181,6 +524,8 @@ export interface CreatePaymentInput {
   method?: string;
   notifyUrl: string;
   returnUrl?: string;
+  /** 订单标题（支付宝 subject）；不传时由适配器按订单号生成。 */
+  subject?: string;
 }
 
 export interface CreatePaymentResult {
@@ -189,6 +534,11 @@ export interface CreatePaymentResult {
   expiresAt: Date;
   simulated: boolean;
   integrationMode: IntegrationMode;
+  /** 支付宝当面付预下单的二维码码串（checkoutUrl 同值），前台渲染二维码。 */
+  qrCode?: string;
+  /** 支付宝官方模式的下单产品与网关环境。 */
+  product?: AlipayProduct;
+  environment?: AlipayEnvironment;
 }
 
 export type PaymentCallbackEventType =
@@ -230,6 +580,8 @@ export interface RefundInput {
   /** 本地退款单 id 与退款幂等键：网关侧防重复提交的依据。 */
   refundId?: string;
   idempotencyKey?: string;
+  /** 商户订单号（支付宝 out_trade_no，本系统为 Payment.id）。 */
+  outTradeNo?: string;
 }
 
 export interface RefundResult {
@@ -246,6 +598,13 @@ export interface QueryRefundInput {
   providerRefundId?: string | null;
   refundId?: string;
   idempotencyKey?: string;
+  /** 商户订单号（支付宝 out_trade_no，本系统为 Payment.id）。 */
+  outTradeNo?: string;
+}
+
+export interface QueryPaymentContext {
+  /** 商户订单号（支付宝 out_trade_no，本系统为 Payment.id）。 */
+  outTradeNo?: string;
 }
 
 export interface PaymentAdapter {
@@ -260,7 +619,7 @@ export interface PaymentAdapter {
     signature: string,
     timestamp: string,
   ): PaymentWebhookPayload | null;
-  queryPayment(providerTradeId: string): Promise<QueryPaymentResult>;
+  queryPayment(providerTradeId: string, context?: QueryPaymentContext): Promise<QueryPaymentResult>;
   refund(input: RefundInput): Promise<RefundResult>;
   queryRefund(input: QueryRefundInput): Promise<RefundResult>;
   /** 仅模拟/测试适配器提供：生成模拟回调签名。真实渠道不得用此伪造回调。 */
@@ -563,6 +922,11 @@ export abstract class SimulatedGatewayAdapter implements PaymentAdapter {
     return info;
   }
 
+  /** 工厂按完整配置推导的状态覆盖构造期默认值（支付宝 BLOCKED 原因等）。 */
+  setIntegration(info: PaymentIntegrationInfo): void {
+    (this as { integration: PaymentIntegrationInfo }).integration = info;
+  }
+
   protected get label(): string {
     return CHANNEL_LABEL[this.type];
   }
@@ -572,7 +936,9 @@ export abstract class SimulatedGatewayAdapter implements PaymentAdapter {
       throw new AppError(
         501,
         "REAL_INTEGRATION_BLOCKED",
-        `${this.label}真实联调未完成（BLOCKED）：请先取得官方文档、商户凭据并完成沙箱联调；非生产环境可启用 integrationMode=SIMULATED 的内部模拟流程。`,
+        this.type === "ALIPAY"
+          ? "支付宝未启用官方模式（BLOCKED）：请在后台选择 integrationMode=REAL 并补齐 appId、支付宝公钥、sellerId 与应用私钥（environment 默认沙箱）；非生产环境也可启用 integrationMode=SIMULATED 的内部模拟流程。"
+          : `${this.label}真实联调未完成（BLOCKED）：请先取得官方文档、商户凭据并完成沙箱联调；非生产环境可启用 integrationMode=SIMULATED 的内部模拟流程。`,
       );
     }
   }
@@ -779,11 +1145,361 @@ export abstract class SimulatedGatewayAdapter implements PaymentAdapter {
   }
 }
 
+export interface AlipayAdapterOptions extends SimulatedAdapterOptions {
+  /** true 时走支付宝官方接口（payment/alipay/client），与 simulated 互斥。 */
+  real?: boolean;
+  /** 网关配置 JSON（environment/product/appId/alipayPublicKey/sellerId 等）。 */
+  config?: unknown;
+  /** 应用私钥明文（由 encryptedSecret 解密）；不传时用 secret 字段。 */
+  privateKey?: string;
+  /** 运行环境；正式网关仅 production 可用，缺省按非生产处理。 */
+  nodeEnv?: string;
+  /** 注入 fetch（测试/出站治理）；不传走全局 fetch 直连支付宝网关。 */
+  fetch?: AlipayFetch;
+  now?: () => Date;
+}
+
+/**
+ * 支付宝适配器：三种互斥状态。
+ * - 模拟（simulated）：内部 HMAC 模拟签名，仅非生产，兼容既有测试；
+ * - 官方（real）：接 AlipayClient 下单/查单/退款/查退款，
+ *   environment 默认 sandbox，配置不完整构造即抛
+ *   ALIPAY_CONFIG_INCOMPLETE，不产生半可用适配器；
+ * - 未配置：BLOCKED，所有资金动作抛 501。
+ * 商户订单号 out_trade_no 约定为 Payment.id（与异步通知定位一致）；
+ * 下单返回的 providerTradeId 先存 out_trade_no，通知入账后由
+ * trade_no 覆盖。退款 out_request_no 由本地退款单 id 确定性生成，
+ * 同一退款单重试恒定，providerRefundId 存 out_request_no。
+ */
 export class AlipayPaymentAdapter extends SimulatedGatewayAdapter {
   readonly type = "ALIPAY" as const;
-  constructor(options: SimulatedAdapterOptions = {}) {
+  private readonly client: AlipayClient | null;
+  private readonly realConfig: AlipayProviderConfig | null;
+
+  constructor(options: AlipayAdapterOptions = {}) {
     super(options);
-    this.finalizeIntegration();
+    if (!options.real) {
+      this.client = null;
+      this.realConfig = null;
+      this.finalizeIntegration();
+      return;
+    }
+    if (options.simulated) {
+      throw new AppError(400, "ALIPAY_MODE_CONFLICT", "支付宝模拟模式与官方模式不能同时启用");
+    }
+    const privateKey = options.privateKey ?? options.secret ?? "";
+    const { parsed, missing, complete } = alipayConfigMissing({
+      config: options.config,
+      merchantId: options.merchantId,
+      secret: privateKey || null,
+      hasSecret: Boolean(privateKey),
+    });
+    if (!complete) {
+      throw new AppError(
+        501,
+        "ALIPAY_CONFIG_INCOMPLETE",
+        `支付宝官方模式配置不完整，禁止启用：缺少或不合法 ${missing.join("、")}。`,
+      );
+    }
+    if (parsed.environment === "production" && options.nodeEnv !== "production") {
+      throw new AppError(
+        501,
+        "ALIPAY_PRODUCTION_GATEWAY_FORBIDDEN",
+        "支付宝正式网关（environment=production）只能在生产环境启用；非生产环境请使用默认的 sandbox 沙箱网关。",
+      );
+    }
+    this.realConfig = parsed;
+    this.client = new AlipayClient({
+      appId: parsed.appId!,
+      privateKey,
+      alipayPublicKey: parsed.alipayPublicKey ?? undefined,
+      certificates: parsed.certificates ?? undefined,
+      environment: parsed.environment,
+      notifyUrl: parsed.notifyUrl ?? undefined,
+      returnUrl: parsed.returnUrl ?? undefined,
+      fetch: options.fetch,
+      now: options.now,
+    });
+    this.setIntegration({
+      mode: "REAL",
+      realIntegration: "CONFIGURED",
+      simulated: false,
+      requiredForRealIntegration: [],
+      environment: parsed.environment,
+      product: parsed.product,
+      configComplete: true,
+      missingConfig: [],
+    });
+  }
+
+  private get real(): { client: AlipayClient; config: AlipayProviderConfig } | null {
+    return this.client && this.realConfig
+      ? { client: this.client, config: this.realConfig }
+      : null;
+  }
+
+  private assertCny(currency: string): void {
+    if (currency !== "CNY") {
+      throw new AppError(400, "ALIPAY_CURRENCY_NOT_SUPPORTED", "支付宝官方支付仅支持 CNY 订单");
+    }
+  }
+
+  private resolveNotifyUrl(input: CreatePaymentInput, config: AlipayProviderConfig): string {
+    const candidate = config.notifyUrl ?? input.notifyUrl;
+    const parsed = absoluteHttpUrl(candidate);
+    if (!parsed) {
+      throw new AppError(
+        501,
+        "ALIPAY_NOTIFY_URL_NOT_CONFIGURED",
+        "支付宝异步通知地址未配置或不是 http/https 绝对地址（店铺域名下 /v1/payments/alipay/notify）",
+      );
+    }
+    if (config.environment === "production" && parsed.protocol !== "https:") {
+      throw new AppError(501, "ALIPAY_NOTIFY_URL_NOT_CONFIGURED", "支付宝正式环境异步通知地址必须使用 https");
+    }
+    return candidate;
+  }
+
+  private resolveReturnUrl(input: CreatePaymentInput, config: AlipayProviderConfig): string | undefined {
+    const candidate = input.returnUrl ?? config.returnUrl ?? undefined;
+    if (candidate && !absoluteHttpUrl(candidate)) {
+      throw badRequest("支付宝同步返回地址必须是 http/https 绝对地址");
+    }
+    return candidate;
+  }
+
+  /** 订单超时（timeout_express）换算本地过期时间，缺省 30 分钟。 */
+  private expiresAt(config: AlipayProviderConfig): Date {
+    const match = /^(\d+)([mhd])$/.exec(config.timeoutExpress ?? "");
+    const minutes = match
+      ? Number(match[1]) * (match[2] === "m" ? 1 : match[2] === "h" ? 60 : 24 * 60)
+      : 30;
+    return new Date(Date.now() + minutes * 60 * 1000);
+  }
+
+  override async createPayment(input: CreatePaymentInput): Promise<CreatePaymentResult> {
+    const real = this.real;
+    if (!real) return super.createPayment(input);
+    this.assertCny(input.currency);
+    if (!Number.isInteger(input.amountMinor) || input.amountMinor <= 0) {
+      throw badRequest("支付宝下单金额必须为正整数（分）");
+    }
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(input.paymentId)) {
+      throw badRequest("支付宝商户订单号（Payment.id）格式不合法");
+    }
+    const { client, config } = real;
+    const payInput = {
+      outTradeNo: input.paymentId,
+      totalAmountMinor: input.amountMinor,
+      subject: (input.subject ?? config.subject ?? `订单 ${input.orderNo}`).slice(0, 256),
+      timeoutExpress: config.timeoutExpress ?? "30m",
+      notifyUrl: this.resolveNotifyUrl(input, config),
+      returnUrl: this.resolveReturnUrl(input, config),
+    };
+    const base = {
+      providerTradeId: input.paymentId,
+      expiresAt: this.expiresAt(config),
+      simulated: false,
+      integrationMode: "REAL" as const,
+      product: config.product,
+      environment: config.environment,
+    };
+    if (config.product === "page") {
+      return { ...base, checkoutUrl: client.buildPagePayUrl(payInput) };
+    }
+    if (config.product === "wap") {
+      return {
+        ...base,
+        checkoutUrl: client.buildWapPayUrl({ ...payInput, quitUrl: config.quitUrl ?? undefined }),
+      };
+    }
+    try {
+      const precreated = await client.precreate(payInput);
+      if (!precreated.qrCode) {
+        throw new AppError(502, "ALIPAY_PRECREATE_NO_QR_CODE", "支付宝当面付预下单未返回二维码码串");
+      }
+      return { ...base, checkoutUrl: precreated.qrCode, qrCode: precreated.qrCode };
+    } catch (error) {
+      throw this.mapCreateError(error, input.paymentId);
+    }
+  }
+
+  /** 区分 trade_no（纯数字长串）与 out_trade_no（Payment.id）。 */
+  private tradeRef(providerTradeId: string, outTradeNo?: string): { outTradeNo?: string; tradeNo?: string } {
+    if (outTradeNo) return { outTradeNo };
+    if (/^\d{20,32}$/.test(providerTradeId)) return { tradeNo: providerTradeId };
+    return { outTradeNo: providerTradeId };
+  }
+
+  override async queryPayment(
+    providerTradeId: string,
+    context?: QueryPaymentContext,
+  ): Promise<QueryPaymentResult> {
+    const real = this.real;
+    if (!real) return super.queryPayment(providerTradeId);
+    try {
+      const result = await real.client.query(this.tradeRef(providerTradeId, context?.outTradeNo));
+      const status =
+        result.tradeStatus === "WAIT_BUYER_PAY"
+          ? "PENDING"
+          : result.tradeStatus === "TRADE_SUCCESS" || result.tradeStatus === "TRADE_FINISHED"
+            ? "PAID"
+            : result.tradeStatus === "TRADE_CLOSED"
+              ? "CLOSED"
+              : "UNKNOWN";
+      return {
+        providerTradeId: result.tradeNo || providerTradeId,
+        status,
+        amountMinor: result.totalAmountMinor ?? undefined,
+        currency: "CNY",
+        simulated: false,
+        integrationMode: "REAL",
+      };
+    } catch {
+      // 查单失败（含交易不存在、验签失败、网络异常）一律 UNKNOWN，
+      // 不据此改动本地账务，靠异步通知与再次查单对账收敛。
+      return { providerTradeId, status: "UNKNOWN", simulated: false, integrationMode: "REAL" };
+    }
+  }
+
+  /** out_request_no：本地退款单 id 优先，恒定生成保证重试幂等。 */
+  private outRequestNo(input: RefundInput | QueryRefundInput): string {
+    if (input.refundId && /^[A-Za-z0-9_-]{1,64}$/.test(input.refundId)) {
+      return input.refundId;
+    }
+    const seed = input.idempotencyKey ?? input.refundId ?? input.providerTradeId;
+    return `rf_${createHash("sha256").update(`alipay:${seed}`).digest("hex").slice(0, 32)}`;
+  }
+
+  override async refund(input: RefundInput): Promise<RefundResult> {
+    const real = this.real;
+    if (!real) return super.refund(input);
+    this.assertCny(input.currency);
+    if (!Number.isInteger(input.amountMinor) || input.amountMinor <= 0) {
+      throw badRequest("支付宝退款金额必须为正整数（分）");
+    }
+    const outRequestNo = this.outRequestNo(input);
+    const ref = this.tradeRef(input.providerTradeId, input.outTradeNo);
+    try {
+      const result = await real.client.refund({
+        ...ref,
+        refundAmountMinor: input.amountMinor,
+        outRequestNo,
+        refundReason: input.reason?.slice(0, 256),
+      });
+      if (result.fundChange === "Y") {
+        return { providerRefundId: outRequestNo, status: "SUCCEEDED", simulated: false, integrationMode: "REAL" };
+      }
+      // fund_change=N：本次无资金变化（多为同 out_request_no 重复请求），
+      // 立即查退款确认此前是否已成功，避免误标失败或重复退款。
+      const queried = await this.queryRefund({
+        providerTradeId: input.providerTradeId,
+        providerRefundId: outRequestNo,
+        refundId: input.refundId,
+        idempotencyKey: input.idempotencyKey,
+        outTradeNo: input.outTradeNo,
+      });
+      return {
+        providerRefundId: outRequestNo,
+        status: queried.status === "SUCCEEDED" ? "SUCCEEDED" : "PROCESSING",
+        simulated: false,
+        integrationMode: "REAL",
+      };
+    } catch (error) {
+      if (error instanceof AlipayApiError && !this.isRetryableApiError(error)) {
+        return {
+          providerRefundId: outRequestNo,
+          status: "FAILED",
+          simulated: false,
+          integrationMode: "REAL",
+          failureCode: error.subCode || error.code || "ALIPAY_REFUND_FAILED",
+          failureMessage: error.subMsg || error.message,
+        };
+      }
+      // 系统错误、验签失败与网络超时：退款结果未知，抛 504 让退款单
+      // 落 UNKNOWN 靠查退款对账，绝不误标失败释放额度后重复退款。
+      throw new AppError(
+        504,
+        "ALIPAY_REFUND_UNKNOWN",
+        "支付宝退款结果未知，请查退款对账",
+        { providerRefundId: outRequestNo },
+      );
+    }
+  }
+
+  override async queryRefund(input: QueryRefundInput): Promise<RefundResult> {
+    const real = this.real;
+    if (!real) return super.queryRefund(input);
+    const outRequestNo = input.providerRefundId ?? this.outRequestNo(input);
+    try {
+      const result = await real.client.refundQuery({
+        ...this.tradeRef(input.providerTradeId, input.outTradeNo),
+        outRequestNo,
+      });
+      return {
+        providerRefundId: outRequestNo,
+        // REFUND_SUCCESS 为成功；为空表示处理中或未成功，只能继续对账，
+        // 不能据此判失败（官方口径）。
+        status: result.refundStatus === "REFUND_SUCCESS" ? "SUCCEEDED" : "PROCESSING",
+        simulated: false,
+        integrationMode: "REAL",
+      };
+    } catch {
+      return {
+        providerRefundId: outRequestNo,
+        status: "UNKNOWN",
+        simulated: false,
+        integrationMode: "REAL",
+      };
+    }
+  }
+
+  private isRetryableApiError(error: AlipayApiError): boolean {
+    return error.code === "20000" || /SYSTEM_ERROR|SERVICE_UNAVAILABLE/.test(error.subCode);
+  }
+
+  private mapCreateError(error: unknown, paymentId: string): unknown {
+    if (error instanceof AppError) return error;
+    if (error instanceof AlipayApiError && !this.isRetryableApiError(error)) {
+      return new AppError(
+        502,
+        "ALIPAY_CREATE_FAILED",
+        `支付宝下单被网关拒绝：${error.subMsg || error.message}`,
+        { alipayCode: error.code, subCode: error.subCode },
+      );
+    }
+    // 系统错误、验签失败与网络超时：网关可能已受理，支付单保持
+    // PENDING 靠查单/异步通知对账，不误标失败。
+    return new AppError(504, "ALIPAY_CREATE_UNKNOWN", "支付宝下单结果未知，请查单对账", {
+      providerTradeId: paymentId,
+    });
+  }
+
+  override verifyWebhook(
+    payload: PaymentWebhookPayload,
+    signature: string,
+    timestamp: string,
+  ): boolean {
+    // 官方模式不接受内部 HMAC 回调；入账只走支付宝异步通知验签
+    // （POST /v1/payments/alipay/notify），防模拟签名冒充真实到账。
+    if (this.real) return false;
+    return super.verifyWebhook(payload, signature, timestamp);
+  }
+
+  override parseCallback(
+    payload: PaymentWebhookPayload,
+    signature: string,
+    timestamp: string,
+  ): PaymentWebhookPayload | null {
+    if (this.real) return null;
+    return super.parseCallback(payload, signature, timestamp);
+  }
+
+  override signCallback(payload: PaymentWebhookPayload, timestamp: string): string {
+    if (this.real) {
+      throw new AppError(501, "ALIPAY_CALLBACK_SIGN_NOT_SUPPORTED", "支付宝官方模式不生成模拟回调签名");
+    }
+    return super.signCallback(payload, timestamp);
   }
 }
 
@@ -828,6 +1544,9 @@ export interface AdapterFactoryConfig {
   nodeEnv: string;
   mockPaymentSecret?: string;
   dataEncryptionKeyring: EncryptionKeyring;
+  /** 支付宝官方模式注入 fetch（测试/出站治理）；缺省直连支付宝网关。 */
+  alipayFetch?: AlipayFetch;
+  alipayNow?: () => Date;
 }
 
 /**
@@ -839,6 +1558,45 @@ export function adapterForProviderConfig(
   config: AdapterFactoryConfig,
 ): PaymentAdapter {
   const cfg = providerConfigRecord(provider.config);
+  if (provider.type === "ALIPAY") {
+    const info = integrationInfoFor(provider.type, provider.config, config.nodeEnv, {
+      merchantId: provider.merchantId,
+      hasSecret: Boolean(provider.encryptedSecret),
+    });
+    if (info.mode === "REAL") {
+      // encryptedSecret 解密结果即应用私钥；构造时再校验私钥可解析，
+      // 配置被改坏时下单前明确失败，不产生半可用适配器。
+      const privateKey = provider.encryptedSecret
+        ? decryptSecret(provider.encryptedSecret, config.dataEncryptionKeyring, "payment-provider-secret")
+        : "";
+      return new AlipayPaymentAdapter({
+        real: true,
+        config: provider.config,
+        privateKey,
+        merchantId: provider.merchantId,
+        nodeEnv: config.nodeEnv,
+        fetch: config.alipayFetch,
+        now: config.alipayNow,
+      });
+    }
+    if (!info.simulated) {
+      const blocked = new AlipayPaymentAdapter({ merchantId: provider.merchantId });
+      blocked.setIntegration(info);
+      return blocked;
+    }
+    const secret = provider.encryptedSecret
+      ? decryptSecret(provider.encryptedSecret, config.dataEncryptionKeyring, "payment-provider-secret")
+      : "";
+    const scenario = SIMULATED_SCENARIOS.includes(cfg.simulatedScenario as SimulatedScenario)
+      ? (cfg.simulatedScenario as SimulatedScenario)
+      : "normal";
+    return new AlipayPaymentAdapter({
+      simulated: true,
+      secret,
+      merchantId: provider.merchantId,
+      scenario,
+    });
+  }
   if (isSimulatedChannel(provider.type)) {
     const info = integrationInfoFor(provider.type, provider.config, config.nodeEnv);
     if (!info.simulated) {

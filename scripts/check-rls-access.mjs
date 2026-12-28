@@ -44,6 +44,9 @@ export const MERCHANT_MODELS = [
 export const DOMAIN_MONITOR_MODELS = [
   "DomainMonitorConfig", "DomainMonitorCheck", "DomainMonitorAlert",
 ];
+// 支付宝官方异步通知事件租户表：与 A 类同构的租户隔离策略，
+// 迁移 20261228120000 启用；通知审计不物理删除（无 DELETE 授权）。
+export const ALIPAY_MODELS = ["AlipayNotifyEvent"];
 export const B_MODELS = [
   "JobDeadLetter", "JobAlert", "StoreSubscription",
   "PlatformSubscriptionOrder", "SubscriptionReminder",
@@ -67,8 +70,12 @@ export const PLATFORM_ALLOWLIST = {
   "apps/api/src/routes/jobs.ts": [],
   "apps/api/src/outbox-service.ts": ["jobDeadLetter", "jobAlert"],
   // 总部用户权限：跨店成员只读（迁移 20261227160000 的平台 SELECT 策略），
-  // 入口先经 platform.users.read/manage 校验，成员写回走租户事务。
-  "apps/api/src/routes/platform-users.ts": ["tenantMember", "tenant"],
+  // 入口先经 platform.users.read/manage 校验，成员写回走租户事务；
+  // 积分跨店只读见迁移 20261227180000，StoreApplication 平台策略
+  // 见迁移 20261226050000，均仅 SELECT 展示。
+  "apps/api/src/routes/platform-users.ts": [
+    "tenantMember", "tenant", "pointAccount", "storeApplication",
+  ],
 };
 
 const camel = (name) => name[0].toLowerCase() + name.slice(1);
@@ -84,7 +91,7 @@ function walk(dir, out = []) {
 
 export function checkRlsAccess(base = root) {
   const errors = [];
-  const guarded = [...A_MODELS, ...QR_MODELS, ...MERCHANT_MODELS, ...DOMAIN_MONITOR_MODELS, ...B_MODELS, ...BU_MODELS].map(camel);
+  const guarded = [...A_MODELS, ...QR_MODELS, ...MERCHANT_MODELS, ...DOMAIN_MONITOR_MODELS, ...ALIPAY_MODELS, ...B_MODELS, ...BU_MODELS].map(camel);
   const sourceFiles = [
     ...walk(join(base, "apps/api/src")),
     ...walk(join(base, "apps/worker/src")),
@@ -162,7 +169,7 @@ export function checkRlsAccess(base = root) {
       historicalRls.add(match[1]);
     }
   }
-  const classified = new Set([...A_MODELS, ...QR_MODELS, ...MERCHANT_MODELS, ...DOMAIN_MONITOR_MODELS, ...B_MODELS, ...C_MODELS, ...historicalRls]);
+  const classified = new Set([...A_MODELS, ...QR_MODELS, ...MERCHANT_MODELS, ...DOMAIN_MONITOR_MODELS, ...ALIPAY_MODELS, ...B_MODELS, ...C_MODELS, ...historicalRls]);
   for (const model of tenantModels) {
     if (!classified.has(model)) {
       errors.push(`模型 ${model} 含 tenantId 但未做 RLS 分类（A/B/C/历史已启用均不在）`);
@@ -254,6 +261,36 @@ export function checkRlsAccess(base = root) {
     errors.push("域名监控迁移缺少 FORCE ROW LEVEL SECURITY");
   }
 
+  // 支付宝官方前向迁移完整性：通知事件表策略 + FORCE RLS + 授权收窄，
+  // 且 Payment 主体快照列、Refund 请求号唯一索引随迁移落地。
+  const alipayMigration = readFileSync(
+    join(migrationsDir, "20261228120000_alipay_official/migration.sql"),
+    "utf8",
+  );
+  for (const model of ALIPAY_MODELS) {
+    if (!alipayMigration.includes(`'${model}'`)) {
+      errors.push(`支付宝迁移缺少租户表 ${model} 的 RLS 策略`);
+    }
+    if (!alipayMigration.includes(`GRANT SELECT, INSERT, UPDATE ON TABLE "${model}" TO llx_app`)) {
+      errors.push(`支付宝迁移缺少 ${model} 的 llx_app 收窄授权（SELECT/INSERT/UPDATE）`);
+    }
+  }
+  if (!alipayMigration.includes("FORCE ROW LEVEL SECURITY")) {
+    errors.push("支付宝迁移缺少 FORCE ROW LEVEL SECURITY");
+  }
+  for (const fragment of [
+    'ALTER TABLE "Payment" ADD COLUMN "alipayAppId"',
+    'ALTER TABLE "Payment" ADD COLUMN "alipaySellerId"',
+    'ALTER TABLE "Payment" ADD COLUMN "alipayBuyerId"',
+    'ALTER TABLE "Refund" ADD COLUMN "providerRequestNo"',
+    'CREATE UNIQUE INDEX "Refund_tenantId_providerRequestNo_key"',
+    'CREATE UNIQUE INDEX "AlipayNotifyEvent_notifyId_key"',
+  ]) {
+    if (!alipayMigration.includes(fragment)) {
+      errors.push(`支付宝迁移缺少：${fragment}`);
+    }
+  }
+
   // B-U 前向迁移完整性 + schema 邀请码列已删除。
   const buMigration = readFileSync(
     join(migrationsDir, "20261226050000_store_application_rls/migration.sql"),
@@ -313,7 +350,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     process.exit(1);
   }
   console.log(
-    `RLS 静态扫描通过：A 类 ${A_MODELS.length} + 扫码支付 A 类 ${QR_MODELS.length} + 商家中心 A 类 ${MERCHANT_MODELS.length} + 域名监控 A 类 ${DOMAIN_MONITOR_MODELS.length} + B 类 ${B_MODELS.length} + B-U 类 ${BU_MODELS.length} 模型无裸访问，` +
+    `RLS 静态扫描通过：A 类 ${A_MODELS.length} + 扫码支付 A 类 ${QR_MODELS.length} + 商家中心 A 类 ${MERCHANT_MODELS.length} + 域名监控 A 类 ${DOMAIN_MONITOR_MODELS.length} + 支付宝 A 类 ${ALIPAY_MODELS.length} + B 类 ${B_MODELS.length} + B-U 类 ${BU_MODELS.length} 模型无裸访问，` +
     `含 tenantId 模型 ${tenantModelCount} 个全部分类，平台 client 使用点均已登记。`,
   );
 }

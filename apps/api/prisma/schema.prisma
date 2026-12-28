@@ -378,6 +378,7 @@ model Tenant {
   webhookEvents          WebhookEvent[]
   qrListenerDevices      QrListenerDevice[]
   qrCallbackEvents       QrCallbackEvent[]
+  alipayNotifyEvents     AlipayNotifyEvent[]
   qrCallbackNonces       QrCallbackNonce[]
   orderEvents            OrderEvent[]
   deliveries             Delivery[]
@@ -603,35 +604,35 @@ model DomainEvent {
 /// 租户表，RLS 按 tenantId 隔离；上级分店只读脱敏汇总由 API 层判定，
 /// 不得借此修改下级配置（见 domain-monitor 路由三级权限）。
 model DomainMonitorConfig {
-  id                          String    @id @default(cuid())
+  id                          String               @id @default(cuid())
   tenantId                    String
-  domainId                    String    @unique
-  enabled                     Boolean   @default(true)
-  intervalMinutes             Int       @default(30)
-  checkDns                    Boolean   @default(true)
-  checkSsl                    Boolean   @default(true)
-  checkHttp                   Boolean   @default(true)
-  checkSeo                    Boolean   @default(true)
-  httpPath                    String    @default("/")
-  expectedStatus              Int       @default(200)
+  domainId                    String               @unique
+  enabled                     Boolean              @default(true)
+  intervalMinutes             Int                  @default(30)
+  checkDns                    Boolean              @default(true)
+  checkSsl                    Boolean              @default(true)
+  checkHttp                   Boolean              @default(true)
+  checkSeo                    Boolean              @default(true)
+  httpPath                    String               @default("/")
+  expectedStatus              Int                  @default(200)
   keyword                     String?
-  sslWarningDays              Int       @default(30)
-  domainExpiryWarningDays     Int       @default(30)
-  responseTimeWarningMs       Int       @default(3000)
-  consecutiveFailureThreshold Int       @default(2)
-  alertCooldownMinutes        Int       @default(60)
+  sslWarningDays              Int                  @default(30)
+  domainExpiryWarningDays     Int                  @default(30)
+  responseTimeWarningMs       Int                  @default(3000)
+  consecutiveFailureThreshold Int                  @default(2)
+  alertCooldownMinutes        Int                  @default(60)
   nextCheckAt                 DateTime?
   lastCheckAt                 DateTime?
-  lastStatus                  String    @default("UNKNOWN")
-  consecutiveFailures         Int       @default(0)
+  lastStatus                  String               @default("UNKNOWN")
+  consecutiveFailures         Int                  @default(0)
   leaseUntil                  DateTime?
   leaseToken                  String?
   createdByUserId             String?
   updatedByUserId             String?
-  createdAt                   DateTime  @default(now())
-  updatedAt                   DateTime  @updatedAt
-  tenant                      Tenant    @relation(fields: [tenantId], references: [id], onDelete: Restrict)
-  domain                      TenantDomain @relation(fields: [tenantId, domainId], references: [tenantId, id], onDelete: Restrict)
+  createdAt                   DateTime             @default(now())
+  updatedAt                   DateTime             @updatedAt
+  tenant                      Tenant               @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  domain                      TenantDomain         @relation(fields: [tenantId, domainId], references: [tenantId, id], onDelete: Restrict)
   checks                      DomainMonitorCheck[]
   alerts                      DomainMonitorAlert[]
 
@@ -644,11 +645,11 @@ model DomainMonitorConfig {
 /// 域名监控检测历史（追加式）：每次手动/定时检测一行，detail 存各子项
 /// 真实结果；子项失败绝不汇总为 HEALTHY。
 model DomainMonitorCheck {
-  id             String   @id @default(cuid())
+  id             String               @id @default(cuid())
   tenantId       String
   domainId       String
   configId       String?
-  trigger        String   @default("MANUAL")
+  trigger        String               @default("MANUAL")
   overallStatus  String
   dnsStatus      String?
   sslStatus      String?
@@ -656,10 +657,10 @@ model DomainMonitorCheck {
   responseTimeMs Int?
   seoScore       Int?
   detail         Json?
-  checkedAt      DateTime @default(now())
-  createdAt      DateTime @default(now())
-  tenant         Tenant   @relation(fields: [tenantId], references: [id], onDelete: Restrict)
-  domain         TenantDomain @relation(fields: [tenantId, domainId], references: [tenantId, id], onDelete: Restrict)
+  checkedAt      DateTime             @default(now())
+  createdAt      DateTime             @default(now())
+  tenant         Tenant               @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  domain         TenantDomain         @relation(fields: [tenantId, domainId], references: [tenantId, id], onDelete: Restrict)
   config         DomainMonitorConfig? @relation(fields: [tenantId, configId], references: [tenantId, id], onDelete: Restrict)
 
   @@unique([tenantId, id])
@@ -671,31 +672,31 @@ model DomainMonitorCheck {
 /// 域名监控告警：同域名同类型未解决告警以 dedupeKey 去重合并计数；
 /// 解决后 dedupeKey 置空保留历史。确认/解决均留痕。
 model DomainMonitorAlert {
-  id               String    @id @default(cuid())
-  tenantId         String
-  domainId         String
-  configId         String?
-  checkId          String?
-  type             String
-  severity         String    @default("WARNING")
-  status           String    @default("OPEN")
-  title            String
-  message          String
-  dedupeKey        String?   @unique
-  occurrences      Int       @default(1)
-  firstSeenAt      DateTime  @default(now())
-  lastSeenAt       DateTime  @default(now())
-  notifiedAt       DateTime?
+  id                   String               @id @default(cuid())
+  tenantId             String
+  domainId             String
+  configId             String?
+  checkId              String?
+  type                 String
+  severity             String               @default("WARNING")
+  status               String               @default("OPEN")
+  title                String
+  message              String
+  dedupeKey            String?              @unique
+  occurrences          Int                  @default(1)
+  firstSeenAt          DateTime             @default(now())
+  lastSeenAt           DateTime             @default(now())
+  notifiedAt           DateTime?
   acknowledgedByUserId String?
-  acknowledgedAt   DateTime?
-  resolvedByUserId String?
-  resolvedAt       DateTime?
-  resolutionNote   String?
-  createdAt        DateTime  @default(now())
-  updatedAt        DateTime  @updatedAt
-  tenant           Tenant    @relation(fields: [tenantId], references: [id], onDelete: Restrict)
-  domain           TenantDomain @relation(fields: [tenantId, domainId], references: [tenantId, id], onDelete: Restrict)
-  config           DomainMonitorConfig? @relation(fields: [tenantId, configId], references: [tenantId, id], onDelete: Restrict)
+  acknowledgedAt       DateTime?
+  resolvedByUserId     String?
+  resolvedAt           DateTime?
+  resolutionNote       String?
+  createdAt            DateTime             @default(now())
+  updatedAt            DateTime             @updatedAt
+  tenant               Tenant               @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  domain               TenantDomain         @relation(fields: [tenantId, domainId], references: [tenantId, id], onDelete: Restrict)
+  config               DomainMonitorConfig? @relation(fields: [tenantId, configId], references: [tenantId, id], onDelete: Restrict)
 
   @@unique([tenantId, id])
   @@index([tenantId, status, severity, lastSeenAt])
@@ -957,6 +958,12 @@ model Payment {
   qrVerifyClaimedAt         DateTime?
   qrVerifyClaimedByDeviceId String?
   qrLastCallbackAt          DateTime?
+  /// 支付宝官方渠道快照（仅 ALIPAY 支付单写入）：下单/异步通知核对的
+  /// 应用 app_id、收款方 seller_id 与付款方 buyer_id。通知核对以
+  /// 网关配置为准，本列留存实际到账主体供对账与退款定位。
+  alipayAppId               String?
+  alipaySellerId            String?
+  alipayBuyerId             String?
   failureCode               String?
   failureMessage            String?
   expiresAt                 DateTime?
@@ -971,6 +978,7 @@ model Payment {
   refunds                   Refund[]
   logs                      PaymentLog[]
   qrCallbackEvents          QrCallbackEvent[]
+  alipayNotifyEvents        AlipayNotifyEvent[]
   // qrReference 为客户自报值不做唯一约束（重复自报转 REVIEW_REQUIRED）；
   // 状态联动 CHECK 与回调已确认流水部分唯一索引在迁移 SQL 中表达，见
   // 20261226060000_qr_payment_state_machine。
@@ -1356,22 +1364,23 @@ model CustomerAddress {
 }
 
 model PaymentProviderConfig {
-  id                String              @id @default(cuid())
-  tenantId          String
-  code              String
-  name              String
-  type              PaymentProviderType
-  enabled           Boolean             @default(false)
-  merchantId        String?
-  config            Json?
-  encryptedSecret   String?
-  createdAt         DateTime            @default(now())
-  updatedAt         DateTime            @updatedAt
-  tenant            Tenant              @relation(fields: [tenantId], references: [id], onDelete: Restrict)
-  payments          Payment[]
-  webhookEvents     WebhookEvent[]
-  qrListenerDevices QrListenerDevice[]
-  qrCallbackEvents  QrCallbackEvent[]
+  id                 String              @id @default(cuid())
+  tenantId           String
+  code               String
+  name               String
+  type               PaymentProviderType
+  enabled            Boolean             @default(false)
+  merchantId         String?
+  config             Json?
+  encryptedSecret    String?
+  createdAt          DateTime            @default(now())
+  updatedAt          DateTime            @updatedAt
+  tenant             Tenant              @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  payments           Payment[]
+  webhookEvents      WebhookEvent[]
+  qrListenerDevices  QrListenerDevice[]
+  qrCallbackEvents   QrCallbackEvent[]
+  alipayNotifyEvents AlipayNotifyEvent[]
 
   @@unique([tenantId, code])
   @@unique([tenantId, id])
@@ -1379,34 +1388,39 @@ model PaymentProviderConfig {
 }
 
 model Refund {
-  id               String          @id @default(cuid())
-  tenantId         String
-  orderId          String
-  paymentId        String
-  providerRefundId String?
-  amountMinor      Int
-  currency         String          @db.VarChar(3)
-  reason           String?
-  status           RefundStatus    @default(CREATED)
-  idempotencyKey   String
+  id                String          @id @default(cuid())
+  tenantId          String
+  orderId           String
+  paymentId         String
+  providerRefundId  String?
+  /// 商户退款请求号（支付宝 out_request_no）：提交网关前落库，
+  /// 同一租户内唯一（NULL 互不冲突），重试/查退款以此定位，
+  /// 防同一退款单生成多个请求号重复退款。
+  providerRequestNo String?
+  amountMinor       Int
+  currency          String          @db.VarChar(3)
+  reason            String?
+  status            RefundStatus    @default(CREATED)
+  idempotencyKey    String
   /// 状态机 CAS 版本：每次状态流转递增，条件更新防并发重复提交/重复入账。
-  stateVersion     Int             @default(0)
-  attemptCount     Int             @default(0)
-  failureCode      String?
-  failureMessage   String?
-  submittedAt      DateTime?
-  completedAt      DateTime?
-  nextRetryAt      DateTime?
-  createdAt        DateTime        @default(now())
-  updatedAt        DateTime        @updatedAt
-  tenant           Tenant          @relation(fields: [tenantId], references: [id], onDelete: Restrict)
-  order            Order           @relation(fields: [tenantId, orderId], references: [tenantId, id], onDelete: Restrict)
-  payment          Payment         @relation(fields: [tenantId, paymentId], references: [tenantId, id], onDelete: Restrict)
-  clawback         RefundClawback?
+  stateVersion      Int             @default(0)
+  attemptCount      Int             @default(0)
+  failureCode       String?
+  failureMessage    String?
+  submittedAt       DateTime?
+  completedAt       DateTime?
+  nextRetryAt       DateTime?
+  createdAt         DateTime        @default(now())
+  updatedAt         DateTime        @updatedAt
+  tenant            Tenant          @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  order             Order           @relation(fields: [tenantId, orderId], references: [tenantId, id], onDelete: Restrict)
+  payment           Payment         @relation(fields: [tenantId, paymentId], references: [tenantId, id], onDelete: Restrict)
+  clawback          RefundClawback?
 
   @@unique([tenantId, idempotencyKey])
   /// 同一租户内网关退款号唯一（NULL 互不冲突）：防重复退款入账兜底。
   @@unique([tenantId, providerRefundId])
+  @@unique([tenantId, providerRequestNo])
   @@unique([tenantId, id])
   @@index([tenantId, orderId, status])
   @@index([tenantId, paymentId, status])
@@ -1449,6 +1463,43 @@ model WebhookEvent {
   @@unique([tenantId, provider, eventId])
   @@unique([tenantId, id])
   @@index([tenantId, status, receivedAt])
+}
+
+/// 支付宝官方异步通知事件：notify_id 全局唯一（支付宝侧唯一标识），
+/// 重复通知只递增 attempts 不重复入账；未验签拒绝不锁死 notify_id，
+/// 随后到达的真实通知可接管同一行继续处理（与 WebhookEvent 同口径）。
+/// detail 只写白名单字段，绝不记录 sign、密钥或完整原始报文。
+model AlipayNotifyEvent {
+  id               String                 @id @default(cuid())
+  tenantId         String
+  providerConfigId String?
+  paymentId        String?
+  notifyId         String
+  notifyType       String?
+  notifyTime       DateTime?
+  tradeStatus      String?
+  outTradeNo       String?
+  tradeNo          String?
+  appId            String?
+  sellerId         String?
+  buyerId          String?
+  totalAmountMinor Int?
+  signatureValid   Boolean                @default(false)
+  status           WebhookStatus          @default(RECEIVED)
+  payloadHash      String
+  detail           Json?
+  attempts         Int                    @default(1)
+  receivedAt       DateTime               @default(now())
+  processedAt      DateTime?
+  tenant           Tenant                 @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  providerConfig   PaymentProviderConfig? @relation(fields: [tenantId, providerConfigId], references: [tenantId, id], onDelete: Restrict)
+  payment          Payment?               @relation(fields: [tenantId, paymentId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([notifyId])
+  @@unique([tenantId, id])
+  @@index([tenantId, status, receivedAt])
+  @@index([tenantId, paymentId, receivedAt])
+  @@index([tenantId, outTradeNo])
 }
 
 /// 扫码支付监听设备：每台设备独立 HMAC 密钥（加密存储、只在注册/轮换时
@@ -2685,35 +2736,35 @@ model LotteryDraw {
 }
 
 model MerchantApplication {
-  id               String    @id @default(cuid())
-  tenantId         String
-  userId           String?
-  name             String
-  contactName      String
-  contactEmail     String
-  contactPhone     String?
-  businessScope    String?
-  qualificationUrl String?
+  id                    String    @id @default(cuid())
+  tenantId              String
+  userId                String?
+  name                  String
+  contactName           String
+  contactEmail          String
+  contactPhone          String?
+  businessScope         String?
+  qualificationUrl      String?
   /// 商家域名：申请时选定/自动生成的前缀 + 商家后缀（默认 example.net），
   /// hostname 全局唯一即预留；拒绝后改写为带申请 id 的失效主机名释放。
-  domainPrefix     String?
-  domainSuffix     String?
-  hostname         String?   @unique
+  domainPrefix          String?
+  domainSuffix          String?
+  hostname              String?   @unique
   /// AUTO=未命中违禁词提交即自动通过；MANUAL=命中违禁词转人工审核。
-  reviewMode       String    @default("MANUAL")
+  reviewMode            String    @default("MANUAL")
   /// 命中的违禁词清单 [{word, field}]，人工审核时供管理员核对。
   matchedForbiddenWords Json?
   /// PENDING / APPROVED / REJECTED / FROZEN。APPROVED 时同事务建 Merchant
   /// 并自动配置商家域名（example.net）与独立后台（子租户+店主成员+品牌，
   /// 无套餐订阅，与分站 example.com+套餐区分）；FROZEN 时同步冻结 Merchant
   /// 及其独立店铺。
-  status           String    @default("PENDING")
-  reviewNote       String?
-  reviewedByUserId String?
-  reviewedAt       DateTime?
-  createdAt        DateTime  @default(now())
-  updatedAt        DateTime  @updatedAt
-  merchant         Merchant?
+  status                String    @default("PENDING")
+  reviewNote            String?
+  reviewedByUserId      String?
+  reviewedAt            DateTime?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+  merchant              Merchant?
 
   @@unique([tenantId, id])
   @@index([tenantId, status, createdAt])
@@ -2724,52 +2775,52 @@ model MerchantApplication {
 /// （默认 前缀.example.net）与独立后台（子租户+店主成员+品牌）。
 /// 商家不是分站：无套餐订阅、不能开通下级分站，分站走 example.com+套餐。
 model Merchant {
-  id                String               @id @default(cuid())
-  tenantId          String
-  applicationId     String?              @unique
-  userId            String
-  name              String
-  contactName       String
-  contactEmail      String
-  contactPhone      String?
-  businessScope     String?
+  id                     String               @id @default(cuid())
+  tenantId               String
+  applicationId          String?              @unique
+  userId                 String
+  name                   String
+  contactName            String
+  contactEmail           String
+  contactPhone           String?
+  businessScope          String?
   /// 商家工作台设置：店标只经直传资产写入（不接受链接），公告与默认
   /// 承运商由商家自维护；默认收款账号加密存储，接口只回显末四位，
   /// 提现未填收款信息时复用该默认账号（复制密文，不解密回显）。
-  logoUrl                 String?
-  announcement            String?
-  defaultCarrier          String?
-  payoutMethod            String?
-  payoutAccountName       String?
-  encryptedPayoutAccount  String?
-  payoutAccountLast4      String?
+  logoUrl                String?
+  announcement           String?
+  defaultCarrier         String?
+  payoutMethod           String?
+  payoutAccountName      String?
+  encryptedPayoutAccount String?
+  payoutAccountLast4     String?
   /// ACTIVE / FROZEN。冻结后商品下架、工作台只读、不可提现；恢复后
   /// 商品保持下架，由商家自行重新上架。
-  status            String               @default("ACTIVE")
+  status                 String               @default("ACTIVE")
   /// 平台抽佣率（基点，1000 = 10%），管理员配置；结算时快照到结算单，
   /// 改率只影响之后生成的结算，不回溯已生成/已审核结算。
-  commissionRateBps Int                  @default(1000)
-  frozenReason      String?
-  frozenAt          DateTime?
-  approvedByUserId  String?
-  approvedAt        DateTime?
+  commissionRateBps      Int                  @default(1000)
+  frozenReason           String?
+  frozenAt               DateTime?
+  approvedByUserId       String?
+  approvedAt             DateTime?
   /// 独立后台：审核通过自动生成的商家子租户（parentTenantId=所在平台店铺，
   /// 无套餐订阅）与商家域名（默认 前缀.example.net）。存量商家为空，
   /// 管理员再次审核通过时补生成。
-  shopTenantId      String?              @unique
-  hostname          String?              @unique
-  domainSuffix      String?
-  createdAt         DateTime             @default(now())
-  updatedAt         DateTime             @updatedAt
-  tenant            Tenant               @relation(fields: [tenantId], references: [id], onDelete: Restrict)
-  shopTenant        Tenant?              @relation("MerchantShopTenant", fields: [shopTenantId], references: [id], onDelete: Restrict)
-  application       MerchantApplication? @relation(fields: [applicationId], references: [id], onDelete: Restrict)
-  user              User                 @relation(fields: [userId], references: [id], onDelete: Restrict)
-  products          Product[]
-  orderItems        OrderItem[]
-  settlements       MerchantSettlement[]
-  withdrawals       MerchantWithdrawal[]
-  orderNotes        MerchantOrderNote[]
+  shopTenantId           String?              @unique
+  hostname               String?              @unique
+  domainSuffix           String?
+  createdAt              DateTime             @default(now())
+  updatedAt              DateTime             @updatedAt
+  tenant                 Tenant               @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  shopTenant             Tenant?              @relation("MerchantShopTenant", fields: [shopTenantId], references: [id], onDelete: Restrict)
+  application            MerchantApplication? @relation(fields: [applicationId], references: [id], onDelete: Restrict)
+  user                   User                 @relation(fields: [userId], references: [id], onDelete: Restrict)
+  products               Product[]
+  orderItems             OrderItem[]
+  settlements            MerchantSettlement[]
+  withdrawals            MerchantWithdrawal[]
+  orderNotes             MerchantOrderNote[]
 
   @@unique([tenantId, userId])
   @@unique([tenantId, id])
@@ -3482,42 +3533,42 @@ model StorePlan {
 /// 上级关系只存 parentTenantId：邀请码仅在创建时校验上级店铺，
 /// 不落库保存明文（原 inviteCode 列已由迁移 20261226050000 删除）。
 model StoreApplication {
-  id               String                      @id @default(cuid())
-  userId           String
-  storeName        String
-  prefix           String
+  id                String                      @id @default(cuid())
+  userId            String
+  storeName         String
+  prefix            String
   /// 客户申请时从后台启用列表中选择的后缀快照（历史申请为空）。
-  domainSuffix     String?
-  hostname         String                      @unique
-  intro            String?
+  domainSuffix      String?
+  hostname          String                      @unique
+  intro             String?
   /// 头像只能直接上传：avatarAssetId 为本人 READY 的 UserAvatarAsset，
   /// avatarUrl 为服务端从该资产派生的公开地址快照，不接受客户填写链接。
-  avatarAssetId    String?
-  avatarUrl        String?
+  avatarAssetId     String?
+  avatarUrl         String?
   /// 申请时填写的站点 SEO，开通时写入分站主域名。
-  seoTitle         String?
-  seoDescription   String?
-  seoKeywords      String?
+  seoTitle          String?
+  seoDescription    String?
+  seoKeywords       String?
   /// 分站后台管理员账号（可选）：开通时按此邮箱建号，密码只存哈希；
   /// 不填则申请人账号即为分站店主。
-  adminEmail       String?
+  adminEmail        String?
   adminPasswordHash String?
-  planCode         String
-  billingCycle     BillingCycle
-  parentTenantId   String?
-  status           StoreApplicationStatus      @default(PENDING_PAYMENT)
-  expiresAt        DateTime
-  idempotencyKey   String
-  createdTenantId  String?                     @unique
-  reviewedByUserId String?
-  reviewNote       String?
-  createdAt        DateTime                    @default(now())
-  updatedAt        DateTime                    @updatedAt
-  user             User                        @relation(fields: [userId], references: [id], onDelete: Restrict)
-  plan             StorePlan                   @relation(fields: [planCode], references: [code], onDelete: Restrict)
-  parentTenant     Tenant?                     @relation("StoreApplicationParent", fields: [parentTenantId], references: [id], onDelete: Restrict)
-  createdTenant    Tenant?                     @relation("StoreApplicationCreatedTenant", fields: [createdTenantId], references: [id], onDelete: Restrict)
-  orders           PlatformSubscriptionOrder[]
+  planCode          String
+  billingCycle      BillingCycle
+  parentTenantId    String?
+  status            StoreApplicationStatus      @default(PENDING_PAYMENT)
+  expiresAt         DateTime
+  idempotencyKey    String
+  createdTenantId   String?                     @unique
+  reviewedByUserId  String?
+  reviewNote        String?
+  createdAt         DateTime                    @default(now())
+  updatedAt         DateTime                    @updatedAt
+  user              User                        @relation(fields: [userId], references: [id], onDelete: Restrict)
+  plan              StorePlan                   @relation(fields: [planCode], references: [code], onDelete: Restrict)
+  parentTenant      Tenant?                     @relation("StoreApplicationParent", fields: [parentTenantId], references: [id], onDelete: Restrict)
+  createdTenant     Tenant?                     @relation("StoreApplicationCreatedTenant", fields: [createdTenantId], references: [id], onDelete: Restrict)
+  orders            PlatformSubscriptionOrder[]
 
   @@unique([userId, idempotencyKey])
   @@index([status, expiresAt])
@@ -3666,42 +3717,42 @@ enum EpayOrderSource {
 }
 
 model EpayMerchant {
-  id               String             @id @default(cuid())
+  id                     String                @id @default(cuid())
   /// 经典易支付商户号 pid（对外标识，唯一）。
-  pid              Int                @unique
-  name             String
+  pid                    Int                   @unique
+  name                   String
   /// 商户 key 仅加密存储（签名/验签需还原明文，不能只存哈希）；
   /// 明文只在创建/重置时一次性返回，任何查询接口不回显。
-  encryptedKey     String
-  keyVersion       Int                @default(1)
-  keyRotatedAt     DateTime?
-  status           EpayMerchantStatus @default(ACTIVE)
+  encryptedKey           String
+  keyVersion             Int                   @default(1)
+  keyRotatedAt           DateTime?
+  status                 EpayMerchantStatus    @default(ACTIVE)
   /// 商城内置商户：商城订单经此商户创建易支付单（全站至多一个，
   /// 部分唯一索引在迁移 SQL 中表达）。其订单不走外部 notify_url。
-  isMallInternal   Boolean            @default(false)
+  isMallInternal         Boolean               @default(false)
   /// 费率覆盖（基点）：为空时用通道费率。
-  feeBpsOverride   Int?
-  balanceMinor     Int                @default(0)
-  frozenMinor      Int                @default(0)
-  groupId          String?
-  inviteCodeUsed   String?
-  contactName      String?
-  contactEmail     String?
+  feeBpsOverride         Int?
+  balanceMinor           Int                   @default(0)
+  frozenMinor            Int                   @default(0)
+  groupId                String?
+  inviteCodeUsed         String?
+  contactName            String?
+  contactEmail           String?
   /// 结算账户信息加密存储，接口只返回脱敏值。
   encryptedSettleAccount String?
   settleAccountMasked    String?
-  remark           String?
-  createdByUserId  String?
-  updatedByUserId  String?
-  createdAt        DateTime           @default(now())
-  updatedAt        DateTime           @updatedAt
-  group            EpayMerchantGroup? @relation(fields: [groupId], references: [id], onDelete: Restrict)
-  orders           EpayOrder[]
-  settles          EpaySettle[]
-  transfers        EpayTransfer[]
-  domainWhitelists EpayDomainWhitelist[]
-  complaints       EpayComplaint[]
-  callbackLogs     EpayCallbackLog[]
+  remark                 String?
+  createdByUserId        String?
+  updatedByUserId        String?
+  createdAt              DateTime              @default(now())
+  updatedAt              DateTime              @updatedAt
+  group                  EpayMerchantGroup?    @relation(fields: [groupId], references: [id], onDelete: Restrict)
+  orders                 EpayOrder[]
+  settles                EpaySettle[]
+  transfers              EpayTransfer[]
+  domainWhitelists       EpayDomainWhitelist[]
+  complaints             EpayComplaint[]
+  callbackLogs           EpayCallbackLog[]
 
   @@index([status, createdAt])
   @@index([isMallInternal, status])
@@ -3709,15 +3760,15 @@ model EpayMerchant {
 }
 
 model EpayChannel {
-  id              String          @id @default(cuid())
-  code            String          @unique
+  id              String              @id @default(cuid())
+  code            String              @unique
   name            String
   type            EpayChannelType
-  mode            EpayChannelMode @default(QR_MANUAL)
-  enabled         Boolean         @default(false)
+  mode            EpayChannelMode     @default(QR_MANUAL)
+  enabled         Boolean             @default(false)
   /// 轮询权重：同类型多通道按权重加权随机选择，权重 0 不参与轮询。
-  weight          Int             @default(1)
-  feeBps          Int             @default(0)
+  weight          Int                 @default(1)
+  feeBps          Int                 @default(0)
   minAmountMinor  Int?
   maxAmountMinor  Int?
   dailyLimitMinor Int?
@@ -3729,12 +3780,12 @@ model EpayChannel {
   /// 只返回已配置的键名清单 configKeys。
   encryptedConfig String?
   configKeys      Json?
-  sort            Int             @default(0)
+  sort            Int                 @default(0)
   remark          String?
   createdByUserId String?
   updatedByUserId String?
-  createdAt       DateTime        @default(now())
-  updatedAt       DateTime        @updatedAt
+  createdAt       DateTime            @default(now())
+  updatedAt       DateTime            @updatedAt
   orders          EpayOrder[]
   receivingCodes  EpayReceivingCode[]
 
@@ -3743,52 +3794,52 @@ model EpayChannel {
 }
 
 model EpayOrder {
-  id              String           @id @default(cuid())
+  id                   String             @id @default(cuid())
   /// 易支付平台订单号（对外 trade_no）。
-  tradeNo         String           @unique
+  tradeNo              String             @unique
   /// 商户订单号（对外 out_trade_no），同一商户内唯一。
-  outTradeNo      String
-  merchantId      String
-  pid             Int
-  type            EpayChannelType
-  channelId       String?
-  source          EpayOrderSource  @default(EXTERNAL)
-  name            String
-  moneyMinor      Int
-  feeMinor        Int              @default(0)
-  netMinor        Int              @default(0)
-  status          EpayOrderStatus  @default(PENDING)
-  notifyUrl       String?
-  returnUrl       String?
-  param           String?
-  clientIp        String?
-  device          String?
-  buyer           String?
-  receivingCodeId String?
-  receivingQrCodeUrl String?
+  outTradeNo           String
+  merchantId           String
+  pid                  Int
+  type                 EpayChannelType
+  channelId            String?
+  source               EpayOrderSource    @default(EXTERNAL)
+  name                 String
+  moneyMinor           Int
+  feeMinor             Int                @default(0)
+  netMinor             Int                @default(0)
+  status               EpayOrderStatus    @default(PENDING)
+  notifyUrl            String?
+  returnUrl            String?
+  param                String?
+  clientIp             String?
+  device               String?
+  buyer                String?
+  receivingCodeId      String?
+  receivingQrCodeUrl   String?
   receivingAccountName String?
-  channelTradeNo  String?
-  notifyStatus    EpayNotifyStatus @default(PENDING)
-  notifyAttempts  Int              @default(0)
-  lastNotifyAt    DateTime?
-  paidAt          DateTime?
-  closedAt        DateTime?
-  expiresAt       DateTime?
+  channelTradeNo       String?
+  notifyStatus         EpayNotifyStatus   @default(PENDING)
+  notifyAttempts       Int                @default(0)
+  lastNotifyAt         DateTime?
+  paidAt               DateTime?
+  closedAt             DateTime?
+  expiresAt            DateTime?
   /// 商城订单关联（source=MALL）：复合外键指向 Order(tenantId,id)，
   /// 两列同空或同非空（CHECK 在迁移 SQL 中表达）。
-  mallTenantId    String?
-  mallOrderId     String?
-  mallPaymentId   String?
-  mallSyncedAt    DateTime?
-  createdAt       DateTime         @default(now())
-  updatedAt       DateTime         @updatedAt
-  merchant        EpayMerchant     @relation(fields: [merchantId], references: [id], onDelete: Restrict)
-  channel         EpayChannel?     @relation(fields: [channelId], references: [id], onDelete: Restrict)
-  receivingCode   EpayReceivingCode? @relation(fields: [receivingCodeId], references: [id], onDelete: Restrict)
-  complaints      EpayComplaint[]
-  splits          EpaySplitRecord[]
-  mallOrder       Order?           @relation(fields: [mallTenantId, mallOrderId], references: [tenantId, id], onDelete: Restrict)
-  callbackLogs    EpayCallbackLog[]
+  mallTenantId         String?
+  mallOrderId          String?
+  mallPaymentId        String?
+  mallSyncedAt         DateTime?
+  createdAt            DateTime           @default(now())
+  updatedAt            DateTime           @updatedAt
+  merchant             EpayMerchant       @relation(fields: [merchantId], references: [id], onDelete: Restrict)
+  channel              EpayChannel?       @relation(fields: [channelId], references: [id], onDelete: Restrict)
+  receivingCode        EpayReceivingCode? @relation(fields: [receivingCodeId], references: [id], onDelete: Restrict)
+  complaints           EpayComplaint[]
+  splits               EpaySplitRecord[]
+  mallOrder            Order?             @relation(fields: [mallTenantId, mallOrderId], references: [tenantId, id], onDelete: Restrict)
+  callbackLogs         EpayCallbackLog[]
 
   @@unique([merchantId, outTradeNo])
   @@index([pid, status, createdAt])
@@ -3800,24 +3851,24 @@ model EpayOrder {
 }
 
 model EpaySettle {
-  id              String           @id @default(cuid())
-  settleNo        String           @unique
-  merchantId      String
-  pid             Int
-  amountMinor     Int
-  status          EpaySettleStatus @default(PENDING)
+  id               String           @id @default(cuid())
+  settleNo         String           @unique
+  merchantId       String
+  pid              Int
+  amountMinor      Int
+  status           EpaySettleStatus @default(PENDING)
   /// 结算账户快照加密存储，接口只返回脱敏值。
   encryptedAccount String?
-  accountMasked   String?
-  remark          String?
+  accountMasked    String?
+  remark           String?
   reviewedByUserId String?
-  reviewedAt      DateTime?
-  reviewNote      String?
-  paidAt          DateTime?
-  createdByUserId String?
-  createdAt       DateTime         @default(now())
-  updatedAt       DateTime         @updatedAt
-  merchant        EpayMerchant     @relation(fields: [merchantId], references: [id], onDelete: Restrict)
+  reviewedAt       DateTime?
+  reviewNote       String?
+  paidAt           DateTime?
+  createdByUserId  String?
+  createdAt        DateTime         @default(now())
+  updatedAt        DateTime         @updatedAt
+  merchant         EpayMerchant     @relation(fields: [merchantId], references: [id], onDelete: Restrict)
 
   @@index([merchantId, status, createdAt])
   @@index([status, createdAt])
@@ -3888,14 +3939,14 @@ enum EpayTransferStatus {
 
 /// 商户分组：组内统一费率（商户单独费率覆盖优先于分组，分组优先于通道）。
 model EpayMerchantGroup {
-  id              String         @id @default(cuid())
-  name            String         @unique
-  feeBps          Int            @default(0)
+  id              String           @id @default(cuid())
+  name            String           @unique
+  feeBps          Int              @default(0)
   remark          String?
   createdByUserId String?
   updatedByUserId String?
-  createdAt       DateTime       @default(now())
-  updatedAt       DateTime       @updatedAt
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
   merchants       EpayMerchant[]
   inviteCodes     EpayInviteCode[]
 
@@ -3921,21 +3972,21 @@ model EpayBlacklist {
 /// 收款码列表：挂在通道下多码轮询（权重/日限额），下单时快照到订单，
 /// 码后续停用/更换不影响已创建订单的付款页展示。
 model EpayReceivingCode {
-  id              String       @id @default(cuid())
+  id              String      @id @default(cuid())
   channelId       String
   name            String
   qrCodeUrl       String?
   accountName     String?
-  enabled         Boolean      @default(true)
-  weight          Int          @default(1)
+  enabled         Boolean     @default(true)
+  weight          Int         @default(1)
   dailyLimitMinor Int?
-  sort            Int          @default(0)
+  sort            Int         @default(0)
   remark          String?
   createdByUserId String?
   updatedByUserId String?
-  createdAt       DateTime     @default(now())
-  updatedAt       DateTime     @updatedAt
-  channel         EpayChannel  @relation(fields: [channelId], references: [id], onDelete: Restrict)
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+  channel         EpayChannel @relation(fields: [channelId], references: [id], onDelete: Restrict)
   orders          EpayOrder[]
 
   @@index([channelId, enabled, weight])

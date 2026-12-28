@@ -151,6 +151,10 @@ interface PaymentProvider {
     realIntegration: string;
     simulated: boolean;
     blockedReason?: string;
+    environment?: string;
+    product?: string;
+    configComplete?: boolean;
+    missingConfig?: string[];
   };
 }
 
@@ -1767,6 +1771,45 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
     }
   }
 
+
+  // 支付宝官方模式配置：environment 默认沙箱，product 默认电脑网站；
+  // 应用私钥走密钥字段加密存储，config 只保存 appId/支付宝公钥等公开字段。
+  function alipayConfigFromForm(form: FormData, oldConfig: Record<string, unknown> = {}) {
+    const text = (name: string) => String(form.get(name) ?? "").trim();
+    return {
+      ...oldConfig,
+      integrationMode: text("alipayIntegrationMode") || undefined,
+      environment: text("alipayEnvironment") || "sandbox",
+      product: text("alipayProduct") || "page",
+      appId: text("alipayAppId") || undefined,
+      signMode: text("alipaySignMode") || "key",
+      alipayPublicKey: text("alipayPublicKey") || undefined,
+      appCert: text("alipayAppCert") || undefined,
+      alipayPublicCert: text("alipayPublicCert") || undefined,
+      alipayRootCert: text("alipayRootCert") || undefined,
+      sellerId: text("alipaySellerId") || text("merchantId") || undefined,
+      notifyUrl: text("alipayNotifyUrl") || undefined,
+      returnUrl: text("alipayReturnUrl") || undefined,
+    };
+  }
+
+  function alipayIntegrationLabel(provider: PaymentProvider): string {
+    const integration = provider.integration;
+    if (!integration) return "";
+    if (integration.mode === "REAL") {
+      const env = integration.environment === "production" ? "正式环境" : "沙箱环境";
+      const product = integration.product === "wap" ? "手机网站" : integration.product === "precreate" ? "当面付" : "电脑网站";
+      return `支付宝官方模式（${env} · ${product}）`;
+    }
+    if (integration.mode === "SIMULATED") return "模拟模式（不产生真实资金）";
+    if (integration.mode === "BLOCKED") {
+      return integration.missingConfig?.length
+        ? `配置不完整：${integration.missingConfig.join("、")}`
+        : "未启用（真实联调 BLOCKED）";
+    }
+    return "人工核对到账";
+  }
+
   async function createPaymentProvider(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const formElement = event.currentTarget;
@@ -1779,8 +1822,10 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
           name: form.get("name"),
           type: form.get("type"),
           enabled: form.get("enabled") === "on",
-          merchantId: form.get("merchantId") || undefined,
-          config: form.get("type") === "QR_CODE" ? {
+          merchantId: (form.get("type") === "ALIPAY"
+            ? String(form.get("alipaySellerId") ?? "").trim() || form.get("merchantId")
+            : form.get("merchantId")) || undefined,
+          config: form.get("type") === "ALIPAY" ? alipayConfigFromForm(form) : form.get("type") === "QR_CODE" ? {
             qrCodeUrl: await (async () => {
               const file = form.get("qrCodeFile") as File | null;
               return file && file.size > 0 ? uploadProductImage(file) : "";
@@ -1794,7 +1839,8 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
               returnUrl: form.get("epayReturnUrl"),
               signType: form.get("epaySignType"),
             } : {}),
-            // 支付宝/微信/易支付真实联调 BLOCKED：仅非生产模拟模式可启用。
+            // 微信/易支付真实联调 BLOCKED：仅非生产模拟模式可启用；
+            // 支付宝在上方单独走官方/模拟模式配置。
             ...(form.get("simulatedMode") === "on" ? { integrationMode: "SIMULATED" } : {}),
           } : undefined,
           secret: form.get("secret") || undefined,
@@ -1822,7 +1868,9 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
           qrInstructions: form.get("qrInstructions"),
           accountName: form.get("accountName"),
         };
-      } else if (["EPAY", "ALIPAY", "WECHAT_PAY"].includes(provider.type)) {
+      } else if (provider.type === "ALIPAY") {
+        config = alipayConfigFromForm(form, oldConfig);
+      } else if (["EPAY", "WECHAT_PAY"].includes(provider.type)) {
         config = {
           ...oldConfig,
           ...(provider.type === "EPAY" ? {
@@ -1839,7 +1887,9 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
         body: JSON.stringify({
           name: form.get("name"),
           enabled: form.get("enabled") === "on",
-          merchantId: form.get("merchantId") || undefined,
+          merchantId: (provider.type === "ALIPAY"
+            ? String(form.get("alipaySellerId") ?? "").trim() || form.get("merchantId")
+            : form.get("merchantId")) || undefined,
           config,
           secret: form.get("secret") || undefined,
         }),
@@ -3644,9 +3694,9 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
                 return (
                   <form className="compact-form" key={provider.id} onSubmit={(event) => void updatePaymentProvider(event, provider)}>
                     <h3>{provider.name.replace("Mock 模拟支付", "测试支付")}（{provider.enabled ? "已启用" : "已停用"}）</h3>
-                    <p className="muted">代码 {provider.code} · 类型 {provider.type} · 密钥{provider.hasSecret ? "已保存，留空不修改" : "未配置"}{provider.integration ? ` · 集成状态 ${provider.integration.mode === "SIMULATED" ? "模拟（真实联调 BLOCKED）" : provider.integration.mode === "BLOCKED" ? "真实联调 BLOCKED" : "人工核对到账"}` : ""}</p>
+                    <p className="muted">代码 {provider.code} · 类型 {provider.type} · 密钥{provider.hasSecret ? "已保存，留空不修改" : "未配置"}{provider.integration ? ` · 集成状态 ${provider.type === "ALIPAY" ? alipayIntegrationLabel(provider) : provider.integration.mode === "SIMULATED" ? "模拟（真实联调 BLOCKED）" : provider.integration.mode === "BLOCKED" ? "真实联调 BLOCKED" : "人工核对到账"}` : ""}</p>
                     <label>{tr("common.name")}<input name="name" defaultValue={provider.name.replace("Mock 模拟支付", "测试支付")} required /></label>
-                    <label>商户号<input name="merchantId" defaultValue={provider.merchantId ?? ""} placeholder="码支付可留空" /></label>
+                    {provider.type !== "ALIPAY" ? <label>商户号<input name="merchantId" defaultValue={provider.merchantId ?? ""} placeholder="码支付可留空" /></label> : null}
                     {provider.type === "QR_CODE" ? <>
                       {cfg.qrCodeUrl ? <p className="muted">当前收款码已上传，重新选择图片可替换。</p> : null}
                       <label>收款码图片（直接上传）<input name="qrCodeFile" type="file" accept="image/jpeg,image/png,image/webp" /></label>
@@ -3659,11 +3709,40 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
                       <label>同步返回地址<input name="epayReturnUrl" defaultValue={String(cfg.returnUrl ?? "https://shop.example.com/account")} /></label>
                       <label>签名方式<select name="epaySignType" defaultValue={String(cfg.signType ?? "MD5")}><option value="MD5">MD5</option><option value="RSA">RSA</option></select></label>
                     </> : null}
-                    {["EPAY", "ALIPAY", "WECHAT_PAY"].includes(provider.type) ? <>
+                    {provider.type === "ALIPAY" ? <>
+                      <label>支付宝模式<select name="alipayIntegrationMode" defaultValue={String(cfg.integrationMode ?? "")}>
+                        <option value="">未选择（不启用官方收款）</option>
+                        <option value="REAL">官方模式（支付宝开放平台）</option>
+                        <option value="SIMULATED">模拟模式（仅非生产，不产生真实资金）</option>
+                      </select></label>
+                      <label>网关环境<select name="alipayEnvironment" defaultValue={String(cfg.environment ?? "sandbox")}>
+                        <option value="sandbox">沙箱环境（默认，不产生真实资金）</option>
+                        <option value="production">正式环境（真实收款，仅生产环境可启用）</option>
+                      </select></label>
+                      <label>支付产品<select name="alipayProduct" defaultValue={String(cfg.product ?? "page")}>
+                        <option value="page">电脑网站支付</option>
+                        <option value="wap">手机网站支付</option>
+                        <option value="precreate">当面付（扫码）</option>
+                      </select></label>
+                      <label>应用 appId<input name="alipayAppId" defaultValue={String(cfg.appId ?? "")} placeholder="开放平台应用 ID" autoComplete="off" /></label>
+                      <label>收款方 sellerId<input name="alipaySellerId" defaultValue={String(cfg.sellerId ?? provider.merchantId ?? "")} placeholder="2088 开头的 PID" autoComplete="off" /></label>
+                      <label>密钥模式<select name="alipaySignMode" defaultValue={String(cfg.signMode ?? "key")}>
+                        <option value="key">普通公钥模式</option>
+                        <option value="cert">证书模式（公钥证书）</option>
+                      </select></label>
+                      <label>支付宝公钥（普通公钥模式）<textarea name="alipayPublicKey" defaultValue={String(cfg.alipayPublicKey ?? "")} rows={4} placeholder="开放平台复制的支付宝公钥（不是应用公钥）；证书模式可留空" autoComplete="off" /></label>
+                      <label>应用公钥证书（证书模式）<textarea name="alipayAppCert" defaultValue={String(cfg.appCert ?? "")} rows={4} placeholder="appCertPublicKey_*.crt 全文" autoComplete="off" /></label>
+                      <label>支付宝公钥证书（证书模式）<textarea name="alipayPublicCert" defaultValue={String(cfg.alipayPublicCert ?? "")} rows={4} placeholder="alipayCertPublicKey_RSA2.crt 全文" autoComplete="off" /></label>
+                      <label>支付宝根证书（证书模式）<textarea name="alipayRootCert" defaultValue={String(cfg.alipayRootCert ?? "")} rows={4} placeholder="alipayRootCert.crt 全文" autoComplete="off" /></label>
+                      <label>异步通知地址（可选）<input name="alipayNotifyUrl" defaultValue={String(cfg.notifyUrl ?? "")} placeholder="留空按店铺域名自动生成 /v1/payments/alipay/notify" /></label>
+                      <label>同步返回地址（可选）<input name="alipayReturnUrl" defaultValue={String(cfg.returnUrl ?? "")} placeholder="留空返回订单页" /></label>
+                      <p className="muted">官方模式配置完整（appId、支付宝公钥、sellerId、应用私钥）才可启用；环境默认沙箱，正式环境须显式选择且完成沙箱联调后再开启。应用私钥填下方密钥字段，加密存储、不回显。</p>
+                    </> : null}
+                    {["EPAY", "WECHAT_PAY"].includes(provider.type) ? <>
                       <label><input name="simulatedMode" type="checkbox" defaultChecked={cfg.integrationMode === "SIMULATED"} /> 模拟模式（仅非生产，内部模拟签名，不产生真实资金）</label>
                       <p className="muted">真实联调 BLOCKED：未取得官方文档、商户凭据与沙箱联调记录前，生产环境禁止启用真实收款。</p>
                     </> : null}
-                    {provider.type !== "QR_CODE" ? <label>密钥（留空不修改）<input name="secret" type="password" autoComplete="new-password" /></label> : null}
+                    {provider.type !== "QR_CODE" ? <label>{provider.type === "ALIPAY" ? "应用私钥 / 模拟密钥（留空不修改）" : "密钥（留空不修改）"}<textarea name="secret" rows={3} autoComplete="new-password" placeholder={provider.type === "ALIPAY" ? "官方模式填应用私钥（PEM 或无头尾 Base64）；模拟模式填至少 32 字符模拟密钥" : ""} /></label> : null}
                     <label><input name="enabled" type="checkbox" defaultChecked={provider.enabled} /> 启用这个支付方式</label>
                     <button className="button button-primary" type="submit">保存{provider.name.replace("Mock 模拟支付", "测试支付")}配置</button>
                   </form>
@@ -3692,8 +3771,34 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
                 <label>易支付异步通知地址<input name="epayNotifyUrl" placeholder="https://shop.example.com/v1/payments/epay/notify" /></label>
                 <label>易支付同步返回地址<input name="epayReturnUrl" placeholder="https://shop.example.com/account" /></label>
                 <label>易支付签名方式<select name="epaySignType" defaultValue="MD5"><option value="MD5">MD5</option><option value="RSA">RSA</option></select></label>
-                <label>密钥（只写入，不回显）<input name="secret" type="password" /></label>
-                <label><input name="simulatedMode" type="checkbox" /> 模拟模式（支付宝/微信/易支付，仅非生产）</label>
+                <label>支付宝模式<select name="alipayIntegrationMode" defaultValue="">
+                  <option value="">未选择（不启用官方收款）</option>
+                  <option value="REAL">官方模式（支付宝开放平台）</option>
+                  <option value="SIMULATED">模拟模式（仅非生产，不产生真实资金）</option>
+                </select></label>
+                <label>支付宝网关环境<select name="alipayEnvironment" defaultValue="sandbox">
+                  <option value="sandbox">沙箱环境（默认，不产生真实资金）</option>
+                  <option value="production">正式环境（真实收款，仅生产环境可启用）</option>
+                </select></label>
+                <label>支付宝支付产品<select name="alipayProduct" defaultValue="page">
+                  <option value="page">电脑网站支付</option>
+                  <option value="wap">手机网站支付</option>
+                  <option value="precreate">当面付（扫码）</option>
+                </select></label>
+                <label>支付宝应用 appId<input name="alipayAppId" placeholder="开放平台应用 ID" autoComplete="off" /></label>
+                <label>支付宝收款方 sellerId<input name="alipaySellerId" placeholder="2088 开头的 PID" autoComplete="off" /></label>
+                <label>支付宝密钥模式<select name="alipaySignMode" defaultValue="key">
+                  <option value="key">普通公钥模式</option>
+                  <option value="cert">证书模式（公钥证书）</option>
+                </select></label>
+                <label>支付宝公钥（普通公钥模式）<textarea name="alipayPublicKey" rows={4} placeholder="开放平台复制的支付宝公钥（不是应用公钥）；证书模式可留空" autoComplete="off" /></label>
+                <label>应用公钥证书（证书模式）<textarea name="alipayAppCert" rows={4} placeholder="appCertPublicKey_*.crt 全文" autoComplete="off" /></label>
+                <label>支付宝公钥证书（证书模式）<textarea name="alipayPublicCert" rows={4} placeholder="alipayCertPublicKey_RSA2.crt 全文" autoComplete="off" /></label>
+                <label>支付宝根证书（证书模式）<textarea name="alipayRootCert" rows={4} placeholder="alipayRootCert.crt 全文" autoComplete="off" /></label>
+                <label>支付宝异步通知地址（可选）<input name="alipayNotifyUrl" placeholder="留空按店铺域名自动生成 /v1/payments/alipay/notify" /></label>
+                <label>支付宝同步返回地址（可选）<input name="alipayReturnUrl" placeholder="留空返回订单页" /></label>
+                <label>密钥 / 支付宝应用私钥（只写入，不回显）<textarea name="secret" rows={3} autoComplete="new-password" placeholder="支付宝官方模式填应用私钥（PEM 或无头尾 Base64）" /></label>
+                <label><input name="simulatedMode" type="checkbox" /> 模拟模式（微信/易支付，仅非生产；支付宝请在上方选择模拟模式）</label>
                 <label><input name="enabled" type="checkbox" /> 启用</label>
                 <p className="muted">{tr("payment.realBlocked")}</p>
                 <button className="button button-primary" type="submit">保存支付网关</button>

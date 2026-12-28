@@ -47,6 +47,9 @@ export const DOMAIN_MONITOR_MODELS = [
 // 支付宝官方异步通知事件租户表：与 A 类同构的租户隔离策略，
 // 迁移 20261228120000 启用；通知审计不物理删除（无 DELETE 授权）。
 export const ALIPAY_MODELS = ["AlipayNotifyEvent"];
+// LLX Pay 支付成功通知事件租户表：与 A 类同构的租户隔离策略，
+// 迁移 20261228130000 启用；通知审计不物理删除（无 DELETE 授权）。
+export const LLX_PAY_MODELS = ["LlxPayNotifyEvent"];
 export const B_MODELS = [
   "JobDeadLetter", "JobAlert", "StoreSubscription",
   "PlatformSubscriptionOrder", "SubscriptionReminder",
@@ -91,7 +94,7 @@ function walk(dir, out = []) {
 
 export function checkRlsAccess(base = root) {
   const errors = [];
-  const guarded = [...A_MODELS, ...QR_MODELS, ...MERCHANT_MODELS, ...DOMAIN_MONITOR_MODELS, ...ALIPAY_MODELS, ...B_MODELS, ...BU_MODELS].map(camel);
+  const guarded = [...A_MODELS, ...QR_MODELS, ...MERCHANT_MODELS, ...DOMAIN_MONITOR_MODELS, ...ALIPAY_MODELS, ...LLX_PAY_MODELS, ...B_MODELS, ...BU_MODELS].map(camel);
   const sourceFiles = [
     ...walk(join(base, "apps/api/src")),
     ...walk(join(base, "apps/worker/src")),
@@ -169,7 +172,7 @@ export function checkRlsAccess(base = root) {
       historicalRls.add(match[1]);
     }
   }
-  const classified = new Set([...A_MODELS, ...QR_MODELS, ...MERCHANT_MODELS, ...DOMAIN_MONITOR_MODELS, ...ALIPAY_MODELS, ...B_MODELS, ...C_MODELS, ...historicalRls]);
+  const classified = new Set([...A_MODELS, ...QR_MODELS, ...MERCHANT_MODELS, ...DOMAIN_MONITOR_MODELS, ...ALIPAY_MODELS, ...LLX_PAY_MODELS, ...B_MODELS, ...C_MODELS, ...historicalRls]);
   for (const model of tenantModels) {
     if (!classified.has(model)) {
       errors.push(`模型 ${model} 含 tenantId 但未做 RLS 分类（A/B/C/历史已启用均不在）`);
@@ -288,6 +291,33 @@ export function checkRlsAccess(base = root) {
   ]) {
     if (!alipayMigration.includes(fragment)) {
       errors.push(`支付宝迁移缺少：${fragment}`);
+    }
+  }
+
+  // LLX Pay 前向迁移完整性：通知事件表策略 + FORCE RLS + 授权收窄，
+  // 且枚举值与 Payment 订单号列随迁移落地。
+  const llxPayMigration = readFileSync(
+    join(migrationsDir, "20261228130000_llx_pay/migration.sql"),
+    "utf8",
+  );
+  for (const model of LLX_PAY_MODELS) {
+    if (!llxPayMigration.includes(`'${model}'`)) {
+      errors.push(`LLX Pay 迁移缺少租户表 ${model} 的 RLS 策略`);
+    }
+    if (!llxPayMigration.includes(`GRANT SELECT, INSERT, UPDATE ON TABLE "${model}" TO llx_app`)) {
+      errors.push(`LLX Pay 迁移缺少 ${model} 的 llx_app 收窄授权（SELECT/INSERT/UPDATE）`);
+    }
+  }
+  if (!llxPayMigration.includes("FORCE ROW LEVEL SECURITY")) {
+    errors.push("LLX Pay 迁移缺少 FORCE ROW LEVEL SECURITY");
+  }
+  for (const fragment of [
+    `ALTER TYPE "PaymentProviderType" ADD VALUE IF NOT EXISTS 'LLX_PAY'`,
+    'ALTER TABLE "Payment" ADD COLUMN "llxPayOrderNo"',
+    'CREATE UNIQUE INDEX "LlxPayNotifyEvent_orderNo_eventType_key"',
+  ]) {
+    if (!llxPayMigration.includes(fragment)) {
+      errors.push(`LLX Pay 迁移缺少：${fragment}`);
     }
   }
 

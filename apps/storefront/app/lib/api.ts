@@ -128,6 +128,16 @@ export class ApiError extends Error {
   }
 }
 
+/** 把浏览器原生英文网络错误统一转成中文友好文案，页面不裸露 Failed to fetch。 */
+export function friendlyErrorMessage(error: unknown, fallback = "操作失败，请稍后重试"): string {
+  const message = error instanceof Error ? error.message : "";
+  if (!message || /failed to fetch|networkerror|load failed|fetch failed/i.test(message)) {
+    return "网络请求失败，服务可能正在更新或网络不稳定，请稍后点重试";
+  }
+  if (/aborterror|the operation was aborted/i.test(message)) return "请求超时，请稍后重试";
+  return message;
+}
+
 export function isRetryableApiError(error: unknown): boolean {
   return error instanceof ApiError && error.retryable;
 }

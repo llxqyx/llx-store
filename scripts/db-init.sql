@@ -305,6 +305,7 @@ BEGIN
              WHEN 'QrListenerDevice' THEN 'SELECT, INSERT, UPDATE'
              WHEN 'QrCallbackEvent' THEN 'SELECT, INSERT, UPDATE'
              WHEN 'AlipayNotifyEvent' THEN 'SELECT, INSERT, UPDATE' -- 支付宝通知审计不可删（迁移 20261228120000）
+             WHEN 'LlxPayNotifyEvent' THEN 'SELECT, INSERT, UPDATE' -- LLX Pay 通知审计不可删（迁移 20261228130000）
              WHEN 'QrCallbackNonce' THEN 'SELECT, INSERT, DELETE'
              WHEN 'UserAvatarAsset' THEN 'SELECT, INSERT, UPDATE'
              ELSE 'SELECT, INSERT, UPDATE, DELETE'

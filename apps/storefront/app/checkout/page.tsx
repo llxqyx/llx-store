@@ -4,6 +4,12 @@ import Link from "next/link";
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { api, formatPrice, isRetryableApiError, type Cart } from "../lib/api";
 import { statusLabel } from "../lib/format";
+import {
+  PaymentMethodList,
+  defaultProviderCode,
+  isLlxPay,
+  type PaymentMethod,
+} from "../components/payment-methods";
 
 interface CheckoutResult {
   orderNo: string;
@@ -81,6 +87,9 @@ export default function CheckoutPage() {
   const [notice, setNotice] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [referralCode, setReferralCode] = useState("");
+  const [methods, setMethods] = useState<PaymentMethod[]>([]);
+  const [providerCode, setProviderCode] = useState("");
+  const [payRedirectError, setPayRedirectError] = useState<string | null>(null);
   const submittingRef = useRef(false);
 
   const load = useCallback(async () => {
@@ -110,6 +119,18 @@ export default function CheckoutPage() {
     // 推广链接 ?ref=推广码 进入结算时自动带入，仍可手动修改/清空。
     const ref = new URLSearchParams(window.location.search).get("ref");
     if (ref) setReferralCode(ref.trim().toUpperCase());
+    // 支付方式预选：码支付（正式收款）与 LLX Pay 并列展示；
+    // 加载失败不阻断下单，订单页仍可选择支付方式。
+    void api<{ items: PaymentMethod[] }>("/v1/payment-methods")
+      .then((result) => {
+        setMethods(result.items ?? []);
+        setProviderCode((current) =>
+          result.items?.some((method) => method.code === current)
+            ? current
+            : defaultProviderCode(result.items ?? []),
+        );
+      })
+      .catch(() => setMethods([]));
   }, [load]);
 
   async function checkout(event: FormEvent<HTMLFormElement>) {
@@ -185,8 +206,39 @@ export default function CheckoutPage() {
       }
       clearIdempotencyKey();
       setNotice(null);
-      setResult(order);
       window.dispatchEvent(new Event("llx-cart-changed"));
+      // 预选 LLX Pay 时下单后直接创建支付单并跳转 LLX Pay 支付页；
+      // 跳转失败不影响订单本身，留在订单结果页可改用其他方式付款。
+      // 码支付等其他方式沿用原流程，到订单页扫码/提交凭证。
+      const selected = methods.find((method) => method.code === providerCode);
+      if (isLlxPay(selected)) {
+        try {
+          setNotice("订单已创建，正在跳转 LLX Pay 支付页…");
+          const payment = await api<{ checkoutUrl: string | null }>(
+            `/v1/orders/${encodeURIComponent(order.orderNo)}/payments`,
+            {
+              method: "POST",
+              headers: {
+                "idempotency-key":
+                  globalThis.crypto?.randomUUID?.() ??
+                  `${Date.now()}-${Math.random().toString(16).slice(2)}`,
+              },
+              body: JSON.stringify({ providerCode: selected!.code, accessToken: order.accessToken }),
+            },
+          );
+          if (payment.checkoutUrl) {
+            window.location.href = payment.checkoutUrl;
+            return;
+          }
+          setPayRedirectError("LLX Pay 未返回支付页地址，订单已创建，可在订单页重新选择支付方式。");
+        } catch (payError) {
+          setPayRedirectError(
+            `LLX Pay 支付单创建失败：${payError instanceof Error ? payError.message : "请稍后重试"}。订单已创建，可在订单页重新选择支付方式。`,
+          );
+        }
+        setNotice(null);
+      }
+      setResult(order);
     } catch (checkoutError) {
       setNotice(null);
       setError(
@@ -223,10 +275,14 @@ export default function CheckoutPage() {
             请选择支付方式完成付款。库存已预留至{" "}
             {new Date(result.expiresAt).toLocaleString("zh-CN")}，超时未支付订单将自动取消。
           </p>
+          {payRedirectError ? <div className="alert alert-error" role="alert">{payRedirectError}</div> : null}
           <div className="flow-success-actions">
             <Link
               className="button button-primary"
-              href={`/orders/${result.orderNo}${result.accessToken ? `?accessToken=${encodeURIComponent(result.accessToken)}` : ""}`}
+              href={`/orders/${result.orderNo}?${new URLSearchParams({
+                ...(result.accessToken ? { accessToken: result.accessToken } : {}),
+                ...(providerCode ? { provider: providerCode } : {}),
+              }).toString()}`}
             >
               查看订单并支付
             </Link>
@@ -281,7 +337,7 @@ export default function CheckoutPage() {
         <div>
           <p className="eyebrow">CHECKOUT</p>
           <h1>结算</h1>
-          <p className="flow-head-note">共 {itemCount} 件商品。填写联系信息后创建待支付订单，再选择支付方式付款。</p>
+          <p className="flow-head-note">共 {itemCount} 件商品。填写联系信息并选择支付方式，创建待支付订单后完成付款。</p>
         </div>
         <ol className="flow-steps" aria-label="购买步骤">
           <li className="done"><span>✓</span>购物车</li>
@@ -374,6 +430,21 @@ export default function CheckoutPage() {
             ) : null}
           </section>
 
+          <section className="flow-section">
+            <h2><span>4</span>支付方式</h2>
+            <PaymentMethodList
+              methods={methods}
+              value={providerCode}
+              onChange={setProviderCode}
+              name="checkoutPaymentMethod"
+            />
+            <p className="flow-hint">
+              {isLlxPay(methods.find((method) => method.code === providerCode))
+                ? "创建订单后将跳转到 LLX Pay 支付页；支付结果以系统通知为准，返回订单页可查看状态。"
+                : "创建订单后在订单页完成付款。"}
+            </p>
+          </section>
+
           <details className="flow-details">
             <summary>发票（可选）</summary>
             <div className="flow-fields">
@@ -393,10 +464,10 @@ export default function CheckoutPage() {
           </details>
 
           <button className="button button-primary button-wide flow-submit" type="submit" disabled={submitting}>
-            {submitting ? "正在创建订单…" : "创建待支付订单"}
+            {submitting ? "正在创建订单…" : isLlxPay(methods.find((method) => method.code === providerCode)) ? "创建订单并前往 LLX Pay 支付" : "创建待支付订单"}
           </button>
           <p className="flow-hint flow-submit-note">
-            创建订单不等于已付款。下一步在订单页选择支付方式，库存预留 30 分钟。
+            创建订单不等于已付款，库存预留 30 分钟。LLX Pay 测试模式不产生真实扣款。
           </p>
         </form>
 

@@ -34,6 +34,7 @@ export function registerAnalyticsRoutes(
         }),
         tx.refund.findMany({
           where: { tenantId: tenant.id, createdAt: { gte: since }, status: "SUCCEEDED" },
+          include: { payment: { select: { method: true } } },
         }),
         tx.tenantCustomer.count({ where: { tenantId: tenant.id, createdAt: { gte: since } } }),
         tx.product.findMany({
@@ -65,7 +66,10 @@ export function registerAnalyticsRoutes(
       (paidStatuses as readonly string[]).includes(order.status),
     );
     const revenueMinor = paidOrders.reduce((sum, order) => sum + order.totalMinor, 0);
-    const refundMinor = data.refunds.reduce((sum, refund) => sum + refund.amountMinor, 0);
+    // LLX Pay TEST 测试退款不计入正式财务统计（隔离口径见 llx-pay-service）。
+    const refundMinor = data.refunds
+      .filter((refund) => refund.payment?.method !== "llx-pay-test")
+      .reduce((sum, refund) => sum + refund.amountMinor, 0);
     const trendMap = new Map<string, { date: string; orders: number; revenueMinor: number }>();
     for (let index = query.days - 1; index >= 0; index -= 1) {
       const date = zonedDateKey(new Date(Date.now() - index * 24 * 60 * 60 * 1000), timeZone);

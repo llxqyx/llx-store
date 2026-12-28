@@ -15,6 +15,7 @@ import { resolveTenant } from "../tenant.js";
 import { internalSecretMatches } from "../secret.js";
 import { processOrderNotificationEvent } from "../notification-service.js";
 import { reconcileAllDueRefunds } from "../refund-service.js";
+import { provisionScanLlxPay, reconcileAllLlxPayPayments } from "../llx-pay-service.js";
 
 function assertInternal(req: FastifyRequest, config: ApiConfig): void {
   // 仅校验 WORKER_INTERNAL_SECRET：Worker 不持有数据加密等其它密钥，
@@ -102,6 +103,27 @@ export function registerJobRoutes(
       .object({ limitPerTenant: z.number().int().min(1).max(200).default(50) })
       .parse(req.body ?? {});
     return reconcileAllDueRefunds(prisma, config, { limitPerTenant: body.limitPerTenant });
+  });
+
+  // Worker LLX Pay 对账调度：扫描 PENDING 超时支付单主动查单，
+  // 已支付幂等入账、超时关单（见 llx-pay-service）。仅内部密钥。
+  app.post("/internal/llx-pay/reconcile", async (req) => {
+    assertInternal(req, config);
+    const body = z
+      .object({ limitPerTenant: z.number().int().min(1).max(200).default(50) })
+      .parse(req.body ?? {});
+    return reconcileAllLlxPayPayments(prisma, config, { limitPerTenant: body.limitPerTenant });
+  });
+
+  // Worker LLX Pay 商户自动开通扫描：无完整 llx-pay 配置的活跃
+  // 租户自动开通（失败退避）；新建分站由本扫描覆盖，商家不单独
+  // 建 Pay 商户。仅内部密钥；未配置开通凭证时直接返回零计数。
+  app.post("/internal/llx-pay/provision-scan", async (req) => {
+    assertInternal(req, config);
+    const body = z
+      .object({ limit: z.number().int().min(1).max(500).default(100) })
+      .parse(req.body ?? {});
+    return provisionScanLlxPay(prisma, config, { limit: body.limit });
   });
 
   app.get("/v1/admin/jobs", async (req) => {

@@ -1,6 +1,7 @@
 import {
   createHash,
   createHmac,
+  randomBytes,
   createPrivateKey,
   createPublicKey,
   timingSafeEqual,
@@ -20,6 +21,11 @@ import {
   type AlipayCertificateConfig,
 } from "./payment/alipay/cert.js";
 import { decryptSecret, type EncryptionKeyring } from "./secret.js";
+import {
+  LlxPayApiError,
+  LlxPayClient,
+  type LlxPayFetch,
+} from "./payment/llx-pay/client.js";
 
 /**
  * 支付适配器统一接口（第三阶段）。
@@ -51,7 +57,7 @@ import { decryptSecret, type EncryptionKeyring } from "./secret.js";
  *   verifyWebhook 恒为 false，不伪装自动支付。
  */
 
-export type PaymentProviderType = "MOCK" | "EPAY" | "QR_CODE" | "ALIPAY" | "WECHAT_PAY";
+export type PaymentProviderType = "MOCK" | "EPAY" | "QR_CODE" | "ALIPAY" | "WECHAT_PAY" | "LLX_PAY";
 export type SimulatedChannel = "EPAY" | "ALIPAY" | "WECHAT_PAY";
 
 export const PAYMENT_PROVIDER_TYPES: PaymentProviderType[] = [
@@ -60,7 +66,13 @@ export const PAYMENT_PROVIDER_TYPES: PaymentProviderType[] = [
   "QR_CODE",
   "ALIPAY",
   "WECHAT_PAY",
+  "LLX_PAY",
 ];
+
+/** LLX Pay 网关固定 code（每租户一个，对应一个 LLX Pay 商户）。 */
+export const LLX_PAY_PROVIDER_CODE = "llx-pay";
+export const LLX_PAY_DEFAULT_BASE_URL = "https://pay.llxqy.me";
+export type LlxPayMode = "TEST" | "PROD";
 
 export const SIMULATED_CHANNELS: SimulatedChannel[] = ["EPAY", "ALIPAY", "WECHAT_PAY"];
 
@@ -93,6 +105,8 @@ export interface PaymentIntegrationInfo {
   configComplete?: boolean;
   /** 配置不完整时缺失/不合法的字段说明（不含任何密钥内容）。 */
   missingConfig?: string[];
+  /** LLX Pay 模式：TEST 测试通道（模拟）/ PROD 正式；非 LLX Pay 为 null。 */
+  llxPayMode?: LlxPayMode | null;
 }
 
 const REAL_INTEGRATION_REQUIREMENTS: Record<SimulatedChannel, string[]> = {
@@ -122,6 +136,7 @@ const CHANNEL_LABEL: Record<PaymentProviderType, string> = {
   QR_CODE: "码支付",
   ALIPAY: "支付宝",
   WECHAT_PAY: "微信支付",
+  LLX_PAY: "LLX Pay",
 };
 
 export function isSimulatedChannel(type: string): type is SimulatedChannel {
@@ -147,6 +162,14 @@ export interface ProviderAdapterConfig {
   sellerId?: unknown;
   notifyUrl?: unknown;
   returnUrl?: unknown;
+  /** LLX Pay：支付中心地址（默认 https://pay.llxqy.me）。 */
+  apiBaseUrl?: unknown;
+  /** LLX Pay：API 凭证 ID（secret 只存 encryptedSecret）。 */
+  credentialId?: unknown;
+  /** LLX Pay：商户 id（与 merchantId 列同步）。 */
+  llxMerchantId?: unknown;
+  /** LLX Pay：TEST 测试通道 / PROD 正式，缺省 TEST。 */
+  mode?: unknown;
   [key: string]: unknown;
 }
 
@@ -360,10 +383,76 @@ export function alipayConfigMissing(input: {
   return { parsed, missing, complete: missing.length === 0 };
 }
 
+export interface LlxPayProviderConfig {
+  apiBaseUrl: string;
+  credentialId: string | null;
+  llxMerchantId: string | null;
+  mode: LlxPayMode;
+  /** 缺失或不合法的必填字段说明（不含密钥内容）。 */
+  missing: string[];
+}
+
+/**
+ * 解析 LLX Pay 网关配置。apiBaseUrl 缺省 https://pay.llxqy.me，
+ * mode 缺省 TEST（无真实上游时默认测试通道，不对客户真实收款）；
+ * llxMerchantId 可由 merchantId 列兜底。API secret 不在 config 中，
+ * 只存 encryptedSecret，由调用方以 hasSecret 参与完整性判断。
+ */
+export function parseLlxPayProviderConfig(
+  config: unknown,
+  merchantId?: string | null,
+  defaultBaseUrl?: string | null,
+): LlxPayProviderConfig {
+  const cfg = providerConfigRecord(config);
+  const missing: string[] = [];
+
+  const rawMode = configText(cfg.mode)?.toUpperCase();
+  let mode: LlxPayMode = "TEST";
+  if (rawMode === "PROD") mode = "PROD";
+  else if (rawMode && rawMode !== "TEST") {
+    missing.push("mode 只能是 TEST（测试通道）或 PROD（正式）");
+  }
+
+  const rawBaseUrl =
+    configText(cfg.apiBaseUrl) ?? configText(defaultBaseUrl) ?? LLX_PAY_DEFAULT_BASE_URL;
+  const parsedBase = absoluteHttpUrl(rawBaseUrl);
+  if (!parsedBase) missing.push("apiBaseUrl 必须是 http/https 绝对地址");
+  else if (
+    mode === "PROD" &&
+    parsedBase.protocol !== "https:" &&
+    parsedBase.hostname !== "localhost" &&
+    parsedBase.hostname !== "127.0.0.1"
+  ) {
+    missing.push("正式模式 apiBaseUrl 必须使用 https");
+  }
+  const apiBaseUrl = (parsedBase ? parsedBase.toString() : rawBaseUrl).replace(/\/$/, "");
+
+  const credentialId = configText(cfg.credentialId);
+  if (!credentialId) missing.push("credentialId（LLX Pay API 凭证 ID）");
+  const llxMerchantId = configText(cfg.llxMerchantId) ?? configText(merchantId);
+  if (!llxMerchantId) missing.push("llxMerchantId（LLX Pay 商户 ID）");
+
+  return { apiBaseUrl, credentialId, llxMerchantId, mode, missing };
+}
+
+export function llxPayConfigMissing(input: {
+  config: unknown;
+  merchantId?: string | null;
+  hasSecret?: boolean;
+  defaultBaseUrl?: string | null;
+}): { parsed: LlxPayProviderConfig; missing: string[]; complete: boolean } {
+  const parsed = parseLlxPayProviderConfig(input.config, input.merchantId, input.defaultBaseUrl);
+  const missing = [...parsed.missing];
+  if (!input.hasSecret) missing.push("API secret（填入密钥字段，加密存储、不回显）");
+  return { parsed, missing, complete: missing.length === 0 };
+}
+
 export interface IntegrationInfoOptions {
   merchantId?: string | null;
   /** 网关是否已保存加密密钥；支付宝官方模式完整性判断必需。 */
   hasSecret?: boolean;
+  /** LLX Pay 默认支付中心地址（env LLXP_API_BASE_URL）。 */
+  llxpApiBaseUrl?: string | null;
 }
 
 /**
@@ -429,6 +518,51 @@ export function integrationInfoFor(
     }
     return { ...base, mode: "REAL", realIntegration: "CONFIGURED", requiredForRealIntegration: [] };
   }
+  if (type === "LLX_PAY") {
+    const { parsed, missing, complete } = llxPayConfigMissing({
+      config,
+      merchantId: options.merchantId,
+      hasSecret: options.hasSecret,
+      defaultBaseUrl: options.llxpApiBaseUrl,
+    });
+    const base = {
+      llxPayMode: parsed.mode,
+      configComplete: complete,
+      missingConfig: missing,
+    };
+    if (!complete) {
+      return {
+        ...base,
+        mode: "BLOCKED",
+        realIntegration: "BLOCKED",
+        simulated: parsed.mode === "TEST",
+        blockedReason: `LLX Pay 配置不完整，禁止启用：缺少或不合法 ${missing.join("、")}。`,
+        requiredForRealIntegration: [
+          "在总部后台开通 LLX Pay 商户（自动开通）或补齐 credentialId、llxMerchantId 与 API secret",
+        ],
+      };
+    }
+    if (parsed.mode === "TEST") {
+      // 测试通道不产生真实资金：按模拟渠道标注，结算页明确提示；
+      // 订单/账本隔离见 llx-pay-service（只置支付单 PAID）。
+      return {
+        ...base,
+        mode: "SIMULATED",
+        realIntegration: "BLOCKED",
+        simulated: true,
+        requiredForRealIntegration: [
+          "LLX Pay 接入真实上游渠道并完成小额真实下单/回调/退款联调后，后台切换 mode=PROD",
+        ],
+      };
+    }
+    return {
+      ...base,
+      mode: "REAL",
+      realIntegration: "CONFIGURED",
+      simulated: false,
+      requiredForRealIntegration: [],
+    };
+  }
   const simulated = cfg.integrationMode === "SIMULATED" && nodeEnv !== "production";
   return {
     mode: simulated ? "SIMULATED" : "BLOCKED",
@@ -464,6 +598,21 @@ export function assertProviderEnableAllowed(input: {
   if (!input.enabled) return;
   if (input.type === "MOCK" && input.nodeEnv === "production") {
     throw badRequest("生产环境不能启用 Mock 支付");
+  }
+  if (input.type === "LLX_PAY") {
+    const { missing, complete } = llxPayConfigMissing({
+      config: input.config,
+      merchantId: input.merchantId,
+      hasSecret: input.hasSecret,
+    });
+    if (!complete) {
+      throw new AppError(
+        400,
+        "LLX_PAY_CONFIG_INCOMPLETE",
+        `LLX Pay 配置不完整，禁止启用：缺少或不合法 ${missing.join("、")}。`,
+      );
+    }
+    return;
   }
   if (!isSimulatedChannel(input.type)) return;
   const label = CHANNEL_LABEL[input.type];
@@ -539,6 +688,9 @@ export interface CreatePaymentResult {
   /** 支付宝官方模式的下单产品与网关环境。 */
   product?: AlipayProduct;
   environment?: AlipayEnvironment;
+  /** LLX Pay 订单号 order_no（providerTradeId 存 out_trade_no）。 */
+  providerOrderNo?: string;
+  llxPayMode?: LlxPayMode;
 }
 
 export type PaymentCallbackEventType =
@@ -570,6 +722,10 @@ export interface QueryPaymentResult {
   currency?: string;
   simulated: boolean;
   integrationMode: IntegrationMode;
+  /** 网关明确查无此单（LLX Pay 404），与网络未知区分。 */
+  notFound?: boolean;
+  /** LLX Pay 订单号 order_no。 */
+  providerOrderNo?: string;
 }
 
 export interface RefundInput {
@@ -1524,6 +1680,333 @@ export class EpayPaymentAdapter extends SimulatedGatewayAdapter {
   }
 }
 
+
+export interface LlxPayAdapterOptions {
+  config?: unknown;
+  merchantId?: string | null;
+  /** API secret 明文（由 encryptedSecret 解密）。 */
+  secret?: string;
+  /** env LLXP_API_BASE_URL 默认地址（config.apiBaseUrl 优先）。 */
+  defaultBaseUrl?: string | null;
+  fetch?: LlxPayFetch;
+}
+
+/**
+ * LLX Pay 商户订单号：订单号 + "." + 支付单唯一后缀，通知/查单可
+ * 反查支付单。分隔符用 "."（订单号与支付单 id 均不含 "."），
+ * 避免 id 内含 "-" 时反查切分错误。
+ */
+export function llxPayOutTradeNo(orderNo: string, paymentId: string): string {
+  return `${orderNo}.${paymentId}`;
+}
+
+export function parseLlxPayOutTradeNo(
+  outTradeNo: string,
+): { orderNo: string; paymentId: string } | null {
+  const index = outTradeNo.lastIndexOf(".");
+  if (index <= 0 || index === outTradeNo.length - 1) return null;
+  return {
+    orderNo: outTradeNo.slice(0, index),
+    paymentId: outTradeNo.slice(index + 1),
+  };
+}
+
+/**
+ * LLX Pay 适配器（独立支付中心标准 API，HMAC 签名）。
+ * - 商户订单号 out_trade_no = 订单号-支付单id，存 providerTradeId；
+ *   LLX Pay 订单号 order_no 存 Payment.llxPayOrderNo；
+ * - mode=TEST 走测试通道（test_pay_url，不产生真实资金，
+ *   simulated=true）；mode=PROD 必须返回真实 pay_url，测试通道
+ *   结果一律拒绝，防正式模式误收测试单；反之亦然；
+ * - 通知入账只走 POST /v1/payments/llx-pay/notify 验签路径，
+ *   本适配器 verifyWebhook 恒 false，防内部模拟签名冒充到账；
+ * - 退款 out_refund_no 由本地退款单 id 确定性生成，重复提交幂等；
+ *   LLX Pay 无退款通知，状态以查退款对账为准。
+ */
+export class LlxPayPaymentAdapter implements PaymentAdapter {
+  readonly type = "LLX_PAY" as const;
+  readonly integration: PaymentIntegrationInfo;
+  readonly llxConfig: LlxPayProviderConfig;
+  private readonly client: LlxPayClient;
+
+  constructor(options: LlxPayAdapterOptions = {}) {
+    const { parsed, missing, complete } = llxPayConfigMissing({
+      config: options.config,
+      merchantId: options.merchantId,
+      hasSecret: Boolean(options.secret),
+      defaultBaseUrl: options.defaultBaseUrl,
+    });
+    if (!complete) {
+      throw new AppError(
+        501,
+        "LLX_PAY_CONFIG_INCOMPLETE",
+        `LLX Pay 配置不完整，禁止启用：缺少或不合法 ${missing.join("、")}。`,
+      );
+    }
+    this.llxConfig = parsed;
+    this.integration = integrationInfoFor("LLX_PAY", options.config, "production", {
+      merchantId: options.merchantId,
+      hasSecret: true,
+      llxpApiBaseUrl: options.defaultBaseUrl,
+    });
+    this.client = new LlxPayClient({
+      baseUrl: parsed.apiBaseUrl,
+      credentialId: parsed.credentialId!,
+      secret: options.secret!,
+      fetch: options.fetch,
+    });
+  }
+
+  get mode(): LlxPayMode {
+    return this.llxConfig.mode;
+  }
+
+  private assertCny(currency: string): void {
+    if (currency !== "CNY") {
+      throw new AppError(400, "LLX_PAY_CURRENCY_NOT_SUPPORTED", "LLX Pay 仅支持 CNY 订单");
+    }
+  }
+
+  private absoluteCheckoutUrl(url: string): string {
+    if (/^https?:\/\//i.test(url)) return url;
+    return `${this.llxConfig.apiBaseUrl}${url.startsWith("/") ? "" : "/"}${url}`;
+  }
+
+  async createPayment(input: CreatePaymentInput): Promise<CreatePaymentResult> {
+    this.assertCny(input.currency);
+    if (!Number.isInteger(input.amountMinor) || input.amountMinor <= 0) {
+      throw badRequest("LLX Pay 下单金额必须为正整数（分）");
+    }
+    const outTradeNo = llxPayOutTradeNo(input.orderNo, input.paymentId);
+    if (outTradeNo.length > 64) {
+      throw badRequest("LLX Pay 商户订单号超过 64 字符");
+    }
+    const payType = input.method === "wxpay" || input.method === "wechat" ? "wxpay" : "alipay";
+    let created;
+    try {
+      created = await this.client.createPayment({
+        outTradeNo,
+        subject: (input.subject ?? `订单 ${input.orderNo}`).slice(0, 256),
+        amountFen: input.amountMinor,
+        payType,
+        notifyUrl: input.notifyUrl,
+        returnUrl: input.returnUrl,
+      });
+    } catch (error) {
+      throw this.mapError(error, outTradeNo, "下单");
+    }
+    const dispatch = created.dispatch ?? {};
+    const isTestDispatch = Boolean(dispatch.test_pay_url) || created.channel_code === "TEST";
+    if (this.mode === "TEST" && !dispatch.test_pay_url) {
+      throw new AppError(
+        502,
+        "LLX_PAY_CHANNEL_MISMATCH",
+        "LLX Pay 测试模式未返回测试收银台地址，拒绝按真实渠道收款",
+        { providerTradeId: outTradeNo },
+      );
+    }
+    if (this.mode === "PROD" && (isTestDispatch || !dispatch.pay_url)) {
+      throw new AppError(
+        502,
+        "LLX_PAY_CHANNEL_MISMATCH",
+        "LLX Pay 正式模式返回测试通道或缺少支付地址，拒绝收款（请确认支付中心已接入真实上游）",
+        { providerTradeId: outTradeNo },
+      );
+    }
+    const checkoutUrl = this.absoluteCheckoutUrl(
+      (this.mode === "TEST" ? dispatch.test_pay_url : dispatch.pay_url)!,
+    );
+    return {
+      providerTradeId: outTradeNo,
+      providerOrderNo: created.order_no,
+      checkoutUrl,
+      expiresAt: new Date(Date.now() + 30 * 60 * 1000),
+      simulated: this.mode === "TEST",
+      integrationMode: this.mode === "TEST" ? "SIMULATED" : "REAL",
+      llxPayMode: this.mode,
+    };
+  }
+
+  verifyWebhook(): boolean {
+    return false;
+  }
+
+  parseCallback(): PaymentWebhookPayload | null {
+    return null;
+  }
+
+  async queryPayment(providerTradeId: string): Promise<QueryPaymentResult> {
+    const base = {
+      providerTradeId,
+      simulated: this.mode === "TEST",
+      integrationMode: (this.mode === "TEST" ? "SIMULATED" : "REAL") as IntegrationMode,
+    };
+    try {
+      const result = await this.client.queryPayment(providerTradeId);
+      const status =
+        result.status === "PAID" || result.status === "PART_REFUNDED" || result.status === "REFUNDED"
+          ? "PAID"
+          : result.status === "CREATED" || result.status === "PAYING"
+            ? "PENDING"
+            : result.status === "CLOSED" || result.status === "EXPIRED" || result.status === "FAILED"
+              ? "CLOSED"
+              : "UNKNOWN";
+      return {
+        ...base,
+        status,
+        amountMinor: result.amount_fen,
+        currency: "CNY",
+        providerOrderNo: result.order_no,
+      };
+    } catch (error) {
+      if (error instanceof LlxPayApiError && error.status === 404) {
+        return { ...base, status: "UNKNOWN", notFound: true };
+      }
+      // 查单失败不据此改动本地账务，靠通知与再次查单对账收敛。
+      return { ...base, status: "UNKNOWN" };
+    }
+  }
+
+  /** 关单（对账超时处置）：仅 CREATED/PAYING 可关，已支付返回冲突。 */
+  async closePayment(
+    providerTradeId: string,
+  ): Promise<{ closed: boolean; status?: string }> {
+    try {
+      const result = await this.client.closePayment(providerTradeId);
+      return { closed: true, status: result.status };
+    } catch (error) {
+      if (error instanceof LlxPayApiError && (error.status === 404 || error.status === 409)) {
+        return { closed: false };
+      }
+      throw this.mapError(error, providerTradeId, "关单");
+    }
+  }
+
+  private outRefundNo(input: RefundInput | QueryRefundInput): string {
+    const providerRefundId = "providerRefundId" in input ? input.providerRefundId : null;
+    if (providerRefundId && /^[A-Za-z0-9_-]{1,64}$/.test(providerRefundId)) {
+      return providerRefundId;
+    }
+    if (input.refundId && /^[A-Za-z0-9_-]{1,60}$/.test(input.refundId)) {
+      return `rf-${input.refundId}`;
+    }
+    const seed = input.idempotencyKey ?? input.refundId ?? input.providerTradeId;
+    return `rf-${createHash("sha256").update(`llx-pay:${seed}`).digest("hex").slice(0, 32)}`;
+  }
+
+  private refundStatus(status: string): RefundResult["status"] {
+    if (status === "SUCCESS") return "SUCCEEDED";
+    if (status === "FAILED") return "FAILED";
+    if (status === "CREATED") return "PENDING";
+    return "PROCESSING";
+  }
+
+  async refund(input: RefundInput): Promise<RefundResult> {
+    this.assertCny(input.currency);
+    if (!Number.isInteger(input.amountMinor) || input.amountMinor <= 0) {
+      throw badRequest("LLX Pay 退款金额必须为正整数（分）");
+    }
+    const outRefundNo = this.outRefundNo(input);
+    try {
+      const result = await this.client.refund({
+        outTradeNo: input.providerTradeId,
+        outRefundNo,
+        amountFen: input.amountMinor,
+        reason: input.reason?.slice(0, 256),
+      });
+      return {
+        providerRefundId: outRefundNo,
+        status: this.refundStatus(result.status),
+        simulated: this.mode === "TEST",
+        integrationMode: this.mode === "TEST" ? "SIMULATED" : "REAL",
+      };
+    } catch (error) {
+      if (
+        error instanceof LlxPayApiError &&
+        [400, 404, 409, 422].includes(error.status)
+      ) {
+        return {
+          providerRefundId: outRefundNo,
+          status: "FAILED",
+          simulated: this.mode === "TEST",
+          integrationMode: this.mode === "TEST" ? "SIMULATED" : "REAL",
+          failureCode: `LLX_PAY_${error.status}`,
+          failureMessage: error.message,
+        };
+      }
+      // 网络/5xx：退款可能已受理，抛 504 落 UNKNOWN 查退款对账，
+      // 绝不误标失败释放额度后重复退款。
+      throw new AppError(504, "LLX_PAY_REFUND_UNKNOWN", "LLX Pay 退款结果未知，请查退款对账", {
+        providerRefundId: outRefundNo,
+      });
+    }
+  }
+
+  async queryRefund(input: QueryRefundInput): Promise<RefundResult> {
+    const outRefundNo = this.outRefundNo(input);
+    const base = {
+      providerRefundId: outRefundNo,
+      simulated: this.mode === "TEST",
+      integrationMode: (this.mode === "TEST" ? "SIMULATED" : "REAL") as IntegrationMode,
+    };
+    try {
+      const result = await this.client.queryRefund(outRefundNo);
+      return { ...base, status: this.refundStatus(result.status) };
+    } catch {
+      return { ...base, status: "UNKNOWN" };
+    }
+  }
+
+  /** 连接测试：/health + 签名查一个不存在订单验证凭证（404=凭证有效）。 */
+  async testConnection(): Promise<{ ok: boolean; latencyMs: number; message: string }> {
+    const started = Date.now();
+    try {
+      await this.client.health();
+    } catch (error) {
+      return {
+        ok: false,
+        latencyMs: Date.now() - started,
+        message: `LLX Pay 健康检查失败：${error instanceof Error ? error.message : "网络异常"}`,
+      };
+    }
+    try {
+      await this.client.queryPayment(`llx-store-probe-${randomBytes(6).toString("hex")}`);
+      return { ok: true, latencyMs: Date.now() - started, message: "连接与凭证正常" };
+    } catch (error) {
+      if (error instanceof LlxPayApiError && error.status === 404) {
+        return { ok: true, latencyMs: Date.now() - started, message: "连接与凭证正常" };
+      }
+      if (error instanceof LlxPayApiError && (error.status === 401 || error.status === 403)) {
+        return {
+          ok: false,
+          latencyMs: Date.now() - started,
+          message: `LLX Pay 凭证验证失败：${error.message}`,
+        };
+      }
+      return {
+        ok: false,
+        latencyMs: Date.now() - started,
+        message: `LLX Pay 签名查单失败：${error instanceof Error ? error.message : "网络异常"}`,
+      };
+    }
+  }
+
+  private mapError(error: unknown, providerTradeId: string, action: string): unknown {
+    if (error instanceof AppError) return error;
+    if (error instanceof LlxPayApiError && error.status < 500) {
+      return new AppError(502, "LLX_PAY_CREATE_FAILED", `LLX Pay ${action}被拒绝：${error.message}`, {
+        providerTradeId,
+        llxPayStatus: error.status,
+      });
+    }
+    // 网络超时/5xx：支付中心可能已受理，支付单保持 PENDING
+    // 靠查单/通知对账，不误标失败。
+    return new AppError(504, "LLX_PAY_CREATE_UNKNOWN", `LLX Pay ${action}结果未知，请查单对账`, {
+      providerTradeId,
+    });
+  }
+}
+
 export function simulatedAdapterFor(
   type: SimulatedChannel,
   options: SimulatedAdapterOptions,
@@ -1547,6 +2030,10 @@ export interface AdapterFactoryConfig {
   /** 支付宝官方模式注入 fetch（测试/出站治理）；缺省直连支付宝网关。 */
   alipayFetch?: AlipayFetch;
   alipayNow?: () => Date;
+  /** LLX Pay 出站 fetch（测试注入）；缺省全局 fetch。 */
+  llxPayFetch?: LlxPayFetch;
+  /** LLX Pay 默认支付中心地址（env LLXP_API_BASE_URL）。 */
+  llxpApiBaseUrl?: string;
 }
 
 /**
@@ -1613,6 +2100,18 @@ export function adapterForProviderConfig(
       secret,
       merchantId: provider.merchantId,
       scenario,
+    });
+  }
+  if (provider.type === "LLX_PAY") {
+    const secret = provider.encryptedSecret
+      ? decryptSecret(provider.encryptedSecret, config.dataEncryptionKeyring, "payment-provider-secret")
+      : "";
+    return new LlxPayPaymentAdapter({
+      config: provider.config,
+      merchantId: provider.merchantId,
+      secret,
+      defaultBaseUrl: config.llxpApiBaseUrl,
+      fetch: config.llxPayFetch,
     });
   }
   if (provider.type === "QR_CODE") {

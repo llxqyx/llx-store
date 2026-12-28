@@ -36,6 +36,12 @@ const configSchema = z.object({
   // 域名监控调度周期：触发 API 领取到期监控配置逐个真实探测
   // （DNS/SSL/网站/SEO），租约与告警去重在 API 侧。
   DOMAIN_MONITOR_INTERVAL_MS: z.coerce.number().int().min(10000).max(3600000).default(60000),
+  // LLX Pay 对账调度周期：触发 API 扫描 PENDING 超时支付单查单
+  // 收敛（入账幂等/超时关单在 API 侧，Worker 只按周期触发）。
+  LLX_PAY_RECONCILE_INTERVAL_MS: z.coerce.number().int().min(10000).max(3600000).default(60000),
+  // LLX Pay 商户自动开通扫描周期：无完整配置的活跃租户自动开通，
+  // 失败退避在 API 侧；未配置开通凭证时 API 直接返回零计数。
+  LLX_PAY_PROVISION_INTERVAL_MS: z.coerce.number().int().min(10000).max(86400000).default(300000),
   WORKER_ID: z.string().trim().min(1).max(120).default("llx-worker-1"),
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
   // 凭据收敛：生产只持 llx_monitor 受限监控凭据（见 worker-db-gate.ts），
@@ -207,6 +213,14 @@ function runRefundReconcile(): Promise<unknown> {
   return apiPost("/internal/refunds/reconcile", { limitPerTenant: 50 });
 }
 
+function runLlxPayReconcile(): Promise<unknown> {
+  return apiPost("/internal/llx-pay/reconcile", { limitPerTenant: 50 });
+}
+
+function runLlxPayProvisionScan(): Promise<unknown> {
+  return apiPost("/internal/llx-pay/provision-scan", { limit: 100 });
+}
+
 function attachQueueErrorLogging(
   name: string,
   emitter: { on(event: "error", listener: (error: Error) => void): unknown },
@@ -275,6 +289,8 @@ function startWorkers(): void {
       if (job.name === "outbox.publish") return publishOutbox();
       if (job.name === "refund.reconcile") return runRefundReconcile();
       if (job.name === "domain-monitor.run-due") return runDomainMonitor();
+      if (job.name === "llx-pay.reconcile") return runLlxPayReconcile();
+      if (job.name === "llx-pay.provision-scan") return runLlxPayProvisionScan();
       throw new Error(`Unknown system job: ${job.name}`);
     },
     workerOptions,
@@ -453,6 +469,18 @@ async function scheduleMaintenance(): Promise<void> {
     { name: "domain-monitor.run-due", data: {}, opts: systemJobOptions() },
   );
   console.log(JSON.stringify({ level: "info", event: "domain_monitor.scheduled", intervalMs: config.DOMAIN_MONITOR_INTERVAL_MS }));
+  await queue.upsertJobScheduler(
+    "llx-pay-reconcile-repeat",
+    { every: config.LLX_PAY_RECONCILE_INTERVAL_MS },
+    { name: "llx-pay.reconcile", data: {}, opts: systemJobOptions() },
+  );
+  console.log(JSON.stringify({ level: "info", event: "llx_pay_reconcile.scheduled", intervalMs: config.LLX_PAY_RECONCILE_INTERVAL_MS }));
+  await queue.upsertJobScheduler(
+    "llx-pay-provision-repeat",
+    { every: config.LLX_PAY_PROVISION_INTERVAL_MS },
+    { name: "llx-pay.provision-scan", data: {}, opts: systemJobOptions() },
+  );
+  console.log(JSON.stringify({ level: "info", event: "llx_pay_provision.scheduled", intervalMs: config.LLX_PAY_PROVISION_INTERVAL_MS }));
 }
 
 /** 死信镜像积压巡检：waiting 达阈值限流日志 + 冷却告警。 */

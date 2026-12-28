@@ -163,6 +163,33 @@ small { font-size: 13px; }
   font-variant-numeric: tabular-nums;
 }
 .badges { display: flex; flex-wrap: wrap; gap: 8px; }
+/* 码支付待核验：订单列表醒目标记与核验入口（扁平实色警告色）。 */
+.status-pending-verify {
+  margin-left: 8px;
+  border-color: var(--warning-border); background: var(--warning-soft); color: var(--warning);
+  font-weight: 750;
+}
+.list li.order-pending-verify {
+  border-color: var(--warning-border);
+  border-left: 4px solid var(--warning);
+  background: var(--warning-soft);
+}
+.pending-verify-banner {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px;
+  margin: 0 0 14px; padding: 12px 14px;
+  border: 1px solid var(--warning-border); border-radius: var(--radius);
+  background: var(--warning-soft); color: #7a2e0e;
+}
+.pending-verify-banner strong { color: var(--warning); }
+.pending-verify-banner span { flex: 1 1 260px; font-size: 14px; }
+.inline-actions button.button-verify,
+.pending-verify-banner button.button-verify {
+  min-height: 36px; padding: 6px 16px;
+  border: 1px solid var(--warning); border-radius: 999px;
+  background: var(--warning); color: #fff; font-size: 13px; font-weight: 700;
+}
+.inline-actions button.button-verify:hover:not(:disabled),
+.pending-verify-banner button.button-verify:hover:not(:disabled) { background: #93370d; }
 .alert {
   margin: 0 0 var(--gap); padding: 12px 16px;
   border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface);
@@ -999,4 +1026,41 @@ pre {
 @media (prefers-reduced-motion: reduce) {
   .admin-sidebar, .admin-main, .nav-chevron .nav-icon,
   .sidebar-collapse-btn .nav-icon { transition: none; }
+}
+
+/* LLX Pay 配置区（支付网关页）：扁平实色，手机端单列。 */
+.llx-pay-panel {
+  margin: 16px 0; padding: 18px;
+  border: 1px solid var(--border); border-radius: var(--radius);
+  background: var(--surface);
+}
+.llx-pay-panel .panel-head { margin-bottom: 8px; }
+.llx-pay-panel .panel-head h3 { margin: 0; }
+.llx-pay-notice {
+  margin: 0 0 14px; padding: 12px 14px;
+  border: 1px solid var(--warning-border); border-radius: var(--radius);
+  background: var(--warning-soft); color: #7a2e0e; line-height: 1.6;
+}
+.llx-pay-actions {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
+  grid-column: 1 / -1; margin-top: 6px;
+}
+.llx-pay-actions .button { min-height: 42px; }
+.llx-pay-status-grid {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px;
+  margin: 0 0 6px;
+}
+.llx-pay-status-grid > div {
+  display: grid; gap: 4px; align-content: start;
+  padding: 12px 14px; border: 1px solid var(--border);
+  border-radius: var(--radius); background: var(--surface-muted); min-width: 0;
+}
+.llx-pay-status-grid strong { overflow-wrap: anywhere; line-height: 1.5; }
+@media (max-width: 900px) {
+  .llx-pay-status-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 640px) {
+  .llx-pay-panel { padding: 16px 14px; }
+  .llx-pay-status-grid { grid-template-columns: 1fr; }
+  .llx-pay-actions .button { flex: 1 1 auto; min-height: 44px; }
 }

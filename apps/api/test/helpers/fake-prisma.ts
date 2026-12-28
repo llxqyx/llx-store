@@ -59,6 +59,7 @@ const UNIQUE_CONSTRAINTS: Record<string, string[][]> = {
   ],
   webhookEvent: [["tenantId", "provider", "eventId"]],
   alipayNotifyEvent: [["notifyId"]],
+  llxPayNotifyEvent: [["orderNo", "eventType"]],
   storePlan: [["code"]],
   systemDomainSuffix: [["suffix"]],
   forbiddenWord: [["word"]],
@@ -123,6 +124,10 @@ const RELATIONS: Record<string, Record<string, [string, string, boolean]>> = {
     order: ["order", "orderId", true],
   },
   alipayNotifyEvent: {
+    payment: ["payment", "paymentId", true],
+    providerConfig: ["paymentProviderConfig", "providerConfigId", true],
+  },
+  llxPayNotifyEvent: {
     payment: ["payment", "paymentId", true],
     providerConfig: ["paymentProviderConfig", "providerConfigId", true],
   },
@@ -431,10 +436,13 @@ export function createFakePrisma(): FakePrisma {
       ...(model === "session" ? { lastSeenAt: new Date(), revokedAt: null } : {}),
       ...(model === "webhookEvent" ? { receivedAt: new Date(), processedAt: null } : {}),
       ...(model === "payment"
-        ? { qrState: null, qrProofAssetId: null, qrSubmittedAt: null, qrStateVersion: 0, qrVerifyClaimedAt: null, qrVerifyClaimedByDeviceId: null, qrLastCallbackAt: null, qrProofUrl: null, qrReference: null, qrReviewNote: null, qrReviewedAt: null, providerTradeId: null, checkoutUrl: null, paidAt: null, expiresAt: null, alipayAppId: null, alipaySellerId: null, alipayBuyerId: null }
+        ? { qrState: null, qrProofAssetId: null, qrSubmittedAt: null, qrStateVersion: 0, qrVerifyClaimedAt: null, qrVerifyClaimedByDeviceId: null, qrLastCallbackAt: null, qrProofUrl: null, qrReference: null, refundedMinor: 0, method: null, qrReviewNote: null, qrReviewedAt: null, providerTradeId: null, checkoutUrl: null, paidAt: null, expiresAt: null, alipayAppId: null, alipaySellerId: null, alipayBuyerId: null, llxPayOrderNo: null }
         : {}),
       ...(model === "alipayNotifyEvent"
         ? { providerConfigId: null, paymentId: null, notifyType: null, notifyTime: null, tradeStatus: null, outTradeNo: null, tradeNo: null, appId: null, sellerId: null, buyerId: null, totalAmountMinor: null, signatureValid: false, status: "RECEIVED", detail: null, attempts: 1, receivedAt: new Date(), processedAt: null }
+        : {}),
+      ...(model === "llxPayNotifyEvent"
+        ? { providerConfigId: null, paymentId: null, outTradeNo: null, llxMerchantId: null, amountMinor: null, signatureValid: false, status: "RECEIVED", detail: null, attempts: 1, receivedAt: new Date(), processedAt: null }
         : {}),
       ...(model === "qrListenerDevice"
         ? { status: "ACTIVE", secretVersion: 1, createdById: null, lastSeenAt: null, lastCallbackAt: null, rotatedAt: null, revokedAt: null, revokedById: null }

@@ -7,6 +7,7 @@ import { DomainCenter } from "./domain-center";
 import { EnterpriseCenter } from "./enterprise-center";
 import { EpayCenter } from "./epay-center";
 import { MerchantCenter } from "./merchant-center";
+import { LlxPayPanel } from "./llx-pay-panel";
 import { PlatformUsers } from "./platform-users";
 import { PlatformOps } from "./platform-ops";
 import { ProfileSettings, type AdminProfile } from "./profile-settings";
@@ -127,6 +128,20 @@ interface Coupon {
   usedCount: number;
 }
 
+// 订单项快照：当前 GET /v1/admin/orders 只返回 productName/variantName/quantity，
+// 金额与商家归属字段为可选，后端补齐后前端自动展示（见核验弹窗缺字段提示）。
+interface AdminOrderItem {
+  productName: string;
+  variantName: string | null;
+  quantity: number;
+  unitPriceMinor?: number;
+  lineTotalMinor?: number;
+  merchantId?: string | null;
+  merchantName?: string | null;
+  commissionRateBps?: number | null;
+  merchant?: { id?: string; name?: string | null; commissionRateBps?: number | null } | null;
+}
+
 interface AdminOrder {
   id: string;
   orderNo: string;
@@ -134,7 +149,65 @@ interface AdminOrder {
   status: string;
   totalMinor: number;
   currency: string;
-  payments: Array<{ id: string; provider: string; status: string; amountMinor: number; refundedMinor: number }>;
+  // 以下金额拆分当前订单接口未返回，后端补齐后自动展示。
+  subtotalMinor?: number;
+  shippingMinor?: number;
+  discountMinor?: number;
+  taxMinor?: number;
+  couponCode?: string | null;
+  createdAt?: string;
+  expiresAt?: string | null;
+  paidAt?: string | null;
+  items?: AdminOrderItem[];
+  payments: Array<{
+    id: string; provider: string; status: string; amountMinor: number; refundedMinor: number;
+    qrState?: string | null; providerConfigId?: string | null;
+  }>;
+}
+
+// 码支付记录（GET /v1/admin/qr-payments）：order 当前只含
+// orderNo/email/status/totalMinor/currency，金额拆分与商家字段为可选预留。
+interface QrPayment {
+  id: string;
+  orderId?: string;
+  providerConfigId?: string | null;
+  status: string;
+  qrState: string;
+  categoryLabel: string;
+  amountMinor: number;
+  currency: string;
+  qrReference: string | null;
+  providerTradeId: string | null;
+  hasLegacyProofUrl: boolean;
+  hasProof: boolean;
+  duplicateCallbackCount: number;
+  allowedActions: string[];
+  qrSubmittedAt?: string | null;
+  createdAt?: string;
+  latestCallback: { outcome: string; providerTradeId: string | null; receivedAt: string } | null;
+  qrProofAsset: { id: string; status: string } | null;
+  providerConfig?: {
+    id: string; code: string; name: string; type: string;
+    config?: Record<string, unknown> | null;
+  } | null;
+  order: {
+    id?: string; orderNo: string; email: string; status: string;
+    totalMinor?: number; currency?: string;
+    subtotalMinor?: number; shippingMinor?: number; discountMinor?: number; taxMinor?: number;
+    items?: AdminOrderItem[];
+  };
+}
+
+// 已提交凭证、等待总部核验的码支付状态（与后端 review 允许状态一致）。
+const QR_PENDING_STATES = ["USER_SUBMITTED", "VERIFYING", "REVIEW_REQUIRED"];
+function isQrPendingVerify(state: string | null | undefined): boolean {
+  return Boolean(state && QR_PENDING_STATES.includes(state));
+}
+function qrPendingLabel(state: string): string {
+  if (state === "USER_SUBMITTED") return "待核验";
+  if (state === "VERIFYING") return "核验中";
+  if (state === "REVIEW_REQUIRED") return "待人工复核";
+  return statusLabel(state);
 }
 
 interface PaymentProvider {
@@ -444,7 +517,7 @@ const adminNavGroups: AdminNavGroup[] = [
     { id: "procurement", label: "采购与供应商", href: "/platform/procurement", icon: "box" },
   ]},
   { id: "finance", label: "财务", icon: "wallet", items: [
-    { id: "qr-payments", label: "支付管理", href: "/orders/qr-payments", icon: "wallet", note: "码支付 · 网关 · 监听设备" },
+    { id: "qr-payments", label: "支付管理", href: "/orders/qr-payments", icon: "wallet", note: "码支付 · LLX Pay · 网关 · 监听设备" },
     { id: "finance", label: "结算与交易规则", href: "/finance/settlement", icon: "wallet", note: "分销结算 · 运费税费发票" },
     { id: "finance-ledger", label: "财务流水与审批", href: "/platform/finance-ledger", icon: "receipt", note: "流水 · 资金账户 · 审批导出" },
   ]},
@@ -666,7 +739,12 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
   const [coupons, setCoupons] = useState<Coupon[]>([]);
   const [orders, setOrders] = useState<AdminOrder[]>([]);
   const [paymentProviders, setPaymentProviders] = useState<PaymentProvider[]>([]);
-  const [qrPayments, setQrPayments] = useState<Array<{ id: string; status: string; qrState: string; categoryLabel: string; amountMinor: number; currency: string; qrReference: string | null; providerTradeId: string | null; hasLegacyProofUrl: boolean; hasProof: boolean; duplicateCallbackCount: number; allowedActions: string[]; latestCallback: { outcome: string; providerTradeId: string | null; receivedAt: string } | null; qrProofAsset: { id: string; status: string } | null; order: { orderNo: string; email: string; status: string } }>>([]);
+  const [qrPayments, setQrPayments] = useState<QrPayment[]>([]);
+  // 订单列表「核验」弹窗与订单详情弹窗（数据复用已加载的 orders/qrPayments）。
+  const [qrReviewPaymentId, setQrReviewPaymentId] = useState<string | null>(null);
+  const [qrReviewNote, setQrReviewNote] = useState("");
+  const [qrReviewBusy, setQrReviewBusy] = useState(false);
+  const [orderDetailId, setOrderDetailId] = useState<string | null>(null);
   const [qrCategories, setQrCategories] = useState<Array<{ key: string; label: string; count: number }>>([]);
   const [qrCategory, setQrCategory] = useState<string>("");
   const [qrSearchInput, setQrSearchInput] = useState<string>("");
@@ -1670,8 +1748,16 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
   }
 
 
-  async function reviewQrPayment(paymentId: string, action: "APPROVE" | "REJECT" | "MARK_REVIEW" | "REOPEN") {
-    const note = window.prompt(action === "APPROVE" ? "确认到账备注（可选）" : "处理说明（可选）") || undefined;
+  // noteInput 有值时来自核验弹窗的备注框；未传时沿用列表直达按钮的 prompt。
+  async function reviewQrPayment(
+    paymentId: string,
+    action: "APPROVE" | "REJECT" | "MARK_REVIEW" | "REOPEN",
+    noteInput?: string,
+  ) {
+    const note = noteInput !== undefined
+      ? noteInput.trim() || undefined
+      : window.prompt(action === "APPROVE" ? "确认到账备注（可选）" : "处理说明（可选）") || undefined;
+    setQrReviewBusy(true);
     try {
       await api(`/v1/admin/qr-payments/${paymentId}/review`, {
         method: "POST",
@@ -1683,10 +1769,20 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
           : action === "MARK_REVIEW" ? "已转人工复核。"
           : "已重开人工复核。",
       );
+      setQrReviewPaymentId(null);
+      setQrReviewNote("");
       await load();
     } catch (reviewError) {
       setError(reviewError instanceof Error ? reviewError.message : "审核码支付失败");
+    } finally {
+      setQrReviewBusy(false);
     }
+  }
+
+  function openQrReview(paymentId: string) {
+    setQrReviewNote("");
+    setOrderDetailId(null);
+    setQrReviewPaymentId(paymentId);
   }
 
   async function viewQrProof(paymentId: string, orderNo: string) {
@@ -2755,6 +2851,83 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
   const permissions = me.tenantMember?.permissions ?? [];
   const platformPermissions = me.platformAdmin?.permissions ?? [];
 
+  // ---- 码支付待核验与订单的关联（订单列表标记/核验入口/详情共用）----
+  // qrPayments 由 finance.read 加载（订单页与财务页同一份数据）；
+  // 同一订单多笔时优先展示待核验的那笔。
+  const qrPaymentByOrderNo = new Map<string, QrPayment>();
+  for (const payment of qrPayments) {
+    const existing = qrPaymentByOrderNo.get(payment.order.orderNo);
+    if (!existing || (isQrPendingVerify(payment.qrState) && !isQrPendingVerify(existing.qrState))) {
+      qrPaymentByOrderNo.set(payment.order.orderNo, payment);
+    }
+  }
+  const pendingQrPayments = qrPayments.filter((payment) => isQrPendingVerify(payment.qrState));
+  const qrReviewPayment = qrReviewPaymentId
+    ? qrPayments.find((payment) => payment.id === qrReviewPaymentId) ?? null
+    : null;
+  const qrReviewOrder = qrReviewPayment
+    ? orders.find((order) => order.orderNo === qrReviewPayment.order.orderNo) ?? null
+    : null;
+  const orderDetail = orderDetailId ? orders.find((order) => order.id === orderDetailId) ?? null : null;
+  const orderDetailQr = orderDetail ? qrPaymentByOrderNo.get(orderDetail.orderNo) ?? null : null;
+
+  // 收款归属：码支付收款码为平台总部配置，账户名取网关配置 accountName，
+  // 接口未返回时如实标注，不写死任何账户名。
+  const receivingAccountLabel = (payment: QrPayment): string => {
+    const provider = paymentProviders.find((item) => item.id === payment.providerConfigId)
+      ?? (payment.providerConfig
+        ? paymentProviders.find((item) => item.id === payment.providerConfig?.id)
+        : undefined);
+    const accountName = String(
+      provider?.config?.accountName ?? payment.providerConfig?.config?.accountName ?? "",
+    ).trim();
+    if (accountName) return `${accountName}（平台总部收款）`;
+    const providerName = provider?.name ?? payment.providerConfig?.name;
+    return providerName
+      ? `${providerName}（平台总部收款，接口未返回账户名）`
+      : "平台总部收款账户（接口未返回账户名）";
+  };
+
+  // 金额拆分与商家归属：只展示接口已返回字段；缺失项返回 null，
+  // 由弹窗统一提示「接口未返回」，不按总额猜测拆分。
+  const ownershipSummary = (order: AdminOrder | null, payment: QrPayment | null) => {
+    const items = order?.items ?? payment?.order.items ?? [];
+    const itemLineTotal = items.length && items.every((item) => typeof item.lineTotalMinor === "number")
+      ? items.reduce((sum, item) => sum + (item.lineTotalMinor ?? 0), 0)
+      : null;
+    const goodsMinor = order?.subtotalMinor ?? payment?.order.subtotalMinor ?? itemLineTotal;
+    const shippingMinor = order?.shippingMinor ?? payment?.order.shippingMinor ?? null;
+    const discountMinor = order?.discountMinor ?? payment?.order.discountMinor ?? null;
+    const taxMinor = order?.taxMinor ?? payment?.order.taxMinor ?? null;
+    const merchantGroups = new Map<string, { name: string; goodsMinor: number | null; rateBps: number | null }>();
+    for (const item of items) {
+      const name = item.merchantName ?? item.merchant?.name ?? null;
+      if (!name) continue;
+      const group = merchantGroups.get(name) ?? { name, goodsMinor: 0, rateBps: null };
+      group.goodsMinor = group.goodsMinor !== null && typeof item.lineTotalMinor === "number"
+        ? group.goodsMinor + item.lineTotalMinor
+        : null;
+      group.rateBps = item.commissionRateBps ?? item.merchant?.commissionRateBps ?? group.rateBps;
+      merchantGroups.set(name, group);
+    }
+    const merchants = [...merchantGroups.values()].map((group) => {
+      // 佣金口径与后端结算一致：商家商品金额 × 佣金率，向下取整到分。
+      const commissionMinor = group.goodsMinor !== null && group.rateBps !== null
+        ? Math.floor((group.goodsMinor * group.rateBps) / 10000)
+        : null;
+      return {
+        ...group,
+        commissionMinor,
+        settlementMinor: commissionMinor !== null && group.goodsMinor !== null
+          ? group.goodsMinor - commissionMinor
+          : null,
+      };
+    });
+    return { items, goodsMinor, shippingMinor, discountMinor, taxMinor, merchants };
+  };
+  const moneyText = (minor: number | null | undefined, currency = "CNY") =>
+    minor === null || minor === undefined ? "—（接口未返回）" : formatMoney(minor, currency, locale);
+
   // ---- 首页概览数据（全部来自现有接口已加载数据，无数据时为 0 / 暂无）----
   // analytics: GET /v1/admin/analytics?days=N（summary/trend/orderStatuses/topProducts/lowStock）
   // orders: GET /v1/admin/orders；tenants: GET /v1/platform/tenants 或 /v1/store-applications/mine（仅 ACTIVE）
@@ -3535,31 +3708,56 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
         {section === "orders" && permissions.includes("orders.read") && showFeature("order-list") ? (
           <section className="card">
             <h2 id="order-list">{tr("orders.list")}</h2>
+            {permissions.includes("finance.read") && pendingQrPayments.length > 0 ? (
+              <div className="pending-verify-banner" role="status">
+                <strong>有 {pendingQrPayments.length} 笔码支付凭证待核验</strong>
+                <span>已提交付款凭证的订单在下方以「待核验」标记，点「核验」查看截图并确认到账或驳回；也可到支付管理统一处理。</span>
+                <Link className="button button-secondary button-small" href="/orders/qr-payments">支付管理</Link>
+              </div>
+            ) : null}
             {permissions.includes("orders.manage") ? (
               <button className="button button-secondary" onClick={() => void expireOrders()}>{tr("orders.expirePending")}</button>
             ) : null}
             <ul className="list">
-              {orders.map((order) => (
-                <li key={order.id}>
+              {orders.map((order) => {
+                const qrPayment = qrPaymentByOrderNo.get(order.orderNo) ?? null;
+                const pendingVerify = qrPayment !== null && isQrPendingVerify(qrPayment.qrState);
+                return (
+                <li key={order.id} className={pendingVerify ? "order-pending-verify" : undefined}>
                   <div>
                     <strong>{order.orderNo}</strong>
+                    {pendingVerify && qrPayment ? (
+                      <span className="status status-pending-verify">{qrPendingLabel(qrPayment.qrState)}</span>
+                    ) : null}
                     <small>{order.email} · ¥{(order.totalMinor / 100).toFixed(2)} · {statusLabel(order.status, locale)}</small>
-                    {permissions.includes("orders.manage") ? (
-                      <div className="inline-actions">
+                    {pendingVerify && qrPayment ? (
+                      <small>
+                        码支付凭证已提交，等待核验 · 自报流水/备注：{qrPayment.qrReference?.trim() ? qrPayment.qrReference : "未填写"}
+                        {qrPayment.qrSubmittedAt ? ` · 提交于 ${formatDateTime(qrPayment.qrSubmittedAt, locale, timezone)}` : ""}
+                      </small>
+                    ) : null}
+                    <div className="inline-actions">
+                      {pendingVerify && qrPayment && permissions.includes("finance.read") ? (
+                        <button type="button" className="button-verify" onClick={() => openQrReview(qrPayment.id)}>核验</button>
+                      ) : null}
+                      <button type="button" onClick={() => setOrderDetailId(order.id)}>订单详情</button>
+                      {permissions.includes("orders.manage") ? (<>
                         {order.status === "PAID" ? <button onClick={() => void updateOrderStatus(order.id, "PROCESSING")}>{tr("orders.startProcessing")}</button> : null}
                         {order.status === "PROCESSING" || order.status === "PAID" ? <button onClick={() => void updateOrderStatus(order.id, "FULFILLED")}>{tr("orders.markFulfilled")}</button> : null}
-                        {order.status === "PENDING_PAYMENT" ? <button onClick={() => void updateOrderStatus(order.id, "CANCELLED")}>{tr("common.cancel")}</button> : null}
+                        {/* 已提交凭证待核验时不直接取消订单：先核验确认到账或驳回凭证，避免已付款订单被误取消。 */}
+                        {order.status === "PENDING_PAYMENT" && !pendingVerify ? <button onClick={() => void updateOrderStatus(order.id, "CANCELLED")}>{tr("common.cancel")}</button> : null}
                         {["PAID", "PROCESSING", "FULFILLED"].includes(order.status) ? <button onClick={() => void sendSuccessEmail(order.id)}>{tr("orders.sendSuccessEmail")}</button> : null}
                         {["PAID", "PROCESSING"].includes(order.status) ? <button onClick={() => void refulfillOrder(order.id)}>{tr("orders.refulfill")}</button> : null}
                         {order.payments.filter((payment) => payment.status === "PAID" || payment.status === "PARTIALLY_REFUNDED").map((payment) => (
                           <button key={payment.id} onClick={() => void refundPayment(payment.id)}>{tr("orders.fullRefund")}</button>
                         ))}
-                      </div>
-                    ) : null}
+                      </>) : null}
+                    </div>
                   </div>
                   <StatusBadge status={order.status} />
                 </li>
-              ))}
+                );
+              })}
             </ul>
           </section>
         ) : null}
@@ -3587,11 +3785,18 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
             {qrPayments.length === 0 ? <p className="muted">{tr("payment.noQrRecords")}</p> : (
               <ul className="list">
                 {qrPayments.map((payment) => (
-                  <li key={payment.id}>
+                  <li key={payment.id} className={isQrPendingVerify(payment.qrState) ? "order-pending-verify" : undefined}>
                     <div>
                       <strong>{payment.order.orderNo} · ¥{(payment.amountMinor / 100).toFixed(2)}</strong>
-                      <small>{payment.order.email} · 自报流水：{payment.qrReference ?? "未提交"} · 渠道流水：{payment.providerTradeId ?? "无"}{payment.qrProofAsset ? " · 已上传私有截图" : payment.hasLegacyProofUrl ? " · 历史外部截图链接" : " · 无截图"}{payment.duplicateCallbackCount > 0 ? ` · 重复回调 ${payment.duplicateCallbackCount} 次` : ""}{payment.latestCallback ? ` · 最近回调：${statusLabel(payment.latestCallback.outcome, locale)} ${formatDateTime(payment.latestCallback.receivedAt, locale, timezone)}` : ""}</small>
+                      {isQrPendingVerify(payment.qrState) ? (
+                        <span className="status status-pending-verify">{qrPendingLabel(payment.qrState)}</span>
+                      ) : null}
+                      <small>{payment.order.email} · 自报流水/备注：{payment.qrReference?.trim() ? payment.qrReference : "未填写"} · 渠道流水：{payment.providerTradeId ?? "无"}{payment.qrProofAsset ? " · 已上传私有截图" : payment.hasLegacyProofUrl ? " · 历史外部截图链接" : " · 无截图"}{payment.duplicateCallbackCount > 0 ? ` · 重复回调 ${payment.duplicateCallbackCount} 次` : ""}{payment.latestCallback ? ` · 最近回调：${statusLabel(payment.latestCallback.outcome, locale)} ${formatDateTime(payment.latestCallback.receivedAt, locale, timezone)}` : ""}</small>
+                      <small>收款账户：{receivingAccountLabel(payment)}</small>
                       <div className="inline-actions">
+                        {isQrPendingVerify(payment.qrState) ? (
+                          <button type="button" className="button-verify" onClick={() => openQrReview(payment.id)}>核验</button>
+                        ) : null}
                         {payment.allowedActions.includes("APPROVE") ? (
                           <button onClick={() => void reviewQrPayment(payment.id, "APPROVE")}>确认到账</button>
                         ) : null}
@@ -3604,7 +3809,7 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
                         {payment.allowedActions.includes("REOPEN") ? (
                           <button onClick={() => void reviewQrPayment(payment.id, "REOPEN")}>重新开放</button>
                         ) : null}
-                        {payment.hasProof ? (
+                        {payment.hasProof || payment.qrProofAsset || payment.hasLegacyProofUrl ? (
                           <button onClick={() => void viewQrProof(payment.id, payment.order.orderNo)}>查看截图</button>
                         ) : null}
                         <button onClick={() => void viewQrDetail(payment.id)}>{qrDetail?.paymentId === payment.id ? "收起流水与回调" : "查看流水与回调"}</button>
@@ -3626,17 +3831,6 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
               </ul>
             )}
             </>) : null}
-            {qrProofPreview ? (
-              <AdminDialog title="付款截图" description={`订单 ${qrProofPreview.orderNo}`} onClose={() => setQrProofPreview(null)}>
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  src={qrProofPreview.url}
-                  alt={`订单 ${qrProofPreview.orderNo} 付款截图`}
-                  style={{ display: "block", width: "100%", maxHeight: "70dvh", objectFit: "contain", borderRadius: 8 }}
-                  onError={() => { setQrProofPreview(null); setError("付款截图加载失败，链接可能已失效；请让客户重新上传付款截图"); }}
-                />
-              </AdminDialog>
-            ) : null}
             <h2 id="qr-listener-devices">扫码监听设备</h2>
             <p className="muted">注册后把一次性显示的设备ID、keyId、密钥填到 Windows 监听程序的“绑定监听设备”页，服务端地址填本站域名。每台设备独立密钥，撤销后立即失效。</p>
             {qrDeviceSecret ? <pre className="muted" style={{ whiteSpace: "pre-wrap", wordBreak: "break-all" }}>{qrDeviceSecret}</pre> : null}
@@ -3688,8 +3882,12 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
             )}
             {showFeature("payment-gateways", "qr-payments") ? (<>
             <h2 id="payment-gateways">{tr("payment.gateways")}</h2>
+            <LlxPayPanel
+              request={api}
+              canManage={permissions.includes("settings.manage") || permissions.includes("finance.manage")}
+            />
             <div className="stack">
-              {paymentProviders.map((provider) => {
+              {paymentProviders.filter((provider) => provider.type !== "LLX_PAY" && provider.code !== "llx-pay").map((provider) => {
                 const cfg = provider.config ?? {};
                 return (
                   <form className="compact-form" key={provider.id} onSubmit={(event) => void updatePaymentProvider(event, provider)}>
@@ -4972,6 +5170,229 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
         ) : null}
       </div>
       </div>
+      {/* 码支付核验弹窗：订单列表/支付管理/订单详情共用，复用 review 接口与截图预览。
+          处理权限由后端 allowedActions（finance.manage）控制，无权限只读。 */}
+      {qrReviewPayment ? (() => {
+        const summary = ownershipSummary(qrReviewOrder, qrReviewPayment);
+        const currency = qrReviewPayment.currency || qrReviewOrder?.currency || "CNY";
+        const hasMissingFields = summary.goodsMinor === null
+          || summary.shippingMinor === null
+          || summary.merchants.length === 0;
+        return (
+          <AdminDialog
+            title="码支付核验"
+            description={`订单 ${qrReviewPayment.order.orderNo} · ${qrPendingLabel(qrReviewPayment.qrState)}`}
+            onClose={() => { if (!qrReviewBusy) setQrReviewPaymentId(null); }}
+          >
+            <dl className="finance-rows">
+              <div><dt>订单状态</dt><dd>{statusLabel(qrReviewOrder?.status ?? qrReviewPayment.order.status, locale)}</dd></div>
+              <div><dt>支付金额</dt><dd>{formatMoney(qrReviewPayment.amountMinor, currency, locale)}</dd></div>
+              <div><dt>订单总额</dt><dd>{moneyText(qrReviewOrder?.totalMinor ?? qrReviewPayment.order.totalMinor ?? null, currency)}</dd></div>
+              <div><dt>收款账户</dt><dd>{receivingAccountLabel(qrReviewPayment)}</dd></div>
+              <div><dt>商品金额</dt><dd>{moneyText(summary.goodsMinor, currency)}</dd></div>
+              <div><dt>运费</dt><dd>{moneyText(summary.shippingMinor, currency)}</dd></div>
+              {summary.discountMinor !== null && summary.discountMinor > 0 ? (
+                <div><dt>优惠</dt><dd>-{formatMoney(summary.discountMinor, currency, locale)}</dd></div>
+              ) : null}
+              {summary.taxMinor !== null && summary.taxMinor > 0 ? (
+                <div><dt>税费</dt><dd>{formatMoney(summary.taxMinor, currency, locale)}</dd></div>
+              ) : null}
+              <div>
+                <dt>商家归属</dt>
+                <dd>{summary.merchants.length ? summary.merchants.map((merchant) => merchant.name).join("、") : "—（接口未返回）"}</dd>
+              </div>
+              {summary.merchants.map((merchant) => (
+                <div key={merchant.name}>
+                  <dt>{merchant.name} 佣金/预计结算</dt>
+                  <dd>
+                    {merchant.rateBps === null
+                      ? "佣金率 —（接口未返回）"
+                      : `佣金率 ${(merchant.rateBps / 100).toFixed(2).replace(/\.?0+$/, "")}%`}
+                    {merchant.commissionMinor !== null && merchant.settlementMinor !== null
+                      ? ` · 预计佣金 ${formatMoney(merchant.commissionMinor, currency, locale)} · 预计结算 ${formatMoney(merchant.settlementMinor, currency, locale)}（商品金额扣佣金）`
+                      : " · 预计结算 —（接口未返回商家商品金额）"}
+                  </dd>
+                </div>
+              ))}
+              <div><dt>自报流水/备注</dt><dd>{qrReviewPayment.qrReference?.trim() ? qrReviewPayment.qrReference : "未填写"}</dd></div>
+              <div><dt>渠道流水</dt><dd>{qrReviewPayment.providerTradeId ?? "无"}</dd></div>
+              {qrReviewPayment.qrSubmittedAt ? (
+                <div><dt>凭证提交时间</dt><dd>{formatDateTime(qrReviewPayment.qrSubmittedAt, locale, timezone)}</dd></div>
+              ) : null}
+              <div>
+                <dt>付款截图</dt>
+                <dd>{qrReviewPayment.hasProof || qrReviewPayment.qrProofAsset || qrReviewPayment.hasLegacyProofUrl ? "已上传" : "无截图"}</dd>
+              </div>
+            </dl>
+            {summary.items.length ? (
+              <ul className="list">
+                {summary.items.map((item, index) => (
+                  <li key={`${item.productName}-${index}`}>
+                    <div>
+                      <strong>{item.productName}{item.variantName ? ` · ${item.variantName}` : ""}</strong>
+                      <small>
+                        数量 {item.quantity}
+                        {typeof item.unitPriceMinor === "number" ? ` · 单价 ${formatMoney(item.unitPriceMinor, currency, locale)}` : ""}
+                        {typeof item.lineTotalMinor === "number" ? ` · 小计 ${formatMoney(item.lineTotalMinor, currency, locale)}` : " · 金额接口未返回"}
+                        {(item.merchantName ?? item.merchant?.name) ? ` · 商家 ${item.merchantName ?? item.merchant?.name}` : ""}
+                      </small>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+            {hasMissingFields ? (
+              <p className="muted">商品金额/运费拆分或商家佣金字段接口未返回，上方以「—」标注；确认到账前请按订单总额、付款截图与自报流水核对。</p>
+            ) : null}
+            {qrReviewPayment.hasProof || qrReviewPayment.qrProofAsset || qrReviewPayment.hasLegacyProofUrl ? (
+              <div className="inline-actions">
+                <button type="button" onClick={() => void viewQrProof(qrReviewPayment.id, qrReviewPayment.order.orderNo)}>查看付款截图</button>
+              </div>
+            ) : null}
+            {qrReviewPayment.allowedActions.length === 0 ? (
+              <p className="muted">{tr("payment.readonlyHint")}</p>
+            ) : (
+              <label>处理备注（可选）
+                <textarea
+                  value={qrReviewNote}
+                  onChange={(event) => setQrReviewNote(event.target.value)}
+                  maxLength={500}
+                  rows={2}
+                  placeholder="确认到账或驳回说明"
+                />
+              </label>
+            )}
+            <div className="dialog-actions">
+              <button type="button" className="button button-secondary" disabled={qrReviewBusy} onClick={() => setQrReviewPaymentId(null)}>关闭</button>
+              {qrReviewPayment.allowedActions.includes("MARK_REVIEW") ? (
+                <button type="button" className="button button-secondary" disabled={qrReviewBusy} onClick={() => void reviewQrPayment(qrReviewPayment.id, "MARK_REVIEW", qrReviewNote)}>转人工复核</button>
+              ) : null}
+              {qrReviewPayment.allowedActions.includes("REJECT") ? (
+                <button type="button" className="button button-danger" disabled={qrReviewBusy} onClick={() => void reviewQrPayment(qrReviewPayment.id, "REJECT", qrReviewNote)}>驳回凭证</button>
+              ) : null}
+              {qrReviewPayment.allowedActions.includes("APPROVE") ? (
+                <button type="button" className="button button-primary" disabled={qrReviewBusy} onClick={() => void reviewQrPayment(qrReviewPayment.id, "APPROVE", qrReviewNote)}>确认到账</button>
+              ) : null}
+            </div>
+          </AdminDialog>
+        );
+      })() : null}
+
+      {/* 订单详情弹窗：订单项快照、金额拆分、收款归属与待核验入口。 */}
+      {orderDetail ? (() => {
+        const summary = ownershipSummary(orderDetail, orderDetailQr);
+        const pendingVerify = orderDetailQr !== null && isQrPendingVerify(orderDetailQr.qrState);
+        return (
+          <AdminDialog
+            title="订单详情"
+            description={`订单 ${orderDetail.orderNo} · ${statusLabel(orderDetail.status, locale)}`}
+            onClose={() => setOrderDetailId(null)}
+          >
+            {pendingVerify && orderDetailQr ? (
+              <div className="pending-verify-banner" role="status">
+                <strong>码支付凭证{qrPendingLabel(orderDetailQr.qrState)}</strong>
+                <span>客户已提交付款凭证，确认到账后订单才进入履约。</span>
+                {permissions.includes("finance.read") ? (
+                  <button type="button" className="button-verify" onClick={() => openQrReview(orderDetailQr.id)}>核验</button>
+                ) : null}
+              </div>
+            ) : null}
+            <dl className="finance-rows">
+              <div><dt>客户邮箱</dt><dd>{orderDetail.email}</dd></div>
+              <div><dt>订单总额</dt><dd>{formatMoney(orderDetail.totalMinor, orderDetail.currency, locale)}</dd></div>
+              <div><dt>商品金额</dt><dd>{moneyText(summary.goodsMinor, orderDetail.currency)}</dd></div>
+              <div><dt>运费</dt><dd>{moneyText(summary.shippingMinor, orderDetail.currency)}</dd></div>
+              {summary.discountMinor !== null && summary.discountMinor > 0 ? (
+                <div><dt>优惠</dt><dd>-{formatMoney(summary.discountMinor, orderDetail.currency, locale)}</dd></div>
+              ) : null}
+              {summary.taxMinor !== null && summary.taxMinor > 0 ? (
+                <div><dt>税费</dt><dd>{formatMoney(summary.taxMinor, orderDetail.currency, locale)}</dd></div>
+              ) : null}
+              {orderDetailQr ? (
+                <div><dt>收款账户</dt><dd>{receivingAccountLabel(orderDetailQr)}</dd></div>
+              ) : null}
+              <div>
+                <dt>商家归属</dt>
+                <dd>{summary.merchants.length ? summary.merchants.map((merchant) => merchant.name).join("、") : "—（接口未返回）"}</dd>
+              </div>
+              {summary.merchants.map((merchant) => (
+                <div key={merchant.name}>
+                  <dt>{merchant.name} 佣金/预计结算</dt>
+                  <dd>
+                    {merchant.rateBps === null
+                      ? "佣金率 —（接口未返回）"
+                      : `佣金率 ${(merchant.rateBps / 100).toFixed(2).replace(/\.?0+$/, "")}%`}
+                    {merchant.commissionMinor !== null && merchant.settlementMinor !== null
+                      ? ` · 预计佣金 ${formatMoney(merchant.commissionMinor, orderDetail.currency, locale)} · 预计结算 ${formatMoney(merchant.settlementMinor, orderDetail.currency, locale)}（商品金额扣佣金）`
+                      : " · 预计结算 —（接口未返回商家商品金额）"}
+                  </dd>
+                </div>
+              ))}
+              {orderDetail.createdAt ? (
+                <div><dt>下单时间</dt><dd>{formatDateTime(orderDetail.createdAt, locale, timezone)}</dd></div>
+              ) : null}
+              {orderDetailQr ? (
+                <div><dt>码支付状态</dt><dd>{qrPendingLabel(orderDetailQr.qrState)}</dd></div>
+              ) : null}
+            </dl>
+            {summary.items.length ? (
+              <ul className="list">
+                {summary.items.map((item, index) => (
+                  <li key={`${item.productName}-${index}`}>
+                    <div>
+                      <strong>{item.productName}{item.variantName ? ` · ${item.variantName}` : ""}</strong>
+                      <small>
+                        数量 {item.quantity}
+                        {typeof item.unitPriceMinor === "number" ? ` · 单价 ${formatMoney(item.unitPriceMinor, orderDetail.currency, locale)}` : ""}
+                        {typeof item.lineTotalMinor === "number" ? ` · 小计 ${formatMoney(item.lineTotalMinor, orderDetail.currency, locale)}` : " · 金额接口未返回"}
+                        {(item.merchantName ?? item.merchant?.name) ? ` · 商家 ${item.merchantName ?? item.merchant?.name}` : ""}
+                      </small>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="muted">订单项接口未返回。</p>
+            )}
+            {orderDetail.payments.length ? (
+              <ul className="list">
+                {orderDetail.payments.map((payment) => (
+                  <li key={payment.id}>
+                    <div>
+                      <strong>{payment.provider} · {formatMoney(payment.amountMinor, orderDetail.currency, locale)}</strong>
+                      <small>
+                        {statusLabel(payment.status, locale)}
+                        {payment.qrState ? ` · 码支付 ${qrPendingLabel(payment.qrState)}` : ""}
+                        {payment.refundedMinor > 0 ? ` · 已退款 ${formatMoney(payment.refundedMinor, orderDetail.currency, locale)}` : ""}
+                      </small>
+                    </div>
+                    <StatusBadge status={payment.status} />
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+            <div className="dialog-actions">
+              <button type="button" className="button button-secondary" onClick={() => setOrderDetailId(null)}>关闭</button>
+              {pendingVerify && orderDetailQr && permissions.includes("finance.read") ? (
+                <button type="button" className="button button-primary" onClick={() => openQrReview(orderDetailQr.id)}>核验码支付凭证</button>
+              ) : null}
+            </div>
+          </AdminDialog>
+        );
+      })() : null}
+
+      {/* 付款截图预览：全局渲染，订单列表核验弹窗内也可打开。 */}
+      {qrProofPreview ? (
+        <AdminDialog title="付款截图" description={`订单 ${qrProofPreview.orderNo}`} onClose={() => setQrProofPreview(null)}>
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={qrProofPreview.url}
+            alt={`订单 ${qrProofPreview.orderNo} 付款截图`}
+            style={{ display: "block", width: "100%", maxHeight: "70dvh", objectFit: "contain", borderRadius: 8 }}
+            onError={() => { setQrProofPreview(null); setError("付款截图加载失败，链接可能已失效；请让客户重新上传付款截图"); }}
+          />
+        </AdminDialog>
+      ) : null}
     </main>
   );
 }

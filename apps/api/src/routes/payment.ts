@@ -30,7 +30,10 @@ import {
   assertProviderEnableAllowed,
   canonicalJson,
   integrationInfoFor,
+  LLX_PAY_PROVIDER_CODE,
+  LlxPayPaymentAdapter,
   parseAlipayProviderConfig,
+  parseLlxPayProviderConfig,
   providerConfigRecord,
   type MockPaymentAdapter,
   type PaymentWebhookPayload,
@@ -51,6 +54,13 @@ import {
   syncRefund,
 } from "../refund-service.js";
 import { decryptSecret, encryptSecret } from "../secret.js";
+import {
+  LLX_PAY_NOTIFY_PATH,
+  llxPayStatus,
+  processLlxPayNotify,
+  provisionTenantLlxPay,
+  queryAndCorrectLlxPayPayment,
+} from "../llx-pay-service.js";
 import { decodeDeliveryContent, processPaidOrderFulfillment } from "../fulfillment-service.js";
 import { processResellerOrder } from "../reseller-service.js";
 import { resolveTenant } from "../tenant.js";
@@ -121,7 +131,7 @@ const webhookSchema = z.object({
 const providerSchema = z.object({
   code: z.string().trim().toLowerCase().regex(/^[a-z0-9][a-z0-9_-]{1,62}$/),
   name: z.string().trim().min(1).max(120),
-  type: z.enum(["MOCK", "EPAY", "QR_CODE", "ALIPAY", "WECHAT_PAY"]),
+  type: z.enum(["MOCK", "EPAY", "QR_CODE", "ALIPAY", "WECHAT_PAY", "LLX_PAY"]),
   enabled: z.boolean().default(false),
   merchantId: z.string().trim().max(160).nullable().optional(),
   secret: z.string().min(1).max(500).optional(),
@@ -807,12 +817,30 @@ function alipayProviderSettings(provider: PaymentProviderConfig): AlipayProvider
 
 /** config JSON 会在后台回显，应用私钥绝不能写进 config，只能走密钥字段。 */
 function assertNoPrivateKeyInConfig(type: string, config: unknown): void {
-  if (type !== "ALIPAY") return;
   const cfg = providerConfigRecord(config);
-  for (const key of ["privateKey", "appPrivateKey", "private_key", "app_private_key"]) {
-    if (typeof cfg[key] === "string" && cfg[key].trim()) {
-      throw badRequest("支付宝应用私钥不能写入 config，请填入密钥字段（加密存储、不回显）");
+  if (type === "ALIPAY") {
+    for (const key of ["privateKey", "appPrivateKey", "private_key", "app_private_key"]) {
+      if (typeof cfg[key] === "string" && cfg[key].trim()) {
+        throw badRequest("支付宝应用私钥不能写入 config，请填入密钥字段（加密存储、不回显）");
+      }
     }
+  }
+  if (type === "LLX_PAY") {
+    for (const key of ["secret", "apiSecret", "api_secret", "provisionToken"]) {
+      if (typeof cfg[key] === "string" && cfg[key].trim()) {
+        throw badRequest("LLX Pay API secret 不能写入 config，请填入密钥字段（加密存储、不回显）");
+      }
+    }
+  }
+}
+
+/** LLX Pay 网关 code 固定 llx-pay（每租户一个商户映射），防多网关口径漂移。 */
+function assertLlxPayProviderCode(type: string, code: string): void {
+  if (type === "LLX_PAY" && code !== LLX_PAY_PROVIDER_CODE) {
+    throw badRequest(`LLX Pay 网关 code 固定为 ${LLX_PAY_PROVIDER_CODE}`);
+  }
+  if (type !== "LLX_PAY" && code === LLX_PAY_PROVIDER_CODE) {
+    throw badRequest(`code ${LLX_PAY_PROVIDER_CODE} 保留给 LLX Pay 网关`);
   }
 }
 
@@ -1418,6 +1446,7 @@ export function registerPaymentRoutes(
         const integration = integrationInfoFor(provider.type, provider.config, config.nodeEnv, {
           merchantId: provider.merchantId,
           hasSecret: Boolean(provider.encryptedSecret),
+          llxpApiBaseUrl: config.llxpApiBaseUrl,
         });
         return {
           code: provider.code,
@@ -1433,6 +1462,9 @@ export function registerPaymentRoutes(
           realIntegration: integration.realIntegration,
           alipayProduct: integration.mode === "REAL" ? integration.product ?? null : null,
           alipayEnvironment: integration.mode === "REAL" ? integration.environment ?? null : null,
+          // LLX Pay 模式随支付方式下发：TEST 时 simulated=true，
+          // 结算页据此标注测试通道；配置不完整为 BLOCKED 已被过滤。
+          llxPayMode: provider.type === "LLX_PAY" ? integration.llxPayMode ?? null : null,
         };
       })
       // BLOCKED 网关（真实联调未完成）与生产环境的测试支付不对客户展示。
@@ -1444,7 +1476,7 @@ export function registerPaymentRoutes(
         qrCodeUrl: null, qrInstructions: null, accountName: null,
         integrationMode: "SIMULATED" as const, simulated: true,
         realIntegration: "NOT_APPLICABLE" as const,
-        alipayProduct: null, alipayEnvironment: null,
+        alipayProduct: null, alipayEnvironment: null, llxPayMode: null,
       });
     }
     return { items };
@@ -1543,6 +1575,7 @@ export function registerPaymentRoutes(
         integrationMode: adapter.integration.mode,
         product: adapter.integration.product ?? null,
         environment: adapter.integration.environment ?? null,
+        llxPayMode: adapter.integration.llxPayMode ?? null,
         qrCode:
           adapter.integration.mode === "REAL" && adapter.integration.product === "precreate"
             ? existing.checkoutUrl
@@ -1555,6 +1588,23 @@ export function registerPaymentRoutes(
     // 回订单页，外部 returnUrl 只允许店铺域名或前台域名，防开放重定向。
     let notifyUrl = `/v1/payments/webhooks/${provider.id}`;
     let returnUrl = body.returnUrl;
+    if (provider.type === "LLX_PAY") {
+      // LLX Pay 通知必须落在店铺域名下才能解析租户；同步返回默认
+      // 回订单页，外部 returnUrl 只允许店铺域名或前台域名。
+      const origin = `${req.protocol}://${req.hostname}`;
+      notifyUrl = `${origin}${LLX_PAY_NOTIFY_PATH}`;
+      if (returnUrl) {
+        const returnHost = new URL(returnUrl).hostname;
+        const storefrontHost = (() => {
+          try { return new URL(config.publicStorefrontUrl).hostname; } catch { return null; }
+        })();
+        if (![req.hostname, storefrontHost].includes(returnHost)) {
+          throw badRequest("LLX Pay 同步返回地址域名不属于本店铺");
+        }
+      } else {
+        returnUrl = `${origin}/orders/${encodeURIComponent(refreshed.order.orderNo)}`;
+      }
+    }
     if (provider.type === "ALIPAY" && adapter.integration.mode === "REAL") {
       const alipayConfig = parseAlipayProviderConfig(provider.config, provider.merchantId);
       const origin = `${req.protocol}://${req.hostname}`;
@@ -1582,7 +1632,14 @@ export function registerPaymentRoutes(
           orderId: refreshed.order.id,
           providerConfigId: provider!.id,
           provider: provider!.code,
-          method: body.method,
+          // LLX Pay TEST 支付单以 method=llx-pay-test 隔离标记；
+          // PROD 记录支付方式（alipay/wxpay）。
+          method:
+            provider!.type === "LLX_PAY"
+              ? adapter.integration.llxPayMode === "TEST"
+                ? "llx-pay-test"
+                : (body.method ?? "alipay")
+              : body.method,
           amountMinor: refreshed.order.totalMinor,
           currency: refreshed.order.currency,
           status: "PENDING",
@@ -1611,6 +1668,7 @@ export function registerPaymentRoutes(
             providerTradeId: result.providerTradeId,
             checkoutUrl: result.checkoutUrl,
             expiresAt: result.expiresAt,
+            llxPayOrderNo: result.providerOrderNo ?? undefined,
           },
         });
         await tx.paymentLog.create({
@@ -1632,6 +1690,7 @@ export function registerPaymentRoutes(
         qrCode: result.qrCode ?? null,
         product: result.product ?? null,
         environment: result.environment ?? null,
+        llxPayMode: result.llxPayMode ?? null,
       });
     } catch (error) {
       // 下单超时/结果未知：支付单保持 PENDING 待查单对账，不误标失败；
@@ -1889,6 +1948,48 @@ export function registerPaymentRoutes(
     },
   );
 
+  // LLX Pay 支付成功通知：JSON 接收，原始报文验签（nonce=order_no），
+  // 幂等入账后回纯文本 success；租户由通知域名解析，notify_url 为
+  // 店铺域名下本路径。TEST 模式只置支付单 PAID（隔离口径见
+  // llx-pay-service），不履约；PROD 入账后走现有履约。
+  app.post(
+    LLX_PAY_NOTIFY_PATH,
+    { config: { rateLimit: { max: 120, timeWindow: "1 minute" } } },
+    async (req, reply) => {
+      const text = (body: string, status = 200) =>
+        reply.code(status).type("text/plain; charset=utf-8").send(body);
+      let tenant: Tenant;
+      try {
+        tenant = await resolveTenant(req, prisma, config);
+      } catch {
+        return text("fail", 404);
+      }
+      const rawBodyValue = (req as unknown as { rawBody?: unknown }).rawBody;
+      const rawBody =
+        typeof rawBodyValue === "string" ? rawBodyValue : JSON.stringify(req.body ?? {});
+      const timestamp = req.headers["x-llxp-timestamp"];
+      const signature = req.headers["x-llxp-sign"];
+      const outcome = await processLlxPayNotify(prisma, config, tenant, {
+        rawBody,
+        timestamp: typeof timestamp === "string" ? timestamp : undefined,
+        signature: typeof signature === "string" ? signature : undefined,
+      });
+      if (!outcome.ack) return text("fail", outcome.httpStatus);
+      if (outcome.fulfillOrderId) {
+        try {
+          await processPaidOrderFulfillment(prisma, config, tenant, outcome.fulfillOrderId);
+          await processResellerOrder(prisma, tenant, outcome.fulfillOrderId);
+        } catch (error) {
+          // 入账已提交、履约失败：回 fail 让 LLX Pay 重试；重复通知
+          // 不重复入账，履约靠对账/后台补跑（履约可重入）。
+          req.log.error({ err: error }, "llx pay notify fulfillment failed");
+          return text("fail", 500);
+        }
+      }
+      return text("success");
+    },
+  );
+
   app.get("/v1/admin/orders", async (req) => {
     const auth = await requireUser(req, prisma);
     const tenant = await resolveTenant(req, prisma, config);
@@ -1920,18 +2021,57 @@ export function registerPaymentRoutes(
           orderNo: true,
           email: true,
           status: true,
+          subtotalMinor: true,
+          discountMinor: true,
+          shippingMinor: true,
+          taxMinor: true,
           totalMinor: true,
           currency: true,
           couponCode: true,
           createdAt: true,
           expiresAt: true,
           paidAt: true,
-          items: { select: { productName: true, variantName: true, quantity: true } },
-          payments: { select: { id: true, provider: true, status: true, amountMinor: true, refundedMinor: true } },
+          items: {
+            select: {
+              productName: true, variantName: true, quantity: true,
+              unitPriceMinor: true, lineTotalMinor: true, merchantId: true,
+              merchant: { select: { name: true, commissionRateBps: true } },
+            },
+          },
+          payments: {
+            select: {
+              id: true, provider: true, status: true, amountMinor: true, refundedMinor: true,
+              method: true, qrState: true, qrSubmittedAt: true, expiresAt: true,
+              providerConfig: { select: { code: true, type: true } },
+            },
+          },
         },
       }),
     );
-    return { items: orders };
+    // 订单管理页据此显示「已提交凭证待核验」与确认到账入口：码支付
+    // 已提交/核验中/待人工复核且订单待支付时 canReviewQr=true，确认
+    // 仍走 POST /v1/admin/qr-payments/:paymentId/review（finance.manage
+    // 后端强制），列表本身只读不放宽权限。
+    return {
+      items: orders.map((order: any) => ({
+        ...order,
+        payments: order.payments.map((payment: any) => {
+          const { providerConfig, ...rest } = payment;
+          const qrState = providerConfig?.type === "QR_CODE" ? effectiveQrState(payment) : null;
+          return {
+            ...rest,
+            providerCode: providerConfig?.code ?? payment.provider,
+            providerType: providerConfig?.type ?? null,
+            qrState,
+            canReviewQr: Boolean(
+              qrState
+              && ["USER_SUBMITTED", "VERIFYING", "REVIEW_REQUIRED"].includes(qrState)
+              && order.status === "PENDING_PAYMENT",
+            ),
+          };
+        }),
+      })),
+    };
   });
 
   app.patch("/v1/admin/orders/:orderId/status", async (req) => {
@@ -2021,6 +2161,7 @@ export function registerPaymentRoutes(
         integration: integrationInfoFor(provider.type, provider.config, config.nodeEnv, {
           merchantId: provider.merchantId,
           hasSecret: Boolean(encryptedSecret),
+          llxpApiBaseUrl: config.llxpApiBaseUrl,
         }),
       })),
     };
@@ -2039,26 +2180,33 @@ export function registerPaymentRoutes(
       }),
     );
     assertNoPrivateKeyInConfig(body.type, body.config);
+    assertLlxPayProviderCode(body.type, body.code);
+    // LLX Pay merchantId 列与 config.llxMerchantId 同步（任一填写即可）。
+    const merchantId =
+      body.merchantId ??
+      (body.type === "LLX_PAY"
+        ? parseLlxPayProviderConfig(body.config, null, config.llxpApiBaseUrl).llxMerchantId
+        : null);
     assertProviderEnableAllowed({
       type: body.type,
       enabled: body.enabled,
       config: body.config,
       nodeEnv: config.nodeEnv,
       hasSecret: Boolean(body.secret || existingProvider?.encryptedSecret),
-      merchantId: body.merchantId,
+      merchantId,
       secret: providerSecretForValidation(config, body.secret, existingProvider?.encryptedSecret),
     });
     const provider = await withTenantTransaction(prisma, tenant.id, (tx) =>
       tx.paymentProviderConfig.upsert({
         where: { tenantId_code: { tenantId: tenant.id, code: body.code } },
-        update: { name: body.name, type: body.type, enabled: body.enabled, merchantId: body.merchantId, config: body.config as never, encryptedSecret: body.secret ? encryptSecret(body.secret, config.dataEncryptionKeyring, "payment-provider-secret") : undefined },
+        update: { name: body.name, type: body.type, enabled: body.enabled, merchantId, config: body.config as never, encryptedSecret: body.secret ? encryptSecret(body.secret, config.dataEncryptionKeyring, "payment-provider-secret") : undefined },
         create: {
           tenantId: tenant.id,
           code: body.code,
           name: body.name,
           type: body.type,
           enabled: body.enabled,
-          merchantId: body.merchantId,
+          merchantId,
           config: body.config as never,
           encryptedSecret: body.secret ? encryptSecret(body.secret, config.dataEncryptionKeyring, "payment-provider-secret") : null,
         },
@@ -2076,6 +2224,7 @@ export function registerPaymentRoutes(
       integration: integrationInfoFor(provider.type, provider.config, config.nodeEnv, {
         merchantId: provider.merchantId,
         hasSecret: Boolean(encryptedSecret),
+        llxpApiBaseUrl: config.llxpApiBaseUrl,
       }),
     });
   });
@@ -2095,13 +2244,19 @@ export function registerPaymentRoutes(
       const type = body.type ?? existing.type;
       const enabled = body.enabled ?? existing.enabled;
       assertNoPrivateKeyInConfig(type, body.config ?? existing.config);
+      assertLlxPayProviderCode(type, body.code ?? existing.code);
+      // LLX Pay merchantId 列与 config.llxMerchantId 同步（改 config 时回填列）。
+      const merchantId = body.merchantId
+        ?? (type === "LLX_PAY" && body.config
+          ? parseLlxPayProviderConfig(body.config, existing.merchantId, config.llxpApiBaseUrl).llxMerchantId
+          : existing.merchantId);
       assertProviderEnableAllowed({
         type,
         enabled,
         config: body.config ?? existing.config,
         nodeEnv: config.nodeEnv,
         hasSecret: Boolean(body.secret || existing.encryptedSecret),
-        merchantId: body.merchantId ?? existing.merchantId,
+        merchantId,
         secret: providerSecretForValidation(config, body.secret, existing.encryptedSecret),
       });
       return tx.paymentProviderConfig.update({
@@ -2111,7 +2266,7 @@ export function registerPaymentRoutes(
           name: body.name,
           type: body.type,
           enabled: body.enabled,
-          merchantId: body.merchantId,
+          merchantId: body.merchantId ?? (type === "LLX_PAY" && body.config ? merchantId : undefined),
           config: body.config as never,
           encryptedSecret: body.secret ? encryptSecret(body.secret, config.dataEncryptionKeyring, "payment-provider-secret") : undefined,
         },
@@ -2128,10 +2283,68 @@ export function registerPaymentRoutes(
       integration: integrationInfoFor(provider.type, provider.config, config.nodeEnv, {
         merchantId: provider.merchantId,
         hasSecret: Boolean(encryptedSecret),
+        llxpApiBaseUrl: config.llxpApiBaseUrl,
       }),
     };
   });
 
+
+  // LLX Pay 连接测试：真实调支付中心 /health + 签名查不存在订单
+  // 验证凭证；只回 {ok,latencyMs,message}，不回显任何密钥。
+  app.post("/v1/admin/payment-providers/:providerId/test-connection", async (req) => {
+    const auth = await requireUser(req, prisma);
+    assertCsrf(req, auth);
+    const tenant = await resolveTenant(req, prisma, config);
+    await requireTenantPermission(prisma, tenant, auth, "settings.manage");
+    const params = z.object({ providerId: z.string().min(1).max(128) }).parse(req.params);
+    const provider = await withTenantTransaction(prisma, tenant.id, (tx) =>
+      tx.paymentProviderConfig.findFirst({
+        where: { id: params.providerId, tenantId: tenant.id },
+      }),
+    );
+    if (!provider) throw notFound("支付网关不存在");
+    if (provider.type !== "LLX_PAY") {
+      throw badRequest("连接测试仅支持 LLX Pay 网关");
+    }
+    let adapter: LlxPayPaymentAdapter;
+    try {
+      adapter = adapterForProvider(provider, config) as LlxPayPaymentAdapter;
+    } catch (error) {
+      return {
+        ok: false,
+        latencyMs: 0,
+        message: error instanceof Error ? error.message : "LLX Pay 配置不完整",
+      };
+    }
+    const result = await adapter.testConnection();
+    await writeTenantAudit(prisma, tenant.id, auth.user.id, "payment_provider.connection_tested", "PaymentProviderConfig", provider.id, {
+      code: provider.code,
+      ok: result.ok,
+      latencyMs: result.latencyMs,
+    });
+    return result;
+  });
+
+  // LLX Pay 状态：当前租户商户映射、最近通知/对账/开通结果。
+  app.get("/v1/admin/llx-pay/status", async (req) => {
+    const auth = await requireUser(req, prisma);
+    const tenant = await resolveTenant(req, prisma, config);
+    await requireTenantPermission(prisma, tenant, auth, "finance.read");
+    return llxPayStatus(prisma, config, tenant);
+  });
+
+  // LLX Pay 商户开通：为当前租户在支付中心建商户并回填配置（幂等，
+  // 默认 TEST 模式、未启用）；失败退避记录见 status.provision。
+  app.post("/v1/admin/llx-pay/provision", async (req) => {
+    const auth = await requireUser(req, prisma);
+    assertCsrf(req, auth);
+    const tenant = await resolveTenant(req, prisma, config);
+    await requireTenantPermission(prisma, tenant, auth, "settings.manage");
+    const outcome = await provisionTenantLlxPay(prisma, config, tenant, {
+      actorUserId: auth.user.id,
+    });
+    return outcome;
+  });
 
   /* ---------------------------------------------------------------- */
   /* 扫码支付：私有截图凭证、状态机、监听设备与 HMAC 回调              */
@@ -2252,14 +2465,22 @@ export function registerPaymentRoutes(
   });
 
   // 提交付款凭证：状态机 AWAITING/USER_SUBMITTED/REVIEW_REQUIRED ->
-  // USER_SUBMITTED；流水号或截图哈希与他单重复时转 REVIEW_REQUIRED，
-  // 不直接拒绝客户提交，但绝不自动确认。外部截图链接不再接受。
+  // USER_SUBMITTED；付款流水号/备注选填——只传截图、或截图与备注
+  // 都没有也可提交待核验（备注为空 qrReference=null 可辨识，监听
+  // 匹配以订单号为备注兜底）；流水号或截图哈希与他单重复时转
+  // REVIEW_REQUIRED，不直接拒绝客户提交，但绝不自动确认，
+  // 管理员仍须核对真实到账。外部截图链接不再接受。
   app.post("/v1/orders/:orderNo/payments/:paymentId/qr-proof", async (req) => {
     const tenant = await resolveTenant(req, prisma, config);
     const params = qrProofParams.parse(req.params);
     const body = z.object({
       accessToken: z.string().optional(),
-      qrReference: z.string().trim().min(1).max(160),
+      qrReference: z
+        .string()
+        .trim()
+        .max(160)
+        .optional()
+        .transform((value) => (value ? value : undefined)),
       qrProofAssetId: z.string().min(1).max(128).optional(),
       qrProofUrl: z.string().max(2000).optional(),
     }).parse(req.body);
@@ -2289,15 +2510,16 @@ export function registerPaymentRoutes(
         });
         if (!proofAsset) throw badRequest("付款截图尚未上传完成或校验未通过");
       }
-      const duplicateReference = await tx.payment.findFirst({
+      const effectiveReference = body.qrReference ?? payment.qrReference ?? null;
+      const duplicateReference = effectiveReference ? await tx.payment.findFirst({
         where: {
           tenantId: tenant.id,
-          qrReference: body.qrReference,
+          qrReference: effectiveReference,
           id: { not: payment.id },
           qrState: { in: ["USER_SUBMITTED", "VERIFYING", "REVIEW_REQUIRED", "CONFIRMED"] },
         },
         select: { id: true },
-      });
+      }) : null;
       let duplicateProof = false;
       if (proofAsset?.sha256) {
         const sameAssets = await tx.storageAsset.findMany({
@@ -2329,7 +2551,7 @@ export function registerPaymentRoutes(
         reason: reviewReason ? `客户提交凭证与他单重复，转人工复核：${reviewReason}` : "客户提交扫码付款凭证",
         data: {
           status: "PENDING",
-          qrReference: body.qrReference,
+          qrReference: effectiveReference,
           qrProofAssetId: body.qrProofAssetId ?? payment.qrProofAssetId,
           qrSubmittedAt: new Date(),
           qrReviewNote: null,
@@ -2339,7 +2561,10 @@ export function registerPaymentRoutes(
           failureCode: null,
           failureMessage: null,
         },
-        detail: { hasProofAsset: Boolean(body.qrProofAssetId ?? payment.qrProofAssetId) },
+        detail: {
+          hasProofAsset: Boolean(body.qrProofAssetId ?? payment.qrProofAssetId),
+          hasReference: Boolean(effectiveReference),
+        },
       });
       await tx.outboxEvent.create({
         data: {
@@ -2357,6 +2582,8 @@ export function registerPaymentRoutes(
     return {
       payment: safePayment,
       qrState: result.payment.qrState,
+      hasQrProofAsset: Boolean(result.payment.qrProofAssetId),
+      hasQrReference: Boolean(result.payment.qrReference),
       message: result.reviewReason
         ? "付款凭证已提交，因与已有记录重复将由管理员人工核对。"
         : "付款凭证已提交，等待核验到账。",
@@ -2379,7 +2606,6 @@ export function registerPaymentRoutes(
         where: {
           tenantId: tenant.id,
           status: "PENDING",
-          qrReference: { not: null },
           OR: [
             { qrState: { in: ["USER_SUBMITTED", "REVIEW_REQUIRED", "VERIFYING"] } },
             { qrState: null },
@@ -2398,7 +2624,10 @@ export function registerPaymentRoutes(
         email: item.order.email,
         amountMinor: item.amountMinor,
         currency: item.currency,
-        qrReference: item.qrReference,
+        // 备注选填：未填时以订单号为匹配备注兜底，hasQrReference 标识客户是否自报。
+        qrReference: item.qrReference ?? item.order.orderNo,
+        hasQrReference: Boolean(item.qrReference),
+        hasQrProofAsset: Boolean(item.qrProofAssetId),
         qrState: effectiveQrState(item),
         qrSubmittedAt: item.qrSubmittedAt,
         updatedAt: item.updatedAt,
@@ -2441,7 +2670,9 @@ export function registerPaymentRoutes(
         orderNo: item.order.orderNo,
         amountMinor: item.amountMinor,
         currency: item.currency,
-        qrReference: item.qrReference,
+        qrReference: item.qrReference ?? item.order.orderNo,
+        hasQrReference: Boolean(item.qrReference),
+        hasQrProofAsset: Boolean(item.qrProofAssetId),
         qrState: effectiveQrState(item),
         qrStateVersion: item.qrStateVersion,
         qrSubmittedAt: item.qrSubmittedAt,
@@ -2669,6 +2900,8 @@ export function registerPaymentRoutes(
           categoryLabel: QR_ADMIN_CATEGORY_LABELS[state],
           hasLegacyProofUrl: Boolean(qrProofUrl),
           hasProof: Boolean(item.qrProofAssetId || qrProofUrl),
+          // 备注选填后为空状态可辨识：qrReference=null 且 hasReference=false。
+          hasReference: Boolean(item.qrReference),
           duplicateCallbackCount: result.duplicateByPayment.get(item.id) ?? 0,
           latestCallback: [...qrCallbackEvents].sort((a, b) => +new Date(b.receivedAt) - +new Date(a.receivedAt))[0] ?? null,
           recentCallbacks: [...qrCallbackEvents].sort((a, b) => +new Date(b.receivedAt) - +new Date(a.receivedAt)),
@@ -2739,6 +2972,7 @@ export function registerPaymentRoutes(
         categoryLabel: QR_ADMIN_CATEGORY_LABELS[state],
         hasLegacyProofUrl: Boolean(qrProofUrl),
         hasProof: Boolean(detail.payment.qrProofAssetId || qrProofUrl),
+        hasReference: Boolean(detail.payment.qrReference),
         duplicateCallbackCount: detail.callbacks.filter((event) => event.outcome === "DUPLICATE").length,
         allowedActions: qrAdminAllowedActions(state, canManageFinance),
       },
@@ -3345,18 +3579,43 @@ export function registerPaymentRoutes(
     );
     let providerStatus: string = "UNKNOWN";
     let providerErrorCode: string | undefined;
+    let localStatus: string = payment.status;
+    let corrected = false;
     try {
-      const queried = await adapter.queryPayment(payment.providerTradeId ?? payment.id, { outTradeNo: payment.id });
-      providerStatus = queried.status;
+      if (payment.providerConfig.type === "LLX_PAY") {
+        // LLX Pay 查单修正：网关已支付而本地待支付时幂等入账
+        // （TEST 只置支付单）；修正属写操作，需 finance.manage，
+        // 只读财务仅看对照结果不触发修正。
+        let canCorrect = false;
+        try {
+          await requireTenantPermission(prisma, tenant, auth, "finance.manage");
+          canCorrect = true;
+        } catch {
+          canCorrect = false;
+        }
+        if (canCorrect && payment.status === "PENDING") {
+          const outcome = await queryAndCorrectLlxPayPayment(prisma, config, tenant, payment.id);
+          providerStatus = outcome.providerStatus;
+          localStatus = outcome.localStatus;
+          corrected = outcome.corrected;
+        } else {
+          const queried = await adapter.queryPayment(payment.providerTradeId ?? payment.id, { outTradeNo: payment.id });
+          providerStatus = queried.status;
+        }
+      } else {
+        const queried = await adapter.queryPayment(payment.providerTradeId ?? payment.id, { outTradeNo: payment.id });
+        providerStatus = queried.status;
+      }
     } catch (error) {
       providerErrorCode = error instanceof AppError ? error.code : "PROVIDER_QUERY_ERROR";
     }
     return {
       paymentId: payment.id,
-      localStatus: payment.status,
+      localStatus,
       providerStatus,
       providerErrorCode,
       providerTradeId: payment.providerTradeId,
+      corrected,
       integration: adapter.integration,
       accounting,
     };

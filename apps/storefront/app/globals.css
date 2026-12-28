@@ -1623,3 +1623,36 @@ body:not(:has(.merchant-console)) .variant.active {
   body[data-template="showcase"]:not(:has(.merchant-console)) .hero { padding: 34px 18px 38px; }
   .flow-line-actions { gap: 14px; }
 }
+
+/* 支付方式列表（结算页预选、订单页付款）：扁平实色，手机端单列全宽。 */
+.payment-method-list { display: grid; gap: 10px; margin: 12px 0; }
+.payment-method-option {
+  display: flex; align-items: flex-start; gap: 12px;
+  padding: 14px; border: 1px solid var(--border); border-radius: 8px;
+  background: #ffffff; color: #101828; cursor: pointer; min-width: 0;
+}
+.payment-method-option:hover { border-color: #98a2b3; }
+.payment-method-option.active { border-color: var(--cyan); box-shadow: 0 0 0 1px var(--cyan); }
+.payment-method-option input[type="radio"] {
+  width: 20px; height: 20px; min-height: 20px; flex: 0 0 auto;
+  margin: 2px 0 0; accent-color: var(--cyan);
+}
+.payment-method-main { display: grid; gap: 4px; min-width: 0; }
+.payment-method-title { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.payment-method-title strong { font-size: 16px; line-height: 1.35; }
+.payment-method-main small { line-height: 1.55; overflow-wrap: anywhere; }
+.payment-method-badge {
+  padding: 2px 8px; border: 1px solid var(--border); border-radius: 999px;
+  font-size: 12px; font-weight: 650; line-height: 1.6; white-space: nowrap;
+}
+.payment-method-badge-test { border-color: #fedf89; background: #fffaeb; color: #b54708; }
+.payment-method-badge-formal { border-color: #a6f4c5; background: #ecfdf3; color: #067647; }
+.payment-method-badge-muted { background: #f9fafb; color: #344054; }
+.payment-pending-note {
+  margin: 12px 0; padding: 12px 14px;
+  border: 1px solid #fedf89; border-radius: 8px;
+  background: #fffaeb; color: #7a2e0e; line-height: 1.6;
+}
+.qr-payment-box label { text-align: left; min-width: 0; }
+.qr-payment-box input[type="file"] { max-width: 100%; }
+.qr-payment-box .qr-proof-submit { min-height: 48px; width: 100%; }

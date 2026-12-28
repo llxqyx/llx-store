@@ -117,8 +117,10 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
   app.addContentTypeParser(
     "application/json",
     { parseAs: "string" },
-    (_req, body, done) => {
+    (req, body, done) => {
       const text = typeof body === "string" ? body : body.toString("utf8");
+      // 保留原始报文：LLX Pay 通知按原始字节验签，重序列化可能改字节。
+      (req as { rawBody?: string }).rawBody = text;
       if (!text.trim()) return done(null, {});
       try {
         return done(null, JSON.parse(text));

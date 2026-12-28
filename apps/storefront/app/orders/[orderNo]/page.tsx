@@ -2,8 +2,15 @@
 
 import Link from "next/link";
 import { use, useCallback, useEffect, useState } from "react";
-import { api, formatPrice } from "../../lib/api";
+import { api, formatPrice, friendlyErrorMessage } from "../../lib/api";
 import { StatusBadge } from "../../components/ui";
+import {
+  PaymentMethodList,
+  defaultProviderCode,
+  isLlxPay,
+  providerDisplayName,
+  type PaymentMethod,
+} from "../../components/payment-methods";
 import { statusLabel } from "../../lib/format";
 
 interface OrderDetail {
@@ -50,19 +57,6 @@ interface OrderDetail {
   events: Array<{ id: string; fromStatus: string | null; toStatus: string; reason: string | null; createdAt: string }>;
 }
 
-interface PaymentMethod {
-  code: string;
-  name: string;
-  type: string;
-  qrCodeUrl: string | null;
-  qrInstructions: string | null;
-  accountName: string | null;
-  integrationMode?: string;
-  simulated?: boolean;
-  realIntegration?: string;
-  alipayProduct?: string | null;
-  alipayEnvironment?: string | null;
-}
 
 
 /** 本地直传地址同源相对化，避免跨源导致 Failed to fetch。 */
@@ -79,13 +73,15 @@ export default function OrderPage({
   searchParams,
 }: {
   params: Promise<{ orderNo: string }>;
-  searchParams: Promise<{ accessToken?: string }>;
+  searchParams: Promise<{ accessToken?: string; provider?: string }>;
 }) {
   const { orderNo } = use(params);
-  const { accessToken } = use(searchParams);
+  const { accessToken, provider: preselectedProvider } = use(searchParams);
   const [order, setOrder] = useState<OrderDetail | null>(null);
   const [methods, setMethods] = useState<PaymentMethod[]>([]);
-  const [providerCode, setProviderCode] = useState("mock");
+  const [providerCode, setProviderCode] = useState("");
+  const [paying, setPaying] = useState(false);
+  const [submittingProof, setSubmittingProof] = useState(false);
   const [qrPayment, setQrPayment] = useState<{ id: string; checkoutUrl: string | null } | null>(null);
   const [alipayQr, setAlipayQr] = useState<{ paymentId: string; imageUrl: string } | null>(null);
   const [qrReference, setQrReference] = useState("");
@@ -102,7 +98,15 @@ export default function OrderPage({
       ]);
       setOrder({...orderResult,items:orderResult.items??[],payments:orderResult.payments??[],refunds:orderResult.refunds??[],deliveries:orderResult.deliveries??[],fulfillmentTasks:orderResult.fulfillmentTasks??[],shipments:orderResult.shipments??[],events:orderResult.events??[]});
       setMethods(methodResult.items);
-      if (methodResult.items[0]) setProviderCode(methodResult.items[0].code);
+      // 保留客户已选方式；首次进入优先结算页预选，其次正式收款的码支付，
+      // 不默认落到测试模式的 LLX Pay。
+      setProviderCode((current) =>
+        methodResult.items.some((method) => method.code === current)
+          ? current
+          : methodResult.items.some((method) => method.code === preselectedProvider)
+            ? (preselectedProvider as string)
+            : defaultProviderCode(methodResult.items),
+      );
       // 刷新页面后恢复未过期的支付宝当面付二维码（码串存在 checkoutUrl）。
       const precreateCodes = new Set(
         methodResult.items.filter((method) => method.alipayProduct === "precreate").map((method) => method.code),
@@ -117,11 +121,23 @@ export default function OrderPage({
         });
       }
     } catch (loadError) {
-      setError(loadError instanceof Error ? loadError.message : "订单加载失败");
+      setError(friendlyErrorMessage(loadError, "订单加载失败，请稍后重试"));
     }
-  }, [accessToken, orderNo]);
+  }, [accessToken, orderNo, preselectedProvider]);
 
   useEffect(() => { void load(); }, [load]);
+
+  // LLX Pay 同步返回订单页时只查状态：有待确认的 LLX Pay 支付单时
+  // 每 5 秒刷新一次订单状态，是否已支付以服务端通知入账为准，
+  // 前端不根据跳转参数认定已支付。订单状态变化后自动停止。
+  const hasPendingLlxPay = !!order
+    && order.status === "PENDING_PAYMENT"
+    && order.payments.some((payment) => payment.provider === "llx-pay" && payment.status === "PENDING");
+  useEffect(() => {
+    if (!hasPendingLlxPay) return;
+    const timer = setInterval(() => { void load(); }, 5000);
+    return () => clearInterval(timer);
+  }, [hasPendingLlxPay, load]);
 
   async function showAlipayQr(paymentId: string, qrCode: string) {
     const QRCode = (await import("qrcode")).default;
@@ -130,8 +146,10 @@ export default function OrderPage({
   }
 
   async function pay() {
+    if (paying || !providerCode) return;
     setError(null);
     setMessage(null);
+    setPaying(true);
     try {
       const payment = await api<{ id: string; provider: string; checkoutUrl: string | null; qrCode?: string | null; product?: string | null }>(
         `/v1/orders/${encodeURIComponent(orderNo)}/payments`,
@@ -147,6 +165,15 @@ export default function OrderPage({
           body: JSON.stringify({ paymentId: payment.id, outcome: "succeeded", accessToken }),
         });
         setMessage("支付已确认，订单已更新为已支付。");
+        await load();
+      } else if (isLlxPay(methods.find((method) => method.code === providerCode))) {
+        // LLX Pay（含 TEST 模式）：跳转 pay.llxqy.me 支付页，
+        // 不走模拟完成接口；支付结果以 LLX Pay 异步通知入账为准。
+        if (payment.checkoutUrl) {
+          window.location.href = payment.checkoutUrl;
+          return;
+        }
+        setError("LLX Pay 未返回支付页地址，请稍后重试或改用其他支付方式。");
         await load();
       } else if (methods.find((method) => method.code === providerCode)?.simulated) {
         // 支付宝/微信/易支付模拟模式（仅非生产）：内部模拟签名确认，
@@ -171,43 +198,70 @@ export default function OrderPage({
       }
     } catch (payError) {
       setError(payError instanceof Error ? payError.message : "支付失败");
+    } finally {
+      setPaying(false);
     }
   }
 
   async function submitQrProof() {
-    const paymentId = qrPayment?.id ?? order?.payments.find((payment) => payment.status === "PENDING" && payment.checkoutUrl)?.id;
-    if (!paymentId || !qrReference.trim()) {
-      setError("请填写付款流水号或付款备注");
-      return;
-    }
+    // 付款流水号/备注与截图均为选填：只上传截图、或两者都不填，
+    // 都可直接提交，管理员按到账记录核对。
+    if (submittingProof) return;
+    setError(null);
+    setMessage(null);
+    setSubmittingProof(true);
     try {
+      let paymentId = qrPayment?.id
+        ?? order?.payments.find((payment) => payment.status === "PENDING" && payment.checkoutUrl)?.id;
+      if (!paymentId) {
+        // 还没点「立即支付」就直接提交凭证时，先创建码支付支付单，
+        // 避免客户填完/传完截图点提交却无单可挂。
+        const created = await api<{ id: string; checkoutUrl: string | null }>(
+          `/v1/orders/${encodeURIComponent(orderNo)}/payments`,
+          {
+            method: "POST",
+            headers: { "idempotency-key": (globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(16).slice(2)}`) },
+            body: JSON.stringify({ providerCode, accessToken }),
+          },
+        );
+        paymentId = created.id;
+        setQrPayment(created);
+      }
       // 付款截图走私有上传：创建私有资产 -> 直传 -> 服务端校验完成，
       // 截图不生成公开链接，仅管理员可换取短时查看地址。
       let qrProofAssetId: string | undefined;
       if (qrProofFile) {
-        const created = await api<{ assetId: string; uploadUrl: string }>(
-          `/v1/orders/${encodeURIComponent(orderNo)}/payments/${paymentId}/qr-proof/asset`,
-          {
+        try {
+          const created = await api<{ assetId: string; uploadUrl: string }>(
+            `/v1/orders/${encodeURIComponent(orderNo)}/payments/${paymentId}/qr-proof/asset`,
+            {
+              method: "POST",
+              body: JSON.stringify({
+                accessToken,
+                filename: qrProofFile.name,
+                contentType: qrProofFile.type,
+                sizeBytes: qrProofFile.size,
+              }),
+            },
+          );
+          const uploadResponse = await fetch(relativeUploadUrl(created.uploadUrl), {
+            method: "PUT",
+            headers: { "content-type": qrProofFile.type },
+            body: qrProofFile,
+          });
+          if (!uploadResponse.ok) {
+            throw new Error(`上传接口返回 ${uploadResponse.status}`);
+          }
+          await api(`/v1/orders/${encodeURIComponent(orderNo)}/payments/${paymentId}/qr-proof/complete`, {
             method: "POST",
-            body: JSON.stringify({
-              accessToken,
-              filename: qrProofFile.name,
-              contentType: qrProofFile.type,
-              sizeBytes: qrProofFile.size,
-            }),
-          },
-        );
-        const uploadResponse = await fetch(relativeUploadUrl(created.uploadUrl), {
-          method: "PUT",
-          headers: { "content-type": qrProofFile.type },
-          body: qrProofFile,
-        });
-        if (!uploadResponse.ok) throw new Error("付款截图上传失败，请重试");
-        await api(`/v1/orders/${encodeURIComponent(orderNo)}/payments/${paymentId}/qr-proof/complete`, {
-          method: "POST",
-          body: JSON.stringify({ accessToken, assetId: created.assetId }),
-        });
-        qrProofAssetId = created.assetId;
+            body: JSON.stringify({ accessToken, assetId: created.assetId }),
+          });
+          qrProofAssetId = created.assetId;
+        } catch (uploadError) {
+          throw new Error(
+            `付款截图上传失败：${friendlyErrorMessage(uploadError, "请检查网络后重试")}。凭证尚未提交，可重新选择截图后再点提交；也可以不传截图直接提交。`,
+          );
+        }
       }
       const result = await api<{ message: string }>(
         `/v1/orders/${encodeURIComponent(orderNo)}/payments/${paymentId}/qr-proof`,
@@ -216,10 +270,14 @@ export default function OrderPage({
           body: JSON.stringify({ accessToken, qrReference: qrReference.trim(), qrProofAssetId }),
         },
       );
-      setMessage(result.message);
+      setMessage(result.message || "凭证已提交，管理员确认到账后自动发货。");
+      setQrProofFile(null);
       await load();
     } catch (proofError) {
-      setError(proofError instanceof Error ? proofError.message : "提交凭证失败");
+      const detail = friendlyErrorMessage(proofError, "提交凭证失败");
+      setError(detail.startsWith("付款截图上传失败") ? detail : `提交凭证失败：${detail}。可直接再次点击提交。`);
+    } finally {
+      setSubmittingProof(false);
     }
   }
 
@@ -237,7 +295,7 @@ export default function OrderPage({
     }
   }
 
-  if (error && !order) return <main className="page-shell"><div className="empty-state">{error}</div></main>;
+  if (error && !order) return <main className="page-shell"><div className="empty-state"><p>{error}</p><button type="button" className="button" onClick={() => { setError(null); void load(); }}>重新加载订单</button></div></main>;
   if (!order) return <main className="page-shell"><div className="empty-state">正在加载订单…</div></main>;
 
   return (
@@ -314,16 +372,29 @@ export default function OrderPage({
           <h2>支付</h2>
           {order.status === "PENDING_PAYMENT" ? (
             <>
-              <label>
-                支付方式
-                <select value={providerCode} onChange={(event) => setProviderCode(event.target.value)}>
-                  {methods.map((method) => (
-                    <option key={method.code} value={method.code}>{method.name}{method.simulated ? "（模拟）" : method.alipayEnvironment === "sandbox" ? "（沙箱环境）" : ""}</option>
-                  ))}
-                </select>
-              </label>
-              <p className="muted">码支付需扫码付款并提交凭证，管理员确认到账后自动发货。</p>
-              <button className="button button-primary button-wide" onClick={() => void pay()}>立即支付</button>
+              <PaymentMethodList methods={methods} value={providerCode} onChange={setProviderCode} />
+              {hasPendingLlxPay ? (
+                <div className="payment-pending-note" role="status">
+                  已有 LLX Pay 支付单待确认。支付结果以 LLX Pay 通知入账为准，
+                  本页会自动刷新状态；如已在支付页完成付款，请稍候，不要重复支付。
+                  <div style={{ marginTop: 8 }}>
+                    <button className="button button-secondary" type="button" onClick={() => void load()}>
+                      刷新订单状态
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+              <button
+                className="button button-primary button-wide"
+                disabled={paying || !providerCode}
+                onClick={() => void pay()}
+              >
+                {paying
+                  ? "正在处理…"
+                  : isLlxPay(methods.find((method) => method.code === providerCode))
+                    ? "前往 LLX Pay 支付"
+                    : "立即支付"}
+              </button>
               {methods.find((method) => method.code === providerCode)?.type === "QR_CODE" ? (
                 <div className="qr-payment-box">
                   <h3>扫码支付</h3>
@@ -334,9 +405,10 @@ export default function OrderPage({
                     // eslint-disable-next-line @next/next/no-img-element
                     <img className="qr-code-image" src={qrPayment?.checkoutUrl ?? methods.find((method) => method.code === providerCode)?.qrCodeUrl ?? ""} alt="收款二维码" />
                   ) : <p className="muted">管理员尚未配置收款码图片。</p>}
-                  <label>付款流水号 / 付款备注<input value={qrReference} onChange={(event) => setQrReference(event.target.value)} placeholder="填写付款单号，或付款备注中的订单号" /></label>
-                  <label>付款截图（可选，私有上传）<input type="file" accept="image/jpeg,image/png,image/webp,image/gif,image/avif" onChange={(event) => setQrProofFile(event.target.files?.[0] ?? null)} /></label>
-                  <button className="button button-primary button-wide" type="button" onClick={() => void submitQrProof()}>我已付款，提交凭证</button>
+                  <label>付款流水号 / 付款备注（选填）<input value={qrReference} onChange={(event) => setQrReference(event.target.value)} placeholder="不填也可以提交；填了便于管理员核对" /></label>
+                  <label>付款截图（选填，私有上传）<input type="file" accept="image/jpeg,image/png,image/webp,image/gif,image/avif" onChange={(event) => setQrProofFile(event.target.files?.[0] ?? null)} /></label>
+                  <p className="muted">流水号和截图都不填也可以提交，管理员会按到账记录核对。</p>
+                  <button className="button button-primary button-wide qr-proof-submit" type="button" disabled={submittingProof} onClick={() => void submitQrProof()}>{submittingProof ? "正在提交…" : "我已付款，提交凭证"}</button>
                 </div>
               ) : null}
               {alipayQr ? (
@@ -358,7 +430,7 @@ export default function OrderPage({
           <h3>支付记录</h3>
           {order.payments.length === 0 ? <p className="muted">暂无支付记录。</p> : order.payments.map((payment) => (
             <div className="summary-item" key={payment.id}>
-              <span>{payment.provider} · {statusLabel(payment.status)}{payment.qrState ? ` · ${statusLabel(payment.qrState)}` : ""}</span>
+              <span>{providerDisplayName(payment.provider, methods)} · {statusLabel(payment.status)}{payment.qrState ? ` · ${statusLabel(payment.qrState)}` : ""}</span>
               <strong>{formatPrice(payment.amountMinor, order.currency)}</strong>
             </div>
           ))}

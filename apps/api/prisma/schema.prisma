@@ -138,6 +138,7 @@ enum PaymentProviderType {
   QR_CODE
   ALIPAY
   WECHAT_PAY
+  LLX_PAY
 }
 
 /// 退款 8 态：CREATED 已预留额度待提交；SUBMITTING 已抢占提交权；
@@ -379,6 +380,7 @@ model Tenant {
   qrListenerDevices      QrListenerDevice[]
   qrCallbackEvents       QrCallbackEvent[]
   alipayNotifyEvents     AlipayNotifyEvent[]
+  llxPayNotifyEvents     LlxPayNotifyEvent[]
   qrCallbackNonces       QrCallbackNonce[]
   orderEvents            OrderEvent[]
   deliveries             Delivery[]
@@ -964,6 +966,9 @@ model Payment {
   alipayAppId               String?
   alipaySellerId            String?
   alipayBuyerId             String?
+  /// LLX Pay 订单号（order_no，仅 LLX_PAY 支付单写入）：下单/通知/
+  /// 对账定位；商户订单号 out_trade_no 存 providerTradeId。
+  llxPayOrderNo             String?
   failureCode               String?
   failureMessage            String?
   expiresAt                 DateTime?
@@ -979,6 +984,7 @@ model Payment {
   logs                      PaymentLog[]
   qrCallbackEvents          QrCallbackEvent[]
   alipayNotifyEvents        AlipayNotifyEvent[]
+  llxPayNotifyEvents        LlxPayNotifyEvent[]
   // qrReference 为客户自报值不做唯一约束（重复自报转 REVIEW_REQUIRED）；
   // 状态联动 CHECK 与回调已确认流水部分唯一索引在迁移 SQL 中表达，见
   // 20261226060000_qr_payment_state_machine。
@@ -1381,6 +1387,7 @@ model PaymentProviderConfig {
   qrListenerDevices  QrListenerDevice[]
   qrCallbackEvents   QrCallbackEvent[]
   alipayNotifyEvents AlipayNotifyEvent[]
+  llxPayNotifyEvents LlxPayNotifyEvent[]
 
   @@unique([tenantId, code])
   @@unique([tenantId, id])
@@ -1496,6 +1503,42 @@ model AlipayNotifyEvent {
   payment          Payment?               @relation(fields: [tenantId, paymentId], references: [tenantId, id], onDelete: Restrict)
 
   @@unique([notifyId])
+  @@unique([tenantId, id])
+  @@index([tenantId, status, receivedAt])
+  @@index([tenantId, paymentId, receivedAt])
+  @@index([tenantId, outTradeNo])
+}
+
+/// LLX Pay 支付成功通知事件：(orderNo, eventType) 全局唯一做幂等键
+/// （通知签名 nonce=order_no），重复通知只递增 attempts 不重复入账；
+/// 未验签拒绝不锁死事件，随后到达的真实通知可接管同一行继续处理
+/// （与 AlipayNotifyEvent 同口径）。detail 只写白名单字段，绝不记录
+/// 签名、密钥或完整原始报文。TEST 模式通知只置支付单 PAID，
+/// 不改订单、不入账本、不履约（见 llx-pay-service 隔离口径）。
+model LlxPayNotifyEvent {
+  id               String                 @id @default(cuid())
+  tenantId         String
+  providerConfigId String?
+  paymentId        String?
+  /// LLX Pay 订单号 order_no（通知幂等键组成部分）。
+  orderNo          String
+  eventType        String
+  outTradeNo       String?
+  /// LLX Pay 商户 id（字符串形态，与网关配置 llxMerchantId 核对）。
+  llxMerchantId    String?
+  amountMinor      Int?
+  signatureValid   Boolean                @default(false)
+  status           WebhookStatus          @default(RECEIVED)
+  payloadHash      String
+  detail           Json?
+  attempts         Int                    @default(1)
+  receivedAt       DateTime               @default(now())
+  processedAt      DateTime?
+  tenant           Tenant                 @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  providerConfig   PaymentProviderConfig? @relation(fields: [tenantId, providerConfigId], references: [tenantId, id], onDelete: Restrict)
+  payment          Payment?               @relation(fields: [tenantId, paymentId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([orderNo, eventType])
   @@unique([tenantId, id])
   @@index([tenantId, status, receivedAt])
   @@index([tenantId, paymentId, receivedAt])

@@ -379,6 +379,59 @@ describe("客户提交凭证与私有截图", () => {
     expect(paymentRow(h.fake)?.qrState).toBe("AWAITING_SUBMISSION");
   });
 
+  it("只传截图不填流水号/备注可直接提交待核验，不自动确认", async () => {
+    const h = await harness();
+    h.fake.seed("storageAsset", [
+      {
+        id: "asset-proof-1", tenantId: "tenant-1", kind: "QR_PROOF", visibility: "PRIVATE",
+        status: "READY", orderId: "order-1", bucket: "local-storage",
+        objectKey: "qr-proof/test.png", originalName: "proof.png",
+        contentType: "image/png", sizeBytes: 68, sha256: "a".repeat(64), publicUrl: null,
+      },
+    ]);
+    const submitted = await h.app.inject({
+      method: "POST",
+      url: "/v1/orders/LLX-QR-1/payments/payment-1/qr-proof",
+      headers: { "x-tenant-slug": "shop-a" },
+      payload: { accessToken: ORDER_ACCESS_TOKEN, qrProofAssetId: "asset-proof-1" },
+    });
+    expect(submitted.statusCode, submitted.body).toBe(200);
+    expect(submitted.json()).toMatchObject({
+      qrState: "USER_SUBMITTED", hasQrProofAsset: true, hasQrReference: false,
+    });
+    // 备注为空可辨识；截图不自动认定成功，订单/支付单仍待核验。
+    expect(paymentRow(h.fake)).toMatchObject({
+      qrState: "USER_SUBMITTED", qrProofAssetId: "asset-proof-1", qrReference: null, status: "PENDING",
+    });
+    expect(orderRow(h.fake)?.status).toBe("PENDING_PAYMENT");
+    // 后台待核验列表可辨识截图有、备注空。
+    const adminList = await h.app.inject({
+      method: "GET",
+      url: "/v1/admin/qr-payments",
+      headers: adminHeaders(),
+    });
+    expect(adminList.statusCode).toBe(200);
+    const item = (adminList.json().items as Array<Record<string, unknown>>)
+      .find((row) => row.id === "payment-1");
+    expect(item).toMatchObject({ qrReference: null, hasProof: true, hasReference: false });
+  });
+
+  it("没截图没备注也可提交待核验，空字符串备注按未填处理", async () => {
+    const h = await harness();
+    const submitted = await h.app.inject({
+      method: "POST",
+      url: "/v1/orders/LLX-QR-1/payments/payment-1/qr-proof",
+      headers: { "x-tenant-slug": "shop-a" },
+      payload: { accessToken: ORDER_ACCESS_TOKEN, qrReference: "   " },
+    });
+    expect(submitted.statusCode, submitted.body).toBe(200);
+    expect(submitted.json()).toMatchObject({
+      qrState: "USER_SUBMITTED", hasQrProofAsset: false, hasQrReference: false,
+    });
+    expect(paymentRow(h.fake)).toMatchObject({ qrState: "USER_SUBMITTED", qrReference: null, status: "PENDING" });
+    expect(orderRow(h.fake)?.status).toBe("PENDING_PAYMENT");
+  });
+
   it("流水号与他单重复提交转 REVIEW_REQUIRED，不自动确认", async () => {
     const h = await harness();
     expect((await submitProof(h, "SHARED-REF")).statusCode).toBe(200);

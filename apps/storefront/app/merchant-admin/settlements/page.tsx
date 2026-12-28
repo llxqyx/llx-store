@@ -6,6 +6,7 @@ import { api, formatPrice } from "../../lib/api";
 import { formatDateTime } from "../../lib/format";
 import { asArray, asNumber, commissionText, errorText, label, Notice, PAGE_SIZE, Pagination, settlementStatusLabel, withdrawalStatusLabel } from "../ui";
 import { useMerchant } from "../merchant-shell";
+import { LlxPayStatusCard } from "../llx-pay-status";
 
 interface Settlement {
   id: string; orderNo: string; grossMinor: number;
@@ -80,6 +81,8 @@ export default function MerchantSettlementsPage() {
         <Link className="mc-btn mc-btn-primary" href="/merchant-admin/withdrawals">去提现</Link>
         <button type="button" className="mc-btn" onClick={() => void load()}>刷新</button>
       </div>
+
+      <LlxPayStatusCard />
 
       <section className="mc-card">
         <div className="mc-card-head"><h2>结算单</h2><small>按订单生成，审核通过后计入可提现余额</small></div>

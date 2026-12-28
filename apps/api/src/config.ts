@@ -132,6 +132,12 @@ const envSchema = z.object({
   // SSL 检测会解析该文件核对 SAN 覆盖/有效期/签发者；未配置则只做
   // TLS 实测。签发/续期见 docs/泛域名与自动SSL教程.md。
   WILDCARD_SSL_CERT_PATH: z.string().trim().min(1).max(1024).optional(),
+  // LLX Pay 对接：LLXP_API_BASE_URL 为支付中心地址（默认正式域名，
+  // 各租户网关 config.apiBaseUrl 可覆盖）；LLXP_PROVISION_TOKEN 为
+  // 商户自动开通服务凭证（与 LLX Pay 侧同名 env 一致），仅 API
+  // 持有，未配置时自动开通失败关闭、后台手动开通明确报错。
+  LLXP_API_BASE_URL: z.string().url().default("https://pay.llxqy.me"),
+  LLXP_PROVISION_TOKEN: z.string().trim().min(16).max(512).optional(),
 });
 
 export interface ApiConfig {
@@ -207,6 +213,12 @@ export interface ApiConfig {
   domainMerchantSuffix?: string;
   wildcardSslReady?: boolean;
   wildcardSslCertPath?: string;
+  /** LLX Pay 支付中心地址（租户网关 config.apiBaseUrl 优先）。 */
+  llxpApiBaseUrl?: string;
+  /** LLX Pay 商户自动开通服务凭证；未配置时开通失败关闭。 */
+  llxpProvisionToken?: string;
+  /** 测试注入的 LLX Pay 出站 fetch；正常运行不设置，走全局 fetch。 */
+  llxPayFetch?: typeof fetch;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
@@ -323,6 +335,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
     domainMerchantSuffix: parsed.DOMAIN_MERCHANT_SUFFIX,
     wildcardSslReady: parsed.WILDCARD_SSL_READY,
     wildcardSslCertPath: parsed.WILDCARD_SSL_CERT_PATH,
+    llxpApiBaseUrl: parsed.LLXP_API_BASE_URL.replace(/\/$/, ""),
+    llxpProvisionToken: parsed.LLXP_PROVISION_TOKEN,
   };
 }
 

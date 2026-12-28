@@ -1,7 +1,7 @@
 "use client";
 
 import { useRef, useState } from "react";
-import { api } from "../lib/api";
+import { api, friendlyErrorMessage } from "../lib/api";
 
 /**
  * 商家图片上传：选择本机文件后上传，服务端校验通过才可保存到商品或设置。
@@ -34,12 +34,17 @@ async function uploadOne(file: File): Promise<UploadedImage> {
       target = `${parsed.pathname}${parsed.search}`;
     }
   } catch { /* 保持原地址 */ }
-  const put = await fetch(target, {
-    method: "PUT",
-    headers: { "content-type": file.type },
-    body: file,
-    credentials: "include",
-  });
+  let put: Response;
+  try {
+    put = await fetch(target, {
+      method: "PUT",
+      headers: { "content-type": file.type },
+      body: file,
+      credentials: "include",
+    });
+  } catch (uploadError) {
+    throw new Error(`图片「${file.name}」上传失败：${friendlyErrorMessage(uploadError)}`);
+  }
   if (!put.ok) throw new Error(`图片「${file.name}」上传失败（${put.status}），请重试`);
   const completed = await api<{ asset: { id: string; publicUrl: string } }>(
     `/v1/merchant/uploads/${created.asset.id}/complete`,

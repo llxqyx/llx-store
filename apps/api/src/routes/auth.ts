@@ -249,6 +249,22 @@ export function registerAuthRoutes(
     return config.exposeDevAuthTokens ? { devToken: token } : {};
   }
 
+  // 注册/重发验证/找回密码统一返回 202 防枚举：邮件发送失败只记日志，
+  // 不能变成 500 暴露内部错误（账号已创建时更会让用户误以为注册失败）。
+  // 登录验证码不走这里，发送失败必须明确阻断并作废验证码。
+  async function deliverTokenBestEffort(
+    email: string,
+    purpose: AuthEmailInput["purpose"],
+    token: string,
+  ): Promise<{ devToken?: string }> {
+    try {
+      return await deliverToken(email, purpose, token);
+    } catch (error) {
+      app.log.error({ err: error, purpose }, "auth email send failed");
+      return config.exposeDevAuthTokens ? { devToken: token } : {};
+    }
+  }
+
   app.post(
     "/v1/auth/register",
     { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } },
@@ -275,7 +291,7 @@ export function registerAuthRoutes(
       let dev: { devToken?: string } = {};
       if (!user.emailVerifiedAt && user.status === "ACTIVE") {
         const token = await createAuthToken(prisma, user.id, "EMAIL_VERIFICATION", 24 * 60);
-        dev = await deliverToken(email, "EMAIL_VERIFICATION", token);
+        dev = await deliverTokenBestEffort(email, "EMAIL_VERIFICATION", token);
       }
 
       return reply.code(202).send({
@@ -329,7 +345,7 @@ export function registerAuthRoutes(
 
       if (user && !user.emailVerifiedAt && user.status === "ACTIVE") {
         const token = await createAuthToken(prisma, user.id, "EMAIL_VERIFICATION", 24 * 60);
-        dev = await deliverToken(email, "EMAIL_VERIFICATION", token);
+        dev = await deliverTokenBestEffort(email, "EMAIL_VERIFICATION", token);
       }
 
       return reply.code(202).send({
@@ -658,7 +674,7 @@ export function registerAuthRoutes(
 
       if (user?.emailVerifiedAt && user.status === "ACTIVE") {
         const token = await createAuthToken(prisma, user.id, "PASSWORD_RESET", 60);
-        dev = await deliverToken(email, "PASSWORD_RESET", token);
+        dev = await deliverTokenBestEffort(email, "PASSWORD_RESET", token);
       }
 
       return reply.code(202).send({

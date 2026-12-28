@@ -47,15 +47,26 @@ export async function generateMetadata(): Promise<Metadata> {
     robots: seo && !seo.indexable ? { index: false, follow: false } : undefined,
     icons: {
       icon: seo?.faviconUrl?.trim()
-        ? seo.faviconUrl.trim() + (seo.faviconUrl.includes("?") ? "&v=20261228b" : "?v=20261228b")
-        : "/favicon.ico?v=20261228b",
-      apple: "/icon-192.png?v=20261228b",
+        ? seo.faviconUrl.trim() + (seo.faviconUrl.includes("?") ? "&v=20261228c" : "?v=20261228c")
+        : "/favicon.ico?v=20261228c",
+      apple: "/icon-192.png?v=20261228c",
     },
     openGraph: {
+      type: "website",
+      siteName: title,
+      locale: "zh_CN",
       title,
       description,
       url: seo?.canonicalUrl,
-      images: seo?.shareImageUrl ? [seo.shareImageUrl] : undefined,
+      images: seo?.shareImageUrl
+        ? [{ url: seo.shareImageUrl, width: 1200, height: 630, alt: title }]
+        : [{ url: "https://llxqy.me/images/og-store.jpg", width: 1200, height: 630, alt: title }],
+    },
+    twitter: {
+      card: "summary_large_image",
+      title,
+      description,
+      images: [seo?.shareImageUrl || "https://llxqy.me/images/og-store.jpg"],
     },
   };
 }

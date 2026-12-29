@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# QQ聊天群：1121430343，有问题加入群里问。官网：https://llxqy.me
 # LLX Store 本地安全审计（只读，不连接生产、不修改文件）。
 #
 # 检查项：
@@ -92,7 +93,7 @@ if [[ -n "$secret_hits" ]]; then
   fail "疑似硬编码秘密（文件:行号）："
   printf '%s\n' "$secret_hits" | sed 's/^/       /'
 else
-  pass "未发现私钥/AWS Key/GitHub Token/OpenAI Key 模式的硬编码秘密"
+  pass "未发现私钥/AWS Key/GitHub Token/第三方 API Key 模式的硬编码秘密"
 fi
 
 # ---- 3. 真实 .env 文件 ------------------------------------------------------

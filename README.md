@@ -1,4 +1,10 @@
+<!-- QQ聊天群：1121430343，有问题加入群里问。 -->
+
 # LLX Store
+
+QQ聊天群：1121430343（安装、使用或二次开发遇到问题，加入群里交流）
+
+官网：https://llxqy.me —— LLX 官方门户，产品、公告与服务状态统一入口。LLX Store 是 LLX 旗下的多店铺商城平台，商家入驻与分站独立经营；官网可查看 LLX 全部产品（商城、统一账号、邮箱、支付中心、验证器等）、最新公告、帮助文档与服务状态。
 
 开源多租户商城系统，支持多级分站、商家入驻与独立店铺运营。
 
@@ -106,6 +112,8 @@ https://你的域名/admin
 
 ## 项目地址
 
+- 官网：https://llxqy.me
+- QQ聊天群：1121430343
 - GitHub：https://github.com/llxqyx/llx-store
 - Releases：https://github.com/llxqyx/llx-store/releases
 - License：GPL-3.0

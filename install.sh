@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# QQ聊天群：1121430343，有问题加入群里问。官网：https://llxqy.me
 # LLX Store 一键安装脚本（Ubuntu / Debian / CentOS，宝塔式一条命令）
 #
 # 在新服务器上以 root 执行一条短命令即可（域名换成托管地址，

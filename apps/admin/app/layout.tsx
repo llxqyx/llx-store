@@ -1,3 +1,4 @@
+// QQ聊天群：1121430343，有问题加入群里问。官网：https://llxqy.me
 import type { Metadata } from "next";
 import type { ReactNode } from "react";
 import { AdminScrollRestoration } from "./components/scroll-restoration";

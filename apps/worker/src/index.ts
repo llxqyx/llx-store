@@ -1,3 +1,4 @@
+// QQ聊天群：1121430343，有问题加入群里问。官网：https://llxqy.me
 import { Queue, Worker } from "bullmq";
 import { Redis } from "ioredis";
 import { z } from "zod";

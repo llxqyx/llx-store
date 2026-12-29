@@ -44,8 +44,26 @@ export function buildAuthEmail(
       text: `你的登录验证码：${token}，10 分钟内有效。如非本人操作，请尽快修改密码并启用两步验证。`,
     };
   }
+  const base = publicStorefrontUrl.replace(/\/$/, "");
+  const url = `${base}/reset-password?token=${encodeURIComponent(token)}`;
   return {
     subject: "重置你的 LLX Store 密码",
-    text: `你的密码重置令牌：${token}`,
+    text: [
+      "你好，",
+      "",
+      "点击下面的链接设置新密码：",
+      url,
+      "",
+      "链接 60 分钟内有效，只能使用一次。重置成功后，之前登录的设备会全部退出，需要用新密码重新登录。",
+      "如果按钮无法打开，请复制上面的完整链接到浏览器打开。",
+      "如非本人操作，请忽略这封邮件，你的密码不会被修改。",
+    ].join("\n"),
+    html: [
+      `<p>你好，</p>`,
+      `<p>点击下面的按钮设置新密码：</p>`,
+      `<p><a href="${escapeHtml(url)}" style="display:inline-block;padding:12px 28px;background:#b91c1c;color:#ffffff;text-decoration:none;border-radius:6px;font-weight:600">重置密码</a></p>`,
+      `<p>如果按钮无法打开，请复制下面的完整链接到浏览器打开：<br><a href="${escapeHtml(url)}">${escapeHtml(url)}</a></p>`,
+      `<p>链接 60 分钟内有效，只能使用一次。重置成功后，之前登录的设备会全部退出，需要用新密码重新登录。如非本人操作，请忽略这封邮件，你的密码不会被修改。</p>`,
+    ].join("\n"),
   };
 }

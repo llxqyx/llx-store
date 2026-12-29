@@ -173,6 +173,7 @@ export function MerchantShell({ children }: { children: ReactNode }) {
           <OAuthLogin intent="merchant" />
           <p className="mc-muted">或使用账号/邮箱密码登录</p>
           <Link className="mc-btn mc-btn-primary" href="/login">账号/邮箱登录</Link>
+          <p className="mc-muted"><Link href="/forgot-password">忘记密码？点这里重置</Link></p>
         </div>
       </div>
     );

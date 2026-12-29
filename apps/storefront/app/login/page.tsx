@@ -69,7 +69,7 @@ export default function LoginPage() {
           使用 Passkey 登录
         </button>
         <OAuthLogin />
-        <p className="muted">还没有账号？<Link href="/register">注册</Link></p>
+        <p className="muted"><Link href="/forgot-password">忘记密码？</Link> · 还没有账号？<Link href="/register">注册</Link></p>
       </section>
     </main>
   );

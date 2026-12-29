@@ -672,9 +672,22 @@ export function registerAuthRoutes(
       const user = await prisma.user.findUnique({ where: { email } });
       let dev: { devToken?: string } = {};
 
-      if (user?.emailVerifiedAt && user.status === "ACTIVE") {
-        const token = await createAuthToken(prisma, user.id, "PASSWORD_RESET", 60);
-        dev = await deliverTokenBestEffort(email, "PASSWORD_RESET", token);
+      if (user && user.status === "ACTIVE") {
+        // 同一邮箱 60 秒内只发一封，避免被拿来刷邮件；响应始终一致防枚举。
+        // 未验证邮箱也可重置：能收到重置邮件即证明邮箱归属，重置时一并标记验证。
+        const recent = await prisma.authToken.findFirst({
+          where: {
+            userId: user.id,
+            purpose: "PASSWORD_RESET",
+            usedAt: null,
+            createdAt: { gt: new Date(Date.now() - 60_000) },
+          },
+          select: { id: true },
+        });
+        if (!recent) {
+          const token = await createAuthToken(prisma, user.id, "PASSWORD_RESET", 60);
+          dev = await deliverTokenBestEffort(email, "PASSWORD_RESET", token);
+        }
       }
 
       return reply.code(202).send({
@@ -708,7 +721,10 @@ export function registerAuthRoutes(
       await prisma.$transaction([
         prisma.user.update({
           where: { id: authToken.userId },
-          data: { passwordHash: await hashPassword(body.password) },
+          data: {
+            passwordHash: await hashPassword(body.password),
+            emailVerifiedAt: authToken.user.emailVerifiedAt ?? new Date(),
+          },
         }),
         prisma.authToken.update({ where: { id: authToken.id }, data: { usedAt: new Date() } }),
         prisma.session.updateMany({

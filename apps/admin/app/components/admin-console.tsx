@@ -3012,6 +3012,7 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
             <label>{tr("login.emailCode")}<input name="emailCode" inputMode="numeric" autoComplete="one-time-code" maxLength={6} /></label>
             <button className="button button-primary" type="submit">{tr("login.submit")}</button>
           </form>
+          <p className="muted" style={{ textAlign: "center", marginTop: 12 }}><a href="/forgot-password">{tr("login.forgotPassword")}</a></p>
         </section>
       </main>
     );

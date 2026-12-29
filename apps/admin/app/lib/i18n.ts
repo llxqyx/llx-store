@@ -123,6 +123,7 @@ const ROWS: Row[] = [
   ["login.password", "密码", "密碼", "Password", "パスワード", "비밀번호"],
   ["login.mfaCode", "两步验证代码（启用 MFA 时填写）", "兩步驟驗證碼（啟用 MFA 時填寫）", "Two-factor code (if MFA is enabled)", "二要素認証コード（MFA 有効時）", "2단계 인증 코드(MFA 사용 시)"],
   ["login.emailCode", "邮箱验证码（收到登录验证邮件时填写）", "信箱驗證碼（收到登入驗證郵件時填寫）", "Email code (if you received a sign-in email)", "メール認証コード（ログイン確認メール受信時）", "이메일 인증 코드(로그인 확인 메일을 받은 경우)"],
+  ["login.forgotPassword", "忘记密码？点这里重置", "忘記密碼？點這裡重置", "Forgot password? Reset it here", "パスワードを忘れた方はこちら", "비밀번호를 잊으셨나요? 여기서 재설정"],
   ["login.submit", "登录", "登入", "Sign in", "ログイン", "로그인"],
   ["login.failed", "登录失败", "登入失敗", "Sign-in failed", "ログインに失敗しました", "로그인 실패"],
   ["login.loadFailed", "无法加载管理后台", "無法載入管理後台", "Could not load the admin console", "管理画面を読み込めませんでした", "관리자 화면을 불러오지 못했습니다"],

@@ -317,6 +317,7 @@ export async function probeDomainMonitor(input: {
   domain: MonitorDomainLike;
   config: MonitorConfigLike;
   cnameTarget?: string | null;
+  platformAddresses?: string[];
   deps?: MonitorProbeDeps;
 }): Promise<MonitorProbeResult> {
   const { domain, config } = input;
@@ -386,6 +387,7 @@ export async function probeDomainMonitor(input: {
       : evaluateDnsRecords({
           cnameRecords: cname.value, aRecords: a.value, aaaaRecords: aaaa.value,
           expectedTarget: input.cnameTarget ?? null,
+          platformAddresses: input.platformAddresses ?? [],
         });
     dnsStatus = evaluated.status;
     const privateAddresses = [...a.value, ...aaaa.value].filter((ip) => isBlockedIp(ip));

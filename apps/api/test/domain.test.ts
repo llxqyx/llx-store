@@ -281,6 +281,9 @@ describe("分店域名管理纯逻辑", () => {
     expect(evaluateDnsRecords({ cnameRecords: [], aRecords: ["203.0.113.10"], aaaaRecords: [] }).status).toBe("NOT_CONFIGURED");
     expect(evaluateDnsRecords({ cnameRecords: ["ingress.example.com."], aRecords: [], aaaaRecords: [], expectedTarget: "ingress.example.com" }).status).toBe("OK");
     expect(evaluateDnsRecords({ cnameRecords: [], aRecords: ["203.0.113.10"], aaaaRecords: [], expectedTarget: "ingress.example.com" }).status).toBe("MISMATCH");
+    // A 记录直接指向平台服务器即已接入，不再报无法判定/指向不正确。
+    expect(evaluateDnsRecords({ cnameRecords: [], aRecords: ["203.0.113.10"], aaaaRecords: [], platformAddresses: ["203.0.113.10"] }).status).toBe("OK");
+    expect(evaluateDnsRecords({ cnameRecords: [], aRecords: ["203.0.113.10"], aaaaRecords: [], expectedTarget: "ingress.example.com", platformAddresses: ["203.0.113.10"] }).status).toBe("OK");
     expect(certificateCoversHostname("DNS:shop.example.com, DNS:*.example.org", "shop.example.com")).toBe(true);
     expect(certificateCoversHostname("DNS:*.example.org", "a.example.org")).toBe(true);
     expect(certificateCoversHostname("DNS:other.example.com", "shop.example.com")).toBe(false);

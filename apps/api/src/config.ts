@@ -123,6 +123,9 @@ const envSchema = z.object({
   LISTENER_TOKEN: z.string().trim().min(32).optional(),
   // 分店域名接入：CNAME 应指向的平台域名；未配置时 check-dns 明确返回未配置，不做虚构判定。
   DOMAIN_CNAME_TARGET: z.string().trim().toLowerCase().regex(/^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/).optional(),
+  // 平台服务器公网 IP（逗号分隔）：域名 A/AAAA 直接指向平台服务器同样判定已接入，
+  // 不要求必须 CNAME；泛解析到服务器的商家/分站域名据此判定，不再报无法判定。
+  DOMAIN_PLATFORM_IPS: z.string().trim().max(500).optional(),
   // 系统二级域名后缀，默认 example.com（分店申请 abc 即分配 abc.example.com）；
   // 域名策略表中的 systemDomainSuffix 优先于此环境变量。仅为配置，不改动任何 DNS。
   DOMAIN_SYSTEM_SUFFIX: z.string().trim().toLowerCase().regex(/^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+([a-z]{2,}|localhost)$/).default("example.com"),
@@ -215,6 +218,7 @@ export interface ApiConfig {
   publicApiUrl: string;
   listenerToken?: string;
   domainCnameTarget?: string;
+  domainPlatformIps?: string[];
   domainSystemSuffix: string;
   /** 商家域名后缀（默认 example.net）；可选以兼容存量测试/注入配置，缺省按 example.net。 */
   domainMerchantSuffix?: string;
@@ -339,6 +343,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
     publicApiUrl: parsed.PUBLIC_API_URL.replace(/\/$/, ""),
     listenerToken: parsed.LISTENER_TOKEN,
     domainCnameTarget: parsed.DOMAIN_CNAME_TARGET,
+    domainPlatformIps: (parsed.DOMAIN_PLATFORM_IPS ?? "").split(",").map((v) => v.trim()).filter(Boolean),
     domainSystemSuffix: parsed.DOMAIN_SYSTEM_SUFFIX,
     domainMerchantSuffix: parsed.DOMAIN_MERCHANT_SUFFIX,
     wildcardSslReady: parsed.WILDCARD_SSL_READY,

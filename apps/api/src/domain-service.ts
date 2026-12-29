@@ -751,10 +751,17 @@ export function evaluateDnsRecords(input: {
   aRecords: string[];
   aaaaRecords: string[];
   expectedTarget?: string | null;
+  platformAddresses?: string[];
 }): { status: DomainDnsStatus; matched: string | null; detail: string } {
   const target = input.expectedTarget ? normalizeHostname(input.expectedTarget) : null;
   const cname = input.cnameRecords.map((r) => normalizeHostname(r)).filter((r): r is string => Boolean(r));
   const addresses = [...input.aRecords, ...input.aaaaRecords].filter(Boolean);
+  // A/AAAA 直接指向平台服务器即已接入（泛解析商家/分站域名就是这种），
+  // 不必再要求 CNAME，也不因未配接入域名报无法判定。
+  const platformHit = addresses.find((ip) => (input.platformAddresses ?? []).includes(ip));
+  if (platformHit) {
+    return { status: "OK", matched: platformHit, detail: `A 记录已指向平台服务器 ${platformHit}，域名已接入` };
+  }
   if (target) {
     if (cname.includes(target)) {
       return { status: "OK", matched: target, detail: `CNAME 已正确指向 ${target}` };

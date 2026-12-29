@@ -451,6 +451,7 @@ export function registerDomainCenterRoutes(
           aRecords: a.records,
           aaaaRecords: aaaa.records,
           expectedTarget: target,
+          platformAddresses: config.domainPlatformIps ?? [],
         });
     const unverified = domain.verificationStatus !== "VERIFIED" && !domain.verified;
     const detail = {

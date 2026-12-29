@@ -129,6 +129,50 @@ function desensitizeItem(item: Record<string, unknown>): Record<string, unknown>
   };
 }
 
+
+// 任务告警去重：同一域名监控告警只保留一条未解决 JobAlert，重复检测只更新不新建，
+// 避免后台任务告警列表被同一问题刷屏。
+async function upsertJobAlert(
+  tx: Prisma.TransactionClient,
+  domain: { id: string; tenantId: string; hostname: string },
+  draft: { type: string; severity: string; title: string; message: string },
+  alertId: string,
+): Promise<void> {
+  const existing = await tx.jobAlert.findFirst({
+    where: {
+      tenantId: domain.tenantId,
+      source: "domain-monitor",
+      status: "OPEN",
+      detail: { path: ["alertId"], equals: alertId },
+    },
+    orderBy: { createdAt: "desc" },
+  });
+  const data = {
+    severity: (draft.severity === "CRITICAL" ? "CRITICAL" : "WARNING") as "CRITICAL" | "WARNING",
+    title: draft.title,
+    message: draft.message,
+    detail: { domainId: domain.id, hostname: domain.hostname, alertId, type: draft.type } as Prisma.InputJsonValue,
+  };
+  if (existing) {
+    await tx.jobAlert.update({ where: { id: existing.id }, data });
+    // 历史重复的同告警任务记录一并解决，只留最新一条。
+    await tx.jobAlert.updateMany({
+      where: {
+        tenantId: domain.tenantId,
+        source: "domain-monitor",
+        status: "OPEN",
+        id: { not: existing.id },
+        detail: { path: ["alertId"], equals: alertId },
+      },
+      data: { status: "RESOLVED", resolvedAt: new Date() },
+    });
+  } else {
+    await tx.jobAlert.create({
+      data: { tenantId: domain.tenantId, source: "domain-monitor", ...data },
+    });
+  }
+}
+
 export function registerDomainMonitorRoutes(
   app: FastifyInstance,
   prisma: PrismaClient,
@@ -273,6 +317,7 @@ export function registerDomainMonitorRoutes(
       domain,
       config: configLike,
       cnameTarget: config.domainCnameTarget ?? null,
+      platformAddresses: config.domainPlatformIps ?? [],
       deps: options.probeDeps,
     });
     const now = new Date();
@@ -395,16 +440,7 @@ export function registerDomainMonitorRoutes(
             },
           });
           if (shouldNotify) {
-            await tx.jobAlert.create({
-              data: {
-                tenantId: domain.tenantId,
-                severity: draft.severity === "CRITICAL" ? "CRITICAL" : "WARNING",
-                source: "domain-monitor",
-                title: draft.title,
-                message: draft.message,
-                detail: { domainId: domain.id, hostname: domain.hostname, alertId: open.id, type: draft.type } as Prisma.InputJsonValue,
-              },
-            });
+            await upsertJobAlert(tx, domain, draft, open.id);
           }
         } else {
           const created = await tx.domainMonitorAlert.create({
@@ -424,16 +460,7 @@ export function registerDomainMonitorRoutes(
               notifiedAt: now,
             },
           });
-          await tx.jobAlert.create({
-            data: {
-              tenantId: domain.tenantId,
-              severity: draft.severity === "CRITICAL" ? "CRITICAL" : "WARNING",
-              source: "domain-monitor",
-              title: draft.title,
-              message: draft.message,
-              detail: { domainId: domain.id, hostname: domain.hostname, alertId: created.id, type: draft.type } as Prisma.InputJsonValue,
-            },
-          });
+          await upsertJobAlert(tx, domain, draft, created.id);
         }
       }
       // 本次检测已恢复的类型自动解决（保留历史，dedupeKey 置空）。
@@ -454,6 +481,15 @@ export function registerDomainMonitorRoutes(
               resolvedAt: now,
               resolutionNote: "监控复检已恢复，自动解决",
             },
+          });
+          await tx.jobAlert.updateMany({
+            where: {
+              tenantId: domain.tenantId,
+              source: "domain-monitor",
+              status: "OPEN",
+              detail: { path: ["alertId"], equals: row.id },
+            },
+            data: { status: "RESOLVED", resolvedAt: now },
           });
         }
       }

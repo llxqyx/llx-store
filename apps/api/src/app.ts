@@ -1,3 +1,4 @@
+// QQ聊天群：1121430343，有问题加入群里问。官网：https://llxqy.me
 import { createHash, randomBytes } from "node:crypto";
 import cookie from "@fastify/cookie";
 import cors from "@fastify/cors";

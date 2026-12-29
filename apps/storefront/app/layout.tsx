@@ -1,3 +1,4 @@
+// QQ聊天群：1121430343，有问题加入群里问。官网：https://llxqy.me
 import type { Metadata, Viewport } from "next";
 import { headers } from "next/headers";
 import type { ReactNode } from "react";

@@ -2298,6 +2298,16 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
     }
   }
 
+  async function testPluginConfig(plugin: Plugin) {
+    try {
+      const result = await api<{ message: string }>(`/v1/admin/plugins/${plugin.code}/test-config`, { method: "POST", body: "{}" });
+      setMessage(`插件 ${plugin.name} 测试通过：${result.message}`);
+      await load();
+    } catch (testError) {
+      setError(testError instanceof Error ? testError.message : "测试配置失败");
+    }
+  }
+
   async function syncTelegramShop() {
     try {
       const result = await api<{ count: number }>("/v1/admin/plugins/telegram-shop/sync-products", {
@@ -2341,13 +2351,13 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
       if (!raw) throw new Error("请粘贴插件 manifest JSON，或选择插件包文件");
       const parsed = JSON.parse(raw);
       const manifest = parsed.manifest ?? parsed;
-      await api("/v1/admin/plugins/custom", {
+      const installed = await api<{ code: string; name: string }>("/v1/admin/plugins/custom", {
         method: "POST",
         body: JSON.stringify({ manifest, secret: String(form.get("secret") ?? "").trim() || undefined }),
       });
-      setMessage(`自写插件「${manifest.name}」已安装，默认停用，请在本页配置表单填写并启用。`);
+      setMessage(`插件「${installed.name}」已安装，请在本页配置表单填写并保存启用。`);
       await load();
-      openPluginConfig(String(manifest.code), false);
+      openPluginConfig(installed.code, false);
     } catch (installError) {
       setError(installError instanceof Error ? installError.message : "自写插件安装失败");
     }
@@ -4252,7 +4262,7 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
             {plugins.map((plugin) => {
               const cfg = plugin.config ?? {};
               const fields: Array<[string, string, string]> =
-                plugin.code === "telegram-shop" ? [["chatId", "Telegram 频道/群 Chat ID", "@频道用户名或 -100 开头 ID"], ["shopUrl", "商城地址", "https://shop.example.com"], ["botUsername", "Bot 用户名", ""]] :
+                plugin.code === "telegram-shop" ? [["chatId", "Telegram 频道/群 Chat ID", "@频道用户名或 -100 开头 ID"], ["shopUrl", "商城地址", "https://shop.example.com"], ["botUsername", "Bot 用户名", ""], ["syncLimit", "每次同步商品数量（1-50）", "20"]] :
                 plugin.code === "notify-admin-email" ? [["recipients", "管理员邮箱（多个用逗号分隔）", "admin@example.com"]] :
                 plugin.code.startsWith("notify-") ? [] :
                 plugin.type === "GOOGLE_OIDC" || plugin.type === "LLX_ID" ? [["issuer", "Issuer 地址", ""], ["clientId", "Client ID", ""], ["redirectUri", "回调地址", `https://商城域名/v1/auth/providers/${plugin.code}/callback`]] :
@@ -4273,13 +4283,13 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
               const notifyEvents: Array<[string, string]> = [["order.created", "新订单"], ["order.paid", "订单支付成功"], ["payment.qr_proof_submitted", "扫码付款凭证待核验"], ["order.refunded", "订单退款"], ["order.partially_refunded", "部分退款"], ["order.cancelled", "订单取消"]];
               const selectedEvents = typeof cfg.events === "string" ? cfg.events.split(",") : notifyEvents.map(([code]) => code);
               return (
-                <form className="compact-form" id={`plugin-config-${plugin.code}`} key={plugin.id} onSubmit={(event) => void savePlugin(event, plugin)} style={{ borderTop: "1px solid var(--border)", paddingTop: 18, marginTop: 18, ...(configOpen ? { border: "1px solid var(--accent, #2563eb)", borderRadius: 12, padding: 18, background: "rgba(37,99,235,.04)" } : {}) }}>
+                <form className="compact-form" id={`plugin-config-${plugin.code}`} key={plugin.id} onSubmit={(event) => void savePlugin(event, plugin)} style={{ borderTop: "1px solid var(--border)", paddingTop: 18, marginTop: 18, ...(configOpen ? { position: "fixed" as const, inset: "12px", zIndex: 60, overflowY: "auto" as const, border: "1px solid var(--accent, #2563eb)", borderRadius: 12, padding: 18, background: "var(--card, #fff)", boxShadow: "0 12px 48px rgba(0,0,0,.35)" } : {}) }}>
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12, flexWrap: "wrap" }}>
                     <div>
                       <h3 style={{ margin: 0 }}>{plugin.name}</h3>
                       <p className="muted">{plugin.code} · {plugin.type} · {installedInMarket ? "已安装" : "内置配置"} · {plugin.enabled ? "已启用" : "未启用"} · 密钥{plugin.hasSecret ? "已保存" : "未配置"}</p>
                     </div>
-                    <button type="button" className="button button-secondary" aria-expanded={configOpen} onClick={() => setOpenPluginCodes((current) => ({ ...current, [plugin.code]: !configOpen }))}>{configOpen ? "收起配置" : "展开配置"}</button>
+                    <button type="button" className="button button-secondary" aria-expanded={configOpen} onClick={() => setOpenPluginCodes((current) => ({ ...current, [plugin.code]: !configOpen }))}>{configOpen ? "关闭配置" : "展开配置"}</button>
                   </div>
                   {configOpen ? (<>
                   <label>插件名称<input name="name" defaultValue={plugin.name} required /></label>
@@ -4299,6 +4309,7 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
                   <label><input name="enabled" type="checkbox" defaultChecked={plugin.enabled} /> 启用插件</label>
                   <div className="inline-actions">
                     <button className="button button-primary" type="submit">保存配置</button>
+                    <button type="button" onClick={() => void testPluginConfig(plugin)}>测试配置</button>
                     {plugin.code.startsWith("notify-") && plugin.code !== "notify-admin-email" && plugin.enabled ? <button type="button" onClick={() => void testNotifyChannel(plugin)}>发送测试消息</button> : null}
                     {plugin.code === "telegram-shop" && plugin.enabled ? <button type="button" onClick={() => void syncTelegramShop()}>同步商品到 Telegram</button> : null}
                     <button type="button" onClick={() => void downloadPlugin(plugin.code)}>下载插件包</button>
@@ -5152,13 +5163,13 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
                 </>) : null}
                 {showFeature("plugin-market") ? (<>
                 <h2 id="plugin-market">插件市场</h2>
-                <p className="muted">插件可安装、下载插件包；也可安装自己写的插件（声明式 manifest：名称、版本、权限、事件、Webhook，服务端校验保存，不执行任意代码）。已安装插件点「在本页配置」会展开本页上方的配置表单并定位过去，直接填写保存，不用跳转；收款方式与扫码监听设备另在支付网关页维护。</p>
+                <p className="muted">插件可安装、下载插件包；也可安装自己写的插件（声明式 manifest：名称、版本、权限、事件、Webhook，服务端校验保存，不执行任意代码）。已安装插件点「在本页配置」会直接弹出配置表单填写保存；下载的插件包填好配置后可在此上传安装，密钥保留不覆盖；收款方式与扫码监听设备另在支付网关页维护。</p>
                 <form className="compact-form" onSubmit={(e) => void installCustomPlugin(e)}>
-                  <h3>安装自写插件</h3>
+                  <h3>安装插件包 / 自写插件</h3>
                   <label>插件包文件<input name="manifestFile" type="file" accept=".json,application/json" /></label>
                   <label>或粘贴 manifest JSON<textarea name="manifest" rows={6} placeholder={'{"code":"my-plugin","name":"我的插件","version":"1.0.0","description":"说明","permissions":["orders.read"],"events":["order.paid"],"webhookUrl":"https://example.com/hook"}'} /></label>
                   <label>插件密钥（可选，加密保存）<input name="secret" type="password" autoComplete="new-password" /></label>
-                  <button className="button button-primary" type="submit">安装自写插件</button>
+                  <button className="button button-primary" type="submit">上传安装插件</button>
                 </form>
                 <div className="inline-actions">
                   <span className="status">目录 {nextCenter.pluginItems.length}</span>

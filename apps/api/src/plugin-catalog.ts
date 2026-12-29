@@ -78,3 +78,57 @@ export async function ensureInstalledPluginConfigs(
     });
   }
 }
+
+// 下载包代码（可能是市场目录代码，也可能是配置记录代码）解析为
+// 对应插件。系统/市场插件包上传安装时按此映射落到真实插件，
+// 不再以「系统保留代码」拒绝；自写插件返回 null 走自写流程。
+export function resolvePluginPackageTarget(code: string): { target: PluginConfigTarget; catalogCodes: string[] } | null {
+  if (PLUGIN_CONFIG_TARGETS[code]) {
+    return { target: PLUGIN_CONFIG_TARGETS[code], catalogCodes: [code] };
+  }
+  const catalogCodes = catalogCodesForPluginCode(code);
+  const mapped = catalogCodes.filter((catalogCode) => PLUGIN_CONFIG_TARGETS[catalogCode]?.code === code);
+  if (mapped.length) return { target: PLUGIN_CONFIG_TARGETS[mapped[0]], catalogCodes: mapped };
+  return null;
+}
+
+// 合并插件包里填好的配置值：非空值覆盖，空值不冲掉已有配置。
+export function mergePluginConfig(
+  existing: Record<string, unknown>,
+  incoming: Record<string, unknown>,
+): Record<string, unknown> {
+  const merged = { ...existing };
+  for (const [key, value] of Object.entries(incoming)) {
+    if (value === "" || value === null || value === undefined) continue;
+    merged[key] = value;
+  }
+  return merged;
+}
+
+const REQUIRED_FIELDS: Record<string, Array<[string, string]>> = {
+  "telegram-shop": [["chatId", "Telegram 频道/群 Chat ID"]],
+  smtp: [["host", "SMTP 服务器"], ["port", "SMTP 端口"], ["username", "发件邮箱账号"], ["fromEmail", "发件邮箱"]],
+  google: [["clientId", "Client ID"], ["redirectUri", "回调地址"]],
+  "llx-id": [["clientId", "Client ID"], ["redirectUri", "回调地址"]],
+  qq: [["appId", "QQ App ID"], ["redirectUri", "回调地址"]],
+  "payment-epay": [["apiBaseUrl", "易支付接口地址"], ["merchantId", "商户 ID（PID）"]],
+  "payment-alipay": [["appId", "App ID"], ["merchantId", "商户号"]],
+  "payment-wechat": [["appId", "App ID"], ["merchantId", "商户号"]],
+  "notify-admin-email": [["recipients", "管理员邮箱"]],
+};
+const SECRET_REQUIRED = new Set(["telegram-shop", "smtp", "google", "llx-id", "qq", "payment-epay", "notify-wecom", "notify-feishu", "notify-dingtalk"]);
+
+// 统一测试配置校验：返回缺失项中文名，空数组表示配置完整。
+export function missingPluginConfig(code: string, config: Record<string, unknown>, hasSecret: boolean): string[] {
+  const missing: string[] = [];
+  for (const [key, label] of REQUIRED_FIELDS[code] ?? []) {
+    const value = config[key];
+    if (typeof value !== "string" || !value.trim()) missing.push(label);
+  }
+  if (code === "telegram-shop") {
+    const limit = Number(config.syncLimit ?? 20);
+    if (!Number.isInteger(limit) || limit < 1 || limit > 50) missing.push("每次同步商品数量（1-50）");
+  }
+  if (SECRET_REQUIRED.has(code) && !hasSecret) missing.push("密钥");
+  return missing;
+}

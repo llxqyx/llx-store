@@ -15,7 +15,7 @@ import { encryptSecret } from "../secret.js";
 import { resolveTenantImageUrl } from "../tenant-image-asset.js";
 import { resolveTenant } from "../tenant.js";
 import { deliverTenantWebhook } from "../webhook-delivery.js";
-import { ensureInstalledPluginConfigs } from "../plugin-catalog.js";
+import { ensureInstalledPluginConfigs, pluginConfigTarget } from "../plugin-catalog.js";
 
 const text = (max = 200) => z.string().trim().min(1).max(max);
 const optionalText = (max = 500) => z.string().trim().max(max).optional().transform((v) => v || undefined);
@@ -147,10 +147,12 @@ export function registerNextCenterRoutes(app: FastifyInstance, prisma: PrismaCli
     (tx, tenantId, body) => tx.developerApp.create({ data: { tenantId, ...body } }));
   create("/v1/admin/next-center/plugin-installations", z.object({ pluginCode: text(80), permissions: optionalText(500) }),
     async (tx, tenantId, body) => {
-      const installation = await tx.pluginInstallation.upsert({ where: { tenantId_pluginCode: { tenantId, pluginCode: body.pluginCode } }, create: { tenantId, pluginCode: body.pluginCode, permissions: body.permissions ?? "" }, update: { active: true, permissions: body.permissions ?? "" } });
       // 安装即建配置记录，安装后点「在本页配置」能直接展开表单填写保存。
       await ensureInstalledPluginConfigs(tx, tenantId, [{ pluginCode: body.pluginCode }]);
-      return installation;
+      const target = pluginConfigTarget(body.pluginCode);
+      const plugin = await tx.plugin.findUnique({ where: { tenantId_code: { tenantId, code: target.code } }, select: { enabled: true } });
+      // 市场 active 与插件 enabled 保持一致：未配置启用前不显示已启用。
+      return tx.pluginInstallation.upsert({ where: { tenantId_pluginCode: { tenantId, pluginCode: body.pluginCode } }, create: { tenantId, pluginCode: body.pluginCode, active: Boolean(plugin?.enabled), permissions: body.permissions ?? "" }, update: { active: Boolean(plugin?.enabled), permissions: body.permissions ?? "" } });
     });
   // 推广员：按已注册用户邮箱开通（不让管理员填内部 userId），
   // 推广码不填自动生成；同一用户在本店只能有一个推广码。
@@ -336,7 +338,12 @@ export function registerNextCenterRoutes(app: FastifyInstance, prisma: PrismaCli
     return withTenantTransaction(prisma, tenant.id, async (tx) => {
       const existing = await tx.pluginInstallation.findFirst({ where: { id: params.id, tenantId: tenant.id  } });
       if (!existing) throw notFound("插件安装记录不存在");
-      return tx.pluginInstallation.update({ where: { id: existing.id }, data: body  });
+      const updated = await tx.pluginInstallation.update({ where: { id: existing.id }, data: body  });
+      // 市场启停同步插件 enabled，两处状态一致。
+      await ensureInstalledPluginConfigs(tx, tenant.id, [{ pluginCode: existing.pluginCode }]);
+      const target = pluginConfigTarget(existing.pluginCode);
+      await tx.plugin.updateMany({ where: { tenantId: tenant.id, code: target.code }, data: { enabled: body.active } });
+      return updated;
     });
   });
 

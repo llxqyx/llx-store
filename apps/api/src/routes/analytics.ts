@@ -6,6 +6,7 @@ import { requireTenantPermission, requireUser } from "../auth.js";
 import type { ApiConfig } from "../config.js";
 import { withTenantTransaction } from "../db.js";
 import { resolveTenant } from "../tenant.js";
+import { tenantKind } from "../store-access.js";
 
 const paidStatuses = ["PAID", "PROCESSING", "FULFILLED", "PARTIALLY_REFUNDED", "REFUNDED"] as const;
 
@@ -110,15 +111,19 @@ export function registerAnalyticsRoutes(
     // 平台管理员看全部正常分站；本店 OWNER/ADMIN 看本店+下级；其他角色只看本店。
     const isPlatform = Boolean(auth.platformAdmin);
     const canSeeSubtree = isPlatform || member.role === "OWNER" || member.role === "ADMIN";
+    const selfKindRow = await prisma.tenant.findUnique({
+      where: { id: tenant.id },
+      select: { merchantShop: { select: { id: true } }, storeSubscription: { select: { id: true } } },
+    }).catch(() => null);
     let branchScope: "platform" | "subtree" | "self" = "self";
-    let branchTenants = [{ id: tenant.id, name: tenant.name, slug: tenant.slug, status: tenant.status }];
+    let branchTenants: Array<{ id: string; name: string; slug: string; status: string; parentTenantId: string | null; merchantShop: { id: string } | null; storeSubscription: { id: string } | null }> = [{ id: tenant.id, name: tenant.name, slug: tenant.slug, status: tenant.status, parentTenantId: tenant.parentTenantId ?? null, merchantShop: selfKindRow?.merchantShop ?? null, storeSubscription: selfKindRow?.storeSubscription ?? null }];
     if (isPlatform) {
       branchScope = "platform";
       branchTenants = await prisma.tenant.findMany({
         where: { status: "ACTIVE" },
         orderBy: { createdAt: "asc" },
-        take: 201,
-        select: { id: true, name: true, slug: true, status: true },
+        take: 2000,
+        select: { id: true, name: true, slug: true, status: true, parentTenantId: true, merchantShop: { select: { id: true } }, storeSubscription: { select: { id: true } } },
       });
     } else if (canSeeSubtree && tenant.hierarchyPath && tenant.hierarchyPath !== "/") {
       branchScope = "subtree";
@@ -128,8 +133,8 @@ export function registerAnalyticsRoutes(
           OR: [{ id: tenant.id }, { hierarchyPath: { startsWith: tenant.hierarchyPath } }],
         },
         orderBy: [{ depth: "asc" }, { createdAt: "asc" }],
-        take: 201,
-        select: { id: true, name: true, slug: true, status: true },
+        take: 2000,
+        select: { id: true, name: true, slug: true, status: true, parentTenantId: true, merchantShop: { select: { id: true } }, storeSubscription: { select: { id: true } } },
       });
     } else if (canSeeSubtree) {
       // hierarchyPath 未回填的旧店铺：按 parentTenantId 逐层收集下级。
@@ -137,7 +142,7 @@ export function registerAnalyticsRoutes(
       const all = await prisma.tenant.findMany({
         where: { status: "ACTIVE" },
         take: 2000,
-        select: { id: true, name: true, slug: true, status: true, parentTenantId: true },
+        select: { id: true, name: true, slug: true, status: true, parentTenantId: true, merchantShop: { select: { id: true } }, storeSubscription: { select: { id: true } } },
       });
       const byParent = new Map<string, typeof all>();
       for (const row of all) {
@@ -159,9 +164,14 @@ export function registerAnalyticsRoutes(
       }
       if (collected.size) branchTenants = [...collected.values()];
     }
-    const branchTruncated = branchTenants.length > 200;
+    // 商家独立店铺与主站不算分站：分站数与分站排行只统计真分站
+    // （有套餐订阅或非商家下级店铺），商家店铺在商家管理中查看。
+    const trueBranches = branchTenants.filter(
+      (row) => tenantKind({ isMerchantShop: Boolean(row.merchantShop), parentTenantId: row.parentTenantId, hasSubscription: Boolean(row.storeSubscription) }) === "BRANCH",
+    );
+    const branchTruncated = trueBranches.length > 200;
     const branchRows: BranchRankRow[] = [];
-    for (const branch of branchTenants.slice(0, 200)) {
+    for (const branch of trueBranches.slice(0, 200)) {
       // 逐店在该店 RLS 上下文内只取聚合，不取客户/订单明细。
       const aggregate = await withTenantTransaction(prisma, branch.id, async (tx) => {
         const [allOrders, paid] = await Promise.all([
@@ -229,7 +239,7 @@ export function registerAnalyticsRoutes(
         status: item.status,
         count: item._count._all,
       })),
-      branchCount: branchTenants.length,
+      branchCount: trueBranches.length,
       branchScope,
       branchTruncated,
       branchRanking: rankBranches(branchRows, 10),

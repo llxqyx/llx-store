@@ -388,6 +388,8 @@ interface Tenant {
   name: string;
   mode: string;
   status: string;
+  /** MAIN=主站 BRANCH=真分站 MERCHANT=商家独立店铺（不是分站）。 */
+  kind?: "MAIN" | "BRANCH" | "MERCHANT";
   access?: { switchable: boolean; mode: string; reasonCode: string; message: string; headquartersManageable: boolean } | null;
 }
 
@@ -3123,8 +3125,8 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
   });
   const today = analytics?.summary.today ?? null;
   const branchRanking = analytics?.branchRanking ?? [];
-  const branchCount = analytics?.branchCount ?? tenants.filter((tenant) => tenant.status === "ACTIVE").length;
-  const branchScopeLabel = analytics?.branchScope === "platform" ? "全部正常分站" : analytics?.branchScope === "subtree" ? "本店及下级分站" : "当前分站";
+  const branchCount = analytics?.branchCount ?? tenants.filter((tenant) => tenant.kind === "BRANCH" && tenant.status === "ACTIVE").length;
+  const branchScopeLabel = analytics?.branchScope === "platform" ? "全部正常分站（不含商家店铺）" : analytics?.branchScope === "subtree" ? "下级真分站（不含商家店铺）" : "真分站（不含商家店铺）";
   const recentActivity = analytics?.recentActivity ?? [];
   // 顶栏只显示名字（不显示登录用户名/邮箱）；未设置名字时用通用称呼，
   // 本人可在个人设置中自由修改显示名字与头像。
@@ -3290,7 +3292,7 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
               </div>
             ) : null}
           </div>
-          {tenants.length > 1 ? (
+          {tenants.filter((tenant) => tenant.kind !== "MERCHANT").length > 1 ? (
             <label className="tenant-switch">{tr("common.switchStore")}
               <select
                 value={me.tenant?.slug ?? ""}
@@ -3328,12 +3330,13 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
                   })();
                 }}
               >
-                {tenants.map((tenant) => {
+                {tenants.filter((tenant) => tenant.kind !== "MERCHANT").map((tenant) => {
                   const blocked = tenant.access ? !tenant.access.switchable : tenant.status !== "ACTIVE";
                   const suffix = tenant.status === "PENDING" ? "待开通 · 不可切换" : tenant.status === "SUSPENDED" ? "已停用 · 不可切换" : blocked ? "只读 · 不可切换" : "";
+                  const kindLabel = tenant.kind === "MAIN" ? "主站" : "分站";
                   return (
                     <option key={tenant.id} value={tenant.slug} disabled={blocked && tenant.slug !== me.tenant?.slug}>
-                      {tenant.name}（{tenant.slug}）{suffix ? ` · ${suffix}` : ""}
+                      {tenant.name}（{tenant.slug}）· {kindLabel}{suffix ? ` · ${suffix}` : ""}
                     </option>
                   );
                 })}
@@ -3398,11 +3401,6 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
             <div>
               <h1>数据工作台</h1>
               <p className="muted">{me.tenant ? `${me.tenant.name} · ${me.tenant.slug} · ${me.tenant.mode === "INDEPENDENT" ? tr("common.independentStore") : me.tenant.mode === "RESELLER" ? tr("common.resellerStore") : tr("common.brandStore")}` : tr("common.noStore")}</p>
-              <div className="badges">
-                {me.tenant ? <StatusBadge status={me.tenant.status} /> : null}
-                {me.tenantMember ? <span>店铺角色：{me.tenantMember.role}</span> : null}
-                {me.platformAdmin ? <span>平台角色：{me.platformAdmin.role}</span> : null}
-              </div>
             </div>
             <div className="page-head-actions">
               <label>统计周期
@@ -3627,9 +3625,10 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
           <p className="muted">选择要处理的功能，每个功能是独立页面。</p>
           {section === "platform" ? (
             <div className="stats-grid">
-              <div><small>分站总数</small><strong>{tenants.length}</strong></div>
-              <div><small>正常分站</small><strong>{tenants.filter((x) => x.status === "ACTIVE").length}</strong></div>
-              <div><small>待开通分站</small><strong>{tenants.filter((x) => x.status === "PENDING").length}</strong></div>
+              <div><small>分站总数</small><strong>{tenants.filter((x) => x.kind === "BRANCH").length}</strong></div>
+              <div><small>正常分站</small><strong>{tenants.filter((x) => x.kind === "BRANCH" && x.status === "ACTIVE").length}</strong></div>
+              <div><small>待开通分站</small><strong>{tenants.filter((x) => x.kind === "BRANCH" && x.status === "PENDING").length}</strong></div>
+              <div><small>商家店铺</small><strong>{tenants.filter((x) => x.kind === "MERCHANT").length}</strong></div>
               <div><small>商家申请待审</small><strong>{businessCenter?.merchantApplications?.filter((x: any) => x.status === "PENDING").length ?? "-"}</strong></div>
               <div><small>已发布内容</small><strong>{businessCenter?.contentPages?.filter((x: any) => x.status === "PUBLISHED").length ?? "-"}</strong></div>
               <div><small>上线广告</small><strong>{businessCenter?.advertisements?.filter((x: any) => x.active).length ?? "-"}</strong></div>
@@ -5101,10 +5100,10 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
                 <li key={tenant.id}>
                   <div>
                     <strong>{tenant.name}</strong>
-                    <small>{tenant.slug} · {tenant.mode === "INDEPENDENT" ? "独立分站" : tenant.mode === "RESELLER" ? "分销分站" : "品牌分站"}</small>
+                    <small>{tenant.slug} · {tenant.kind === "MERCHANT" ? "商家店铺（商家入驻生成，不是分站）" : tenant.kind === "MAIN" ? "主站" : tenant.mode === "INDEPENDENT" ? "独立分站" : tenant.mode === "RESELLER" ? "分销分站" : "品牌分站"}</small>
                     {tenant.status === "PENDING" ? <small>待开通：总部可在此审核开通或拒绝；开通前不能切换进入该店经营后台，店主仅可只读查看订阅与申请状态。</small> : null}
                     {tenant.status === "SUSPENDED" ? <small>已停用：不能切换进入该店经营后台；总部可在此重新开通或改回待审核。</small> : null}
-                    {platformPermissions.includes("platform.tenants.manage") ? (
+                    {tenant.kind === "MERCHANT" ? <small>商家店铺请在商家管理中冻结/恢复，不在此按分站处理。</small> : platformPermissions.includes("platform.tenants.manage") ? (
                       <div className="inline-actions">
                         {tenant.status === "PENDING" ? <button onClick={() => void updateTenantStatus(tenant, "ACTIVE", "审核通过并开通")}>审核通过</button> : null}
                         {tenant.status === "PENDING" ? <button onClick={() => void updateTenantStatus(tenant, "SUSPENDED", "拒绝申请")}>拒绝申请</button> : null}

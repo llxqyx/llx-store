@@ -155,11 +155,11 @@ small { font-size: 13px; }
 .list li:hover { background: var(--surface-hover); border-color: var(--border-strong); }
 .list strong { font-size: 15px; }
 .list small { display: block; margin-top: 2px; }
+/* 状态文字：普通灰字，不用蓝色小徽章。 */
 .status, .badges span {
-  display: inline-block; padding: 2px 10px;
-  border: 1px solid var(--blue-border); border-radius: 999px;
-  background: var(--blue-soft); color: var(--blue-dark);
-  font-size: 12px; font-weight: 650; line-height: 1.6; white-space: nowrap;
+  display: inline-block;
+  color: var(--muted);
+  font-size: 13px; line-height: 1.6; white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
 .badges { display: flex; flex-wrap: wrap; gap: 8px; }

@@ -96,3 +96,27 @@ export function storeSwitchAccess(input: {
     headquartersManageable: isPlatformAdmin,
   };
 }
+
+/**
+ * 店铺类型判定（商家 / 分站 / 主站严格分离，全后台共用同一口径）。
+ * - MERCHANT：商家入驻自动生成的商家独立店铺（Merchant.shopTenantId 指向它，
+ *   无套餐订阅），不是分站，不计入分站数、不进分站切换列表。
+ * - BRANCH：真分站——有套餐订阅，或挂在上级店铺下的非商家子店铺
+ *   （分站申请付款开通后建店并写订阅；总部手工建的下级店铺亦属分站）。
+ * - MAIN：无上级、无订阅的主站/平台店铺，不计入分站数。
+ */
+export type TenantKind = "MAIN" | "BRANCH" | "MERCHANT";
+
+export function tenantKind(input: {
+  isMerchantShop?: boolean | null;
+  parentTenantId?: string | null;
+  hasSubscription?: boolean | null;
+}): TenantKind {
+  if (input.isMerchantShop) return "MERCHANT";
+  if (input.hasSubscription || input.parentTenantId) return "BRANCH";
+  return "MAIN";
+}
+
+export function isBranchTenant(input: Parameters<typeof tenantKind>[0]): boolean {
+  return tenantKind(input) === "BRANCH";
+}

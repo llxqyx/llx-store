@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { buildApp } from "../src/app.js";
 import { hashToken } from "../src/auth.js";
 import type { ApiConfig } from "../src/config.js";
-import { storeSwitchAccess } from "../src/store-access.js";
+import { isBranchTenant, storeSwitchAccess, tenantKind } from "../src/store-access.js";
 import { createFakePrisma } from "./helpers/fake-prisma.js";
 import { testSecretFields } from "./helpers/test-config.js";
 
@@ -127,6 +127,19 @@ describe("切换店铺访问判定（纯逻辑）", () => {
       .toMatchObject({ switchable: false, mode: "READ_ONLY", reasonCode: "STORE_SUSPENDED" });
     expect(storeSwitchAccess({ status: "ACTIVE", isMember: false, isPlatformAdmin: false }))
       .toMatchObject({ switchable: false, mode: "UNAVAILABLE" });
+  });
+});
+
+describe("店铺类型判定（商家/分站/主站分离）", () => {
+  it("商家独立店铺不是分站，主站不计分站，真分站才计", () => {
+    // 商家入驻生成的独立店铺：有上级、无订阅，但挂 Merchant.shopTenantId。
+    expect(tenantKind({ isMerchantShop: true, parentTenantId: "tenant-main", hasSubscription: false })).toBe("MERCHANT");
+    expect(isBranchTenant({ isMerchantShop: true, parentTenantId: "tenant-main" })).toBe(false);
+    // 主站：无上级无订阅。
+    expect(tenantKind({ isMerchantShop: false, parentTenantId: null, hasSubscription: false })).toBe("MAIN");
+    // 真分站：付款开通有订阅（可无上级），或非商家下级店铺。
+    expect(tenantKind({ parentTenantId: null, hasSubscription: true })).toBe("BRANCH");
+    expect(tenantKind({ parentTenantId: "tenant-main", hasSubscription: false })).toBe("BRANCH");
   });
 });
 

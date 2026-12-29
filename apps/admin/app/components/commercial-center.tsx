@@ -516,10 +516,10 @@ export function CommercialCenter({
       asList(value, []).find((row) => pickString(row, ["status"]) === status);
     const activeTenants = countByStatus(overview.tenantsByStatus, "ACTIVE");
     const activeTenantCount = activeTenants ? pickNumber(asRecord(activeTenants._count), ["_all"]) : null;
-    if (activeTenantCount !== null) rows.push({ label: "正常店铺", value: String(activeTenantCount) });
+    if (activeTenantCount !== null) rows.push({ label: "正常分站", value: String(activeTenantCount) });
     const suspendedTenants = countByStatus(overview.tenantsByStatus, "SUSPENDED");
     const suspendedTenantCount = suspendedTenants ? pickNumber(asRecord(suspendedTenants._count), ["_all"]) : null;
-    if (suspendedTenantCount !== null) rows.push({ label: "暂停 / 冻结店铺", value: String(suspendedTenantCount) });
+    if (suspendedTenantCount !== null) rows.push({ label: "暂停 / 冻结分站", value: String(suspendedTenantCount) });
     const activeSubs = countByStatus(overview.subscriptionsByStatus, "ACTIVE");
     const activeSubCount = activeSubs ? pickNumber(asRecord(activeSubs._count), ["_all"]) : null;
     if (activeSubCount !== null) rows.push({ label: "有效订阅", value: String(activeSubCount) });
@@ -859,7 +859,7 @@ export function CommercialCenter({
           <p className="muted">仅展示接口返回的下级店铺与统计，不在此处修改下级店铺。</p>
           {descendantsError ? <p className="muted">{descendantsError}</p> : null}
           <div className="stats-grid">
-            <div><small>下级店铺</small><strong>{descendantTotals.count}</strong></div>
+            <div><small>下级分站</small><strong>{descendantTotals.count}</strong></div>
             <div><small>下级订单</small><strong>{descendantTotals.orders ?? "—"}</strong></div>
             <div><small>下级销售额</small><strong>{moneyText(descendantTotals.revenue)}</strong></div>
           </div>

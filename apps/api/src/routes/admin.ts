@@ -16,7 +16,7 @@ import {
 import type { ApiConfig } from "../config.js";
 import { withTenantTransaction, withUserTransaction } from "../db.js";
 import { AppError, badRequest, conflict, notFound } from "../errors.js";
-import { storeSwitchAccess } from "../store-access.js";
+import { storeSwitchAccess, tenantKind } from "../store-access.js";
 import { planFeaturesWithDefaults } from "../commercial-service.js";
 import { resolveTenant, tryResolveTenant } from "../tenant.js";
 
@@ -213,6 +213,9 @@ export function registerAdminRoutes(
         defaultCurrency: true,
         timezone: true,
         createdAt: true,
+        parentTenantId: true,
+        merchantShop: { select: { id: true } },
+        storeSubscription: { select: { id: true } },
         domains: { select: { hostname: true, verified: true, domainType: true, domainStatus: true, verificationStatus: true, isPrimary: true } },
       },
     });
@@ -226,8 +229,10 @@ export function registerAdminRoutes(
     );
     const memberTenantIds = new Set(memberships.map((row) => row.tenantId));
     return {
-      items: tenants.map((tenant) => ({
+      items: tenants.map(({ merchantShop, storeSubscription, ...tenant }) => ({
         ...tenant,
+        // 店铺类型：商家独立店铺不是分站，前端切换列表与分站统计据此区分。
+        kind: tenantKind({ isMerchantShop: Boolean(merchantShop), parentTenantId: tenant.parentTenantId, hasSubscription: Boolean(storeSubscription) }),
         access: storeSwitchAccess({
           status: tenant.status,
           isMember: memberTenantIds.has(tenant.id),

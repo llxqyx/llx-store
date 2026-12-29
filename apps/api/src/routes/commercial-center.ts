@@ -59,7 +59,7 @@ import {
 import { finalizeUserAvatarAsset } from "../storage-finalize.js";
 import { resolveTenant } from "../tenant.js";
 import { AppError, badRequest, conflict, notFound } from "../errors.js";
-import { storeSwitchAccess } from "../store-access.js";
+import { storeSwitchAccess, tenantKind } from "../store-access.js";
 
 /**
  * 商业模式中心：套餐 / 申请开店 / 平台订阅订单 / 续费升级降级 / 到期扫描 /
@@ -721,7 +721,7 @@ export function registerCommercialCenterRoutes(
     });
     const tenantIds = members.map((member) => member.tenantId);
     const [tenants, domains] = await Promise.all([
-      prisma.tenant.findMany({ where: { id: { in: tenantIds } } }),
+      prisma.tenant.findMany({ where: { id: { in: tenantIds } }, select: { id: true, name: true, slug: true, description: true, avatarUrl: true, status: true, parentTenantId: true, depth: true, inviteCode: true, merchantShop: { select: { id: true } }, storeSubscription: { select: { id: true } } } }),
       prisma.tenantDomain.findMany({
         where: { tenantId: { in: tenantIds }, isPrimary: true },
         select: { tenantId: true, hostname: true, domainStatus: true, sslStatus: true },
@@ -731,7 +731,10 @@ export function registerCommercialCenterRoutes(
     const domainByTenant = new Map(domains.map((domain) => [domain.tenantId, domain]));
     const roleByTenant = new Map(members.map((member) => [member.tenantId, member.role]));
     return {
-      stores: tenants.map((tenant) => {
+      // 商家独立店铺不是分站：商业中心只列主站与真分站，商家在商家后台经营。
+      stores: tenants
+        .filter((tenant) => tenantKind({ isMerchantShop: Boolean(tenant.merchantShop), parentTenantId: tenant.parentTenantId, hasSubscription: Boolean(tenant.storeSubscription) }) !== "MERCHANT")
+        .map((tenant) => {
         const role = roleByTenant.get(tenant.id);
         const sub = subByTenant.get(tenant.id);
         return {
@@ -768,8 +771,9 @@ export function registerCommercialCenterRoutes(
                 autoRenew: sub.autoRenew,
               }
             : null,
+          kind: tenantKind({ isMerchantShop: Boolean(tenant.merchantShop), parentTenantId: tenant.parentTenantId, hasSubscription: Boolean(tenant.storeSubscription) }),
         };
-      }),
+        }),
     };
   });
 
@@ -986,17 +990,27 @@ export function registerCommercialCenterRoutes(
         throw new AppError(403, "FORBIDDEN", "只有本店店主或管理员可以查看下级统计");
       }
     }
-    let descendants: Tenant[];
+    const descendantSelect = {
+      id: true, name: true, slug: true, depth: true, status: true,
+      parentTenantId: true, hierarchyPath: true,
+      merchantShop: { select: { id: true } }, storeSubscription: { select: { id: true } },
+    } as const;
+    let descendantRows;
     if (ancestor.hierarchyPath && ancestor.hierarchyPath !== "/") {
-      descendants = await prisma.tenant.findMany({
+      descendantRows = await prisma.tenant.findMany({
         where: { hierarchyPath: { startsWith: ancestor.hierarchyPath }, id: { not: ancestor.id } },
         orderBy: [{ depth: "asc" }, { createdAt: "asc" }],
-        take: 201,
+        take: 2000,
+        select: descendantSelect,
       });
     } else {
-      const all = await prisma.tenant.findMany({ take: 2000 });
-      descendants = collectDescendants(all, ancestor).slice(0, 201);
+      const all = await prisma.tenant.findMany({ take: 2000, select: descendantSelect });
+      descendantRows = collectDescendants(all, ancestor);
     }
+    // 下级分站统计只算真分站，商家独立店铺不混入。
+    let descendants = descendantRows.filter(
+      (row) => tenantKind({ isMerchantShop: Boolean(row.merchantShop), parentTenantId: row.parentTenantId, hasSubscription: Boolean(row.storeSubscription) }) === "BRANCH",
+    );
     const truncated = descendants.length > 200;
     descendants = descendants.slice(0, 200);
     // 跨租户窄读：仅 tenantId/planCode 脱敏统计，走平台 client，
@@ -1507,8 +1521,10 @@ export function registerCommercialCenterRoutes(
   app.get("/v1/commercial/platform/overview", async (req) => {
     const auth = await requireUser(req, prisma);
     requirePlatform(auth, false);
-    const [tenantsByStatus, subsByStatus, subsByPlan, pendingApps, paid] = await Promise.all([
-      platformPrisma.tenant.groupBy({ by: ["status"], _count: { _all: true } }),
+    const [allTenants, subsByStatus, subsByPlan, pendingApps, paid] = await Promise.all([
+      platformPrisma.tenant.findMany({
+        select: { status: true, parentTenantId: true, merchantShop: { select: { id: true } }, storeSubscription: { select: { id: true } } },
+      }),
       platformPrisma.storeSubscription.groupBy({ by: ["status"], _count: { _all: true } }),
       platformPrisma.storeSubscription.groupBy({ by: ["planCode"], _count: { _all: true } }),
       platformPrisma.storeApplication.count({ where: { status: "PENDING_PAYMENT" } }),
@@ -1518,6 +1534,14 @@ export function registerCommercialCenterRoutes(
         _sum: { amountMinor: true, refundMinor: true },
       }),
     ]);
+    // 店铺状态计数只算真分站，商家独立店铺与主站不混入分站统计。
+    const branchTenants = allTenants.filter(
+      (row) => tenantKind({ isMerchantShop: Boolean(row.merchantShop), parentTenantId: row.parentTenantId, hasSubscription: Boolean(row.storeSubscription) }) === "BRANCH",
+    );
+    const tenantsByStatus = ["ACTIVE", "PENDING", "SUSPENDED"].map((status) => ({
+      status,
+      _count: { _all: branchTenants.filter((row) => row.status === status).length },
+    }));
     return {
       tenantsByStatus,
       subscriptionsByStatus: subsByStatus,
@@ -1626,6 +1650,7 @@ export function registerCommercialCenterRoutes(
           id: true, name: true, slug: true, status: true, mode: true,
           parentTenantId: true, hierarchyPath: true, depth: true, inviteCode: true,
           description: true, avatarUrl: true, createdAt: true,
+          merchantShop: { select: { id: true } },
         },
       }),
       platformPrisma.storeSubscription.findMany({
@@ -1633,12 +1658,22 @@ export function registerCommercialCenterRoutes(
       }),
     ]);
     const subByTenant = new Map(subscriptions.map((sub) => [sub.tenantId, sub]));
-    type TreeNode = (typeof tenants)[number] & {
+    type TreeNode = Omit<(typeof tenants)[number], "merchantShop"> & {
+      kind: ReturnType<typeof tenantKind>;
       subscription: (typeof subscriptions)[number] | null;
       children: TreeNode[];
     };
+    // 分站树只含主站与真分站，商家独立店铺不挂进分站上下级关系。
+    const visibleTenants = tenants.filter(
+      (tenant) => tenantKind({ isMerchantShop: Boolean(tenant.merchantShop), parentTenantId: tenant.parentTenantId, hasSubscription: subByTenant.has(tenant.id) }) !== "MERCHANT",
+    );
     const nodes = new Map<string, TreeNode>(
-      tenants.map((tenant) => [tenant.id, { ...tenant, subscription: subByTenant.get(tenant.id) ?? null, children: [] }]),
+      visibleTenants.map(({ merchantShop: _merchantShop, ...tenant }) => [tenant.id, {
+        ...tenant,
+        kind: tenantKind({ isMerchantShop: false, parentTenantId: tenant.parentTenantId, hasSubscription: subByTenant.has(tenant.id) }),
+        subscription: subByTenant.get(tenant.id) ?? null,
+        children: [],
+      }]),
     );
     const roots: TreeNode[] = [];
     for (const node of nodes.values()) {
@@ -1646,7 +1681,7 @@ export function registerCommercialCenterRoutes(
       if (parent) parent.children.push(node);
       else roots.push(node);
     }
-    return { roots, tenantCount: tenants.length };
+    return { roots, tenantCount: visibleTenants.length, branchCount: visibleTenants.filter((tenant) => tenantKind({ isMerchantShop: false, parentTenantId: tenant.parentTenantId, hasSubscription: subByTenant.has(tenant.id) }) === "BRANCH").length };
   });
 
   app.post("/v1/commercial/platform/tenants/:tenantId/freeze", async (req) => {

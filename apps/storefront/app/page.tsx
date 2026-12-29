@@ -59,8 +59,10 @@ export async function generateMetadata({ searchParams }: PageProps): Promise<Met
   const keyword = q?.trim();
   if (keyword) {
     // 搜索结果页不收录，避免大量搜索词页面稀释站点权重。
+    const context = await hostSeoContext();
+    const shopName = context?.shopName?.trim() || "商城";
     return {
-      title: `“${keyword}”搜索结果`,
+      title: `“${keyword}”搜索结果 - ${shopName}`,
       robots: { index: false, follow: true },
       alternates: { canonical: null },
     };
@@ -81,7 +83,7 @@ export async function generateMetadata({ searchParams }: PageProps): Promise<Met
   );
   const image = shareImageUrl(context, origin);
   return {
-    title: matched.name,
+    title: `${matched.name} - ${shopName}`,
     description,
     keywords: [matched.name, `${matched.name}购买`, `${matched.name}价格`, shopName, `${shopName}官方店铺`].join(","),
     alternates: canonical ? { canonical } : undefined,

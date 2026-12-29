@@ -2,6 +2,7 @@
 import type { Metadata } from "next";
 import type { ReactNode } from "react";
 import {
+  absoluteUrl,
   cleanDescription,
   hostSeoContext,
   internalApiBase,
@@ -17,6 +18,7 @@ interface MerchantInfo {
   id: string;
   name: string;
   businessScope: string | null;
+  logoUrl: string | null;
   productCount: number;
 }
 
@@ -59,7 +61,7 @@ export async function generateMetadata({
       ? `${merchant.name}官方店铺，主营${scope}。在售商品 ${merchant.productCount} 件，价格、库存与交付方式以店铺页面为准，欢迎进店选购。`
       : `${merchant.name}官方店铺，在售商品 ${merchant.productCount} 件，价格、库存与交付方式以店铺页面为准，欢迎进店选购。`,
   );
-  const image = shareImageUrl(context, origin);
+  const image = merchant.logoUrl?.trim() ? absoluteUrl(origin, merchant.logoUrl.trim()) : shareImageUrl(context, origin);
   return {
     title: { absolute: `${merchant.name}官方店铺` },
     description,

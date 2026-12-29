@@ -131,7 +131,7 @@ export function registerCatalogRoutes(
     const merchant = await withTenantTransaction(prisma, tenant.id, async (tx) => {
       const row = await tx.merchant.findFirst({
         where: { id: params.merchantId, tenantId: tenant.id, status: "ACTIVE" },
-        select: { id: true, name: true, businessScope: true, createdAt: true },
+        select: { id: true, name: true, businessScope: true, logoUrl: true, createdAt: true },
       });
       if (!row) return null;
       const productCount = await tx.product.count({

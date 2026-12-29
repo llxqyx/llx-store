@@ -22,5 +22,5 @@
     "test": "tsx --test test/reliability.test.ts test/outbox-events.test.ts"
   },
   "type": "module",
-  "version": "1.2.0"
+  "version": "1.2.1"
 }

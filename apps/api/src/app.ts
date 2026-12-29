@@ -339,7 +339,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
   app.get("/health", async () => ({
     ok: true,
     service: "llx-store-api",
-    version: "1.2.0",
+    version: "1.2.1",
   }));
 
   app.get("/ready", async (_req, reply) => {

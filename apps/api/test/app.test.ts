@@ -117,7 +117,7 @@ describe("API 基础路由", () => {
     });
     const response = await app.inject({ method: "GET", url: "/health" });
     expect(response.statusCode).toBe(200);
-    expect(response.json()).toMatchObject({ ok: true, version: "1.2.0" });
+    expect(response.json()).toMatchObject({ ok: true, version: "1.2.1" });
   });
 
   it("就绪检查报告数据库和 Redis 状态", async () => {

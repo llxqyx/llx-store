@@ -101,7 +101,7 @@ LLX Store 将平台运营、分站经营和商家经营划分为不同的管理�
 ## 快速安装
 
 ```bash
-curl -sSL https://github.com/llxqyx/llx-store/releases/download/v1.2.0/install.sh | bash
+curl -sSL https://github.com/llxqyx/llx-store/releases/download/v1.2.1/install.sh | bash
 ```
 
 安装完成后，根据安装配置访问后台：

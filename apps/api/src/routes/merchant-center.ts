@@ -2159,6 +2159,7 @@ export function registerMerchantCenterRoutes(
           const protectedTables = new Set([
             "Order", "OrderItem", "QrPayment", "Payment", "FinanceLedgerEntry",
             "FundSplit", "FundAccount", "MerchantSettlement", "MerchantWithdrawal",
+            "SubscriptionReminder", "StoreSubscription",
             "Tenant", "Merchant",
           ]);
           const rows = await rawTx.$queryRawUnsafe(

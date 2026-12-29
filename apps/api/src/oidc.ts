@@ -54,6 +54,7 @@ export interface OidcIdTokenClaims {
   email?: string;
   emailVerified?: boolean;
   name?: string;
+  preferredUsername?: string;
 }
 
 function oidcPolicy(): OutboundPolicy {
@@ -384,6 +385,8 @@ export async function verifyIdToken(input: {
     emailVerified:
       typeof claims.email_verified === "boolean" ? claims.email_verified : undefined,
     name: typeof claims.name === "string" ? claims.name : undefined,
+    preferredUsername:
+      typeof claims.preferred_username === "string" ? claims.preferred_username : undefined,
   };
 }
 
@@ -456,6 +459,10 @@ export async function fetchUserinfoClaims(input: {
         ? result.json.email_verified
         : undefined,
     name: typeof result.json.name === "string" ? result.json.name : undefined,
+    preferredUsername:
+      typeof result.json.preferred_username === "string"
+        ? result.json.preferred_username
+        : undefined,
   };
 }
 
@@ -465,6 +472,8 @@ export interface OidcStatePayload {
   verifier: string;
   code: string;
   tenantId: string;
+  /** 登录入口：customer=客户中心，admin=总部/分站后台，merchant=商家后台。 */
+  intent?: string;
   exp: number;
 }
 

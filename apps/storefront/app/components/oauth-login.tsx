@@ -14,9 +14,15 @@ interface AuthProvider {
 /**
  * 第三方登录入口（LLX ID / Google）：仅当后台插件已启用且配置
  * 完整时显示。点击后向同源接口取授权地址并整页跳转，回调由
- * API 处理后跳回 /account 或 /login?error=...。
+ * API 按入口（客户/后台/商家）校验角色映射后回跳对应页面，
+ * 无映射回登录页带中文拒绝提示。与账号/邮箱密码登录并存。
  */
-export default function OAuthLogin() {
+export default function OAuthLogin({
+  intent = "customer",
+}: {
+  /** customer 客户中心 / admin 总部与分站后台 / merchant 商家后台 */
+  intent?: "customer" | "admin" | "merchant";
+}) {
   const [providers, setProviders] = useState<AuthProvider[]>([]);
   const [starting, setStarting] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -46,7 +52,7 @@ export default function OAuthLogin() {
     setStarting(provider.code);
     try {
       const result = await api<{ authorizationUrl: string }>(
-        `/v1/auth/providers/${encodeURIComponent(provider.code)}/start`,
+        `/v1/auth/providers/${encodeURIComponent(provider.code)}/start?intent=${intent}`,
       );
       if (!result.authorizationUrl) throw new Error("登录服务未返回授权地址，请稍后重试");
       window.location.href = result.authorizationUrl;

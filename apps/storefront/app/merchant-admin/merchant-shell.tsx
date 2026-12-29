@@ -12,6 +12,7 @@ import {
   useState,
 } from "react";
 import { api } from "../lib/api";
+import OAuthLogin from "../components/oauth-login";
 import { useRegistrationNotice } from "../components/registration-notice";
 import { formatDateTime } from "../lib/format";
 import {
@@ -158,12 +159,19 @@ export function MerchantShell({ children }: { children: ReactNode }) {
   }
 
   if (needLogin) {
+    const callbackError =
+      typeof window !== "undefined"
+        ? new URLSearchParams(window.location.search).get("error")
+        : null;
     return (
       <div className="merchant-console mc-center">
         <div className="mc-card mc-empty">
           <h1>商家后台</h1>
-          <p>请先登录账号，再进入商家后台。</p>
-          <Link className="mc-btn mc-btn-primary" href="/login">去登录</Link>
+          <p>有 LLX ID 的商家用 ID 登录；没有 ID 的用入驻账号（邮箱）登录，两种方式都可以。</p>
+          {callbackError ? <div className="alert alert-error">{callbackError.slice(0, 200)}</div> : null}
+          <OAuthLogin intent="merchant" />
+          <p className="mc-muted">或使用账号/邮箱密码登录</p>
+          <Link className="mc-btn mc-btn-primary" href="/login">账号/邮箱登录</Link>
         </div>
       </div>
     );

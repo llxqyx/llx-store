@@ -732,6 +732,12 @@ export function registerMembershipPluginRoutes(
   app.get("/v1/auth/providers/:code/start", async (req, reply) => {
     const tenant = await resolveTenant(req, prisma, config);
     const params = z.object({ code: z.string().min(1).max(80) }).parse(req.params);
+    // 登录入口：customer 客户中心 / admin 总部与分站后台 /
+    // merchant 商家后台。intent 写入签名 state，回调按入口做
+    // 角色映射校验并回跳对应后台，无映射明确拒绝不提权。
+    const intent = z
+      .object({ intent: z.enum(["customer", "admin", "merchant"]).default("customer") })
+      .parse(req.query ?? {}).intent;
     const plugin = await withTenantTransaction(prisma, tenant.id, (tx) =>
       tx.plugin.findUnique({ where: { tenantId_code: { tenantId: tenant.id, code: params.code } } }),
     );
@@ -772,6 +778,7 @@ export function registerMembershipPluginRoutes(
         verifier: pkce.verifier,
         code: plugin.code,
         tenantId: tenant.id,
+        intent,
         exp: Math.floor(Date.now() / 1000) + 600,
       },
       config.authHashKey,
@@ -793,9 +800,9 @@ export function registerMembershipPluginRoutes(
     };
   });
 
-  // OIDC 回调：浏览器整页跳转回来（Accept 含 text/html）时成功
-  // 302 到 /account、失败 302 到 /login?error=中文提示；API 调用
-  // 保持 JSON 响应。state/nonce/PKCE 校验不变。
+  // OIDC 回调：浏览器整页跳转回来（Accept 含 text/html）时按入口
+  // 回跳（客户 /account、后台 /admin、商家 /merchant-admin），失败
+  // 回对应登录页带中文提示；API 调用保持 JSON 响应。
   app.get("/v1/auth/providers/:code/callback", async (req, reply) => {
     const wantsHtml = (req.headers.accept ?? "").includes("text/html");
     try {
@@ -804,9 +811,26 @@ export function registerMembershipPluginRoutes(
       if (!wantsHtml) throw error;
       const message =
         error instanceof AppError ? error.message : "第三方登录失败，请重试或使用邮箱登录";
-      return reply.redirect(`/login?error=${encodeURIComponent(message)}`, 302);
+      const intent = oidcIntentFromCookie(req, config);
+      const target =
+        intent === "admin"
+          ? `/admin?error=${encodeURIComponent(message)}`
+          : intent === "merchant"
+            ? `/merchant-admin?error=${encodeURIComponent(message)}`
+            : `/login?error=${encodeURIComponent(message)}`;
+      return reply.redirect(target, 302);
     }
   });
+
+  function oidcIntentFromCookie(req: FastifyRequest, cfg: ApiConfig): string {
+    const raw = (req.headers.cookie ?? "")
+      .split(";")
+      .map((part) => part.trim())
+      .find((part) => part.startsWith("llx_oidc_state="))
+      ?.slice("llx_oidc_state=".length);
+    const saved = verifyOidcState(raw ? decodeURIComponent(raw) : undefined, cfg.authHashKey);
+    return saved?.intent === "admin" || saved?.intent === "merchant" ? saved.intent : "customer";
+  }
 
   async function handleOidcCallback(req: FastifyRequest, reply: FastifyReply, wantsHtml: boolean) {
     const tenant = await resolveTenant(req, prisma, config);
@@ -912,6 +936,7 @@ export function registerMembershipPluginRoutes(
           email: userinfo.email,
           emailVerified: userinfo.emailVerified,
           name: profile.name ?? userinfo.name,
+          preferredUsername: profile.preferredUsername ?? userinfo.preferredUsername,
         };
       }
     } catch (error) {
@@ -991,12 +1016,98 @@ export function registerMembershipPluginRoutes(
       { method: "OAUTH", provider, verification: "OAUTH" },
     );
     await ensureTenantCustomer(prisma, tenant, identity.user);
+
+    // 后台入口角色映射：身份（LLX ID）与业务角色分离。管理员只认
+    // 已配置的映射——OIDC_ADMIN_ALLOWLIST 命中的 LLX ID 账号
+    // （sub/用户名）绑定为总部管理员；其余账号必须已有平台管理员、
+    // 本店成员（总部/分站后台）或本店商家（商家后台）映射，
+    // 无映射明确拒绝且不建会话，绝不自动提权、商家不能进总部、
+    // 分站成员只进自己店铺（按当前域名租户校验）。
+    const intent =
+      saved.intent === "admin" || saved.intent === "merchant" ? saved.intent : "customer";
+    if (provider === "LLX_ID") {
+      const allowlist = config.oidcAdminAllowlist ?? [];
+      const username = (profile.preferredUsername ?? "").trim().toLowerCase();
+      if (allowlist.includes(profile.sub.toLowerCase()) || (username && allowlist.includes(username))) {
+        await prisma.platformAdmin.upsert({
+          where: { userId: identity.userId },
+          update: { role: "SUPER_ADMIN", status: "ACTIVE" },
+          create: { userId: identity.userId, role: "SUPER_ADMIN", status: "ACTIVE" },
+        });
+        await withTenantTransaction(prisma, tenant.id, (tx) =>
+          tx.tenantMember.upsert({
+            where: { tenantId_email: { tenantId: tenant.id, email: identity!.user.email } },
+            update: { userId: identity!.userId, role: "OWNER", status: "ACTIVE" },
+            create: {
+              tenantId: tenant.id,
+              userId: identity!.userId,
+              email: identity!.user.email,
+              role: "OWNER",
+              status: "ACTIVE",
+              acceptedAt: new Date(),
+            },
+          }),
+        );
+      }
+    }
+    if (intent === "admin") {
+      const [platformAdmin, member] = await Promise.all([
+        prisma.platformAdmin.findUnique({ where: { userId: identity.userId } }),
+        withTenantTransaction(prisma, tenant.id, (tx) =>
+          tx.tenantMember.findFirst({
+            where: { tenantId: tenant.id, userId: identity!.userId, status: "ACTIVE" },
+            select: { id: true },
+          }),
+        ),
+      ]);
+      if (platformAdmin?.status !== "ACTIVE" && !member) {
+        await loginRisk.recordLoginFailure(req, {
+          email: identity.user.email,
+          userId: identity.userId,
+          reason: "oauth_admin_no_mapping",
+          method: "OAUTH",
+          provider,
+        });
+        throw new AppError(
+          403,
+          "OIDC_ADMIN_NO_MAPPING",
+          "该 LLX ID 账号没有后台管理权限，不能进入后台。普通用户请从商城前台登录；如需开通后台权限请联系总部管理员",
+        );
+      }
+    }
+    if (intent === "merchant") {
+      const merchant = await withTenantTransaction(prisma, tenant.id, (tx) =>
+        tx.merchant.findFirst({
+          where: { tenantId: tenant.id, userId: identity!.userId },
+          select: { id: true },
+        }),
+      );
+      if (!merchant) {
+        await loginRisk.recordLoginFailure(req, {
+          email: identity.user.email,
+          userId: identity.userId,
+          reason: "oauth_merchant_no_mapping",
+          method: "OAUTH",
+          provider,
+        });
+        throw new AppError(
+          403,
+          "OIDC_MERCHANT_NO_MAPPING",
+          "该账号尚未开通商家后台，不能进入。已入驻商家请确认使用入驻时的账号登录；未入驻可先在客户中心申请入驻",
+        );
+      }
+    }
+
     const token = await createSession(prisma, identity.user, req, config);
     setSessionCookie(reply, token, config);
-    if (wantsHtml) return reply.redirect("/account", 302);
+    const redirectTo =
+      intent === "admin" ? "/admin" : intent === "merchant" ? "/merchant-admin" : "/account";
+    if (wantsHtml) return reply.redirect(redirectTo, 302);
     return {
       ok: true,
       user: { id: identity.user.id, email: identity.user.email },
+      intent,
+      redirectTo,
       security: { riskLevel: risk.level, method: "OAUTH", provider },
     };
   }

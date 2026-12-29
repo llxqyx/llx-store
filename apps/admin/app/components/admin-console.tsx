@@ -643,6 +643,67 @@ function NavIcon({ name }: { name: string }) {
   );
 }
 
+/**
+ * 后台 LLX ID 登录入口：与账号/邮箱密码登录并存。仅当本店已启用
+ * 并配置 LLX ID 登录插件时显示；点击整页跳转 LLX ID，回调由 API
+ * 按后台角色映射校验（总部管理员/本店成员），无映射回本页拒绝。
+ */
+function AdminIdLogin({ label, hint }: { label: string; hint: string }) {
+  const [ready, setReady] = useState(false);
+  const [starting, setStarting] = useState(false);
+  const [startError, setStartError] = useState<string | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    api<{ items: Array<{ code: string; type: string; enabled: boolean; configured: boolean }> }>(
+      "/v1/auth/providers",
+    )
+      .then((result) => {
+        if (cancelled) return;
+        setReady(
+          (result.items ?? []).some(
+            (item) => item.code === "llx-id" && item.enabled && item.configured,
+          ),
+        );
+      })
+      .catch(() => {
+        if (!cancelled) setReady(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  if (!ready) return null;
+  async function start() {
+    setStartError(null);
+    setStarting(true);
+    try {
+      const result = await api<{ authorizationUrl: string }>(
+        "/v1/auth/providers/llx-id/start?intent=admin",
+      );
+      if (!result.authorizationUrl) throw new Error("登录服务未返回授权地址，请稍后重试");
+      window.location.href = result.authorizationUrl;
+    } catch (startErr) {
+      setStarting(false);
+      setStartError(startErr instanceof Error ? startErr.message : "LLX ID 登录暂时不可用，请使用账号/邮箱登录");
+    }
+  }
+  return (
+    <div className="admin-id-login">
+      {startError ? <div className="alert alert-error">{startError}</div> : null}
+      <button
+        className="button button-primary"
+        type="button"
+        disabled={starting}
+        onClick={() => void start()}
+        style={{ width: "100%" }}
+      >
+        {starting ? "正在跳转 LLX ID…" : label}
+      </button>
+      <p className="muted" style={{ fontSize: 13 }}>{hint}</p>
+    </div>
+  );
+}
+
 export function AdminConsole({ section = "overview", feature }: { section?: AdminSection; feature?: string }) {
   const pathname = usePathname();
   const router = useRouter();
@@ -2907,6 +2968,13 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
           <h1>{tr("login.title")}</h1>
           <p className="muted">{tr("login.subtitle", { slug: tenantSlug })}</p>
           {error ? <div className="alert alert-error">{error}</div> : null}
+          {!error && typeof window !== "undefined" && new URLSearchParams(window.location.search).get("error") ? (
+            <div className="alert alert-error">
+              {new URLSearchParams(window.location.search).get("error")?.slice(0, 200)}
+            </div>
+          ) : null}
+          <AdminIdLogin label={tr("login.llxId")} hint={tr("login.llxIdHint")} />
+          <p className="muted" style={{ textAlign: "center", margin: "16px 0 8px" }}>{tr("login.orAccount")}</p>
           <label>
             {tr("common.language")}
             <select

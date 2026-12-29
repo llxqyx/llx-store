@@ -66,6 +66,11 @@ const envSchema = z.object({
   // 生产未配置时 LLX ID 登录禁用（失败关闭）；Google OIDC issuer
   // 固定为 https://accounts.google.com，不受此项影响。
   OIDC_ALLOWED_ISSUERS: z.string().trim().max(4096).optional(),
+  // LLX ID 总部管理员白名单：逗号分隔的 LLX ID sub 或用户名。
+  // 命中的账号经 LLX ID 登录时绑定为总部管理员（平台管理员 +
+  // 当前店铺 OWNER）；未配置则不做任何自动绑定，后台权限只认
+  // 已有的平台管理员/店铺成员/商家映射。不要填邮箱。
+  OIDC_ADMIN_ALLOWLIST: z.string().trim().max(2048).optional(),
   // 租户 Webhook 允许投递到私有/回环地址：仅非生产本地联调，
   // 生产设置 true 会被拒绝启动。
   WEBHOOK_ALLOW_PRIVATE_TARGETS: booleanFromEnv,
@@ -173,6 +178,8 @@ export interface ApiConfig {
   alertWebhookUrl?: string;
   alertWebhookSecret?: string;
   oidcAllowedIssuers: string[];
+  /** LLX ID 总部管理员白名单（sub 或用户名，小写）；空=不自动绑定。 */
+  oidcAdminAllowlist?: string[];
   webhookAllowPrivateTargets: boolean;
   /** 测试注入的出站 HTTP 客户端；生产/正常运行不设置，走 SSRF 安全默认实现。 */
   outboundHttp?: OutboundHttpClient;
@@ -298,6 +305,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
     alertWebhookUrl: parsed.ALERT_WEBHOOK_URL,
     alertWebhookSecret: parsed.ALERT_WEBHOOK_SECRET,
     oidcAllowedIssuers: parseOidcAllowedIssuers(parsed.OIDC_ALLOWED_ISSUERS),
+    oidcAdminAllowlist: parseOidcAdminAllowlist(parsed.OIDC_ADMIN_ALLOWLIST),
     webhookAllowPrivateTargets: parsed.WEBHOOK_ALLOW_PRIVATE_TARGETS,
     dbRoleMonitorIntervalMs: parsed.DB_ROLE_MONITOR_INTERVAL_MS,
     dbRoleMonitorOnViolation: parsed.DB_ROLE_MONITOR_ON_VIOLATION,
@@ -482,4 +490,10 @@ export function parseOidcAllowedIssuers(raw: string | undefined): string[] {
     }
   }
   return [...new Set(issuers)];
+}
+
+/** 解析 LLX ID 总部管理员白名单：sub 或用户名，逗号分隔，小写去重。 */
+export function parseOidcAdminAllowlist(raw: string | undefined): string[] {
+  if (!raw) return [];
+  return [...new Set(raw.split(",").map((entry) => entry.trim().toLowerCase()).filter(Boolean))];
 }

@@ -9,7 +9,7 @@ import { readFile } from "node:fs/promises";
 import { createServer, type RequestListener, type Server } from "node:http";
 import { afterEach, describe, expect, it } from "vitest";
 import { buildApp } from "../src/app.js";
-import { loadConfig, type ApiConfig } from "../src/config.js";
+import { loadConfig, parseOidcAdminAllowlist, type ApiConfig } from "../src/config.js";
 import {
   clearOidcCaches,
   resolveOidcIssuer,
@@ -563,6 +563,25 @@ describe("OIDC 严格校验", () => {
       },
     });
   }
+
+  it("总部管理员白名单解析与 state 入口（intent）签名往返", () => {
+    expect(parseOidcAdminAllowlist(undefined)).toEqual([]);
+    expect(parseOidcAdminAllowlist(" LLXQY, sub-1 ,llxqy,,")).toEqual(["llxqy", "sub-1"]);
+    const signed = signOidcState(
+      {
+        state: "s1",
+        nonce: "n1",
+        verifier: "v1",
+        code: "llx-id",
+        tenantId: "t1",
+        intent: "admin",
+        exp: Math.floor(Date.now() / 1000) + 600,
+      },
+      "test-auth-hash-key",
+    );
+    expect(verifyOidcState(signed, "test-auth-hash-key")?.intent).toBe("admin");
+    expect(verifyOidcState(signed, "wrong-key")).toBeNull();
+  });
 
   it("合法 id_token 通过；声明篡改/错误 aud/nonce/过期/alg=none 拒绝", async () => {
     const config = configWithJwks();

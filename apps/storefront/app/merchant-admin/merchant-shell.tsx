@@ -202,32 +202,68 @@ export function MerchantShell({ children }: { children: ReactNode }) {
     return (
       <div className="merchant-console mc-center">
         <div className="mc-card mc-apply">
-          <h1>商家入驻</h1>
-          <p className="mc-muted">
-            提交后系统自动审核：通过后按下方选择的商家域名后缀分配商家域名，
-            即可发布商品、处理订单、查看结算和申请提现；资料需要人工核对时，
-            审核结果会显示在本页。开通分站请到客户中心「我的分站」办理。
-          </p>
+          <div className="mc-apply-head">
+            <img src="/icon-192.png?v=20261228c" alt="" />
+            <div>
+              <h1>商家入驻</h1>
+              <p>提交资料后系统自动审核，通过后分配商家域名，即可发布商品、处理订单、查看结算和申请提现。</p>
+            </div>
+          </div>
+          <ol className="mc-apply-steps">
+            <li><span>1</span>填写入驻资料</li>
+            <li><span>2</span>系统自动审核</li>
+            <li><span>3</span>分配域名开通店铺</li>
+          </ol>
+          <div className="mc-apply-body">
           <Notice error={error} message={message} />
           {application ? (
-            <div className="mc-status-row">
-              <div>
-                <strong>{application.name}</strong>
-                <small>
-                  {application.contactName} · {application.contactEmail}
-                  {application.businessScope ? ` · ${application.businessScope}` : ""}
-                </small>
-                <small>
-                  提交于 {formatDateTime(application.createdAt)}
-                  {application.reviewNote ? ` · 审核备注：${application.reviewNote}` : ""}
-                </small>
-                {application.status === "PENDING" ? <small>申请已转人工审核，审核结果会显示在这里。</small> : null}
-                {application.status === "REJECTED" ? <small>申请未通过，可修改资料后重新提交。</small> : null}
+            <div
+              className={`mc-apply-status${application.status === "REJECTED" ? " is-rejected" : application.status === "PENDING" ? " is-pending" : ""}`}
+              role={application.status === "REJECTED" ? "alert" : "status"}
+            >
+              <div className="mc-apply-status-top">
+                <span className="mc-apply-status-icon" aria-hidden="true">
+                  {application.status === "REJECTED" ? "!" : application.status === "PENDING" ? "…" : "✓"}
+                </span>
+                <div>
+                  <strong>
+                    {application.status === "REJECTED"
+                      ? "申请未通过"
+                      : application.status === "PENDING"
+                        ? "申请审核中"
+                        : label(applicationStatusLabel, application.status)}
+                  </strong>
+                  <small>{application.name} · 提交于 {formatDateTime(application.createdAt)}</small>
+                </div>
+                <span className="mc-badge">{label(applicationStatusLabel, application.status)}</span>
               </div>
-              <span className="mc-badge">{label(applicationStatusLabel, application.status)}</span>
+              {application.status === "REJECTED" ? (
+                <>
+                  <div className="mc-apply-reason">
+                    <span>拒绝原因</span>
+                    <strong>{application.reviewNote || "资料不符合入驻要求"}</strong>
+                  </div>
+                  <p className="mc-apply-guide">
+                    请按拒绝原因修改下方资料后重新提交。经营范围不得包含违规业务，
+                    再次提交仍命中违禁词的，申请会再次被拒绝。
+                  </p>
+                  <a className="mc-btn mc-apply-retry" href="#merchant-apply-form">修改资料，重新提交</a>
+                </>
+              ) : null}
+              {application.status === "PENDING" ? (
+                <p className="mc-apply-guide">申请已转人工审核，审核结果会显示在本页，请勿重复提交。</p>
+              ) : null}
+              <dl className="mc-apply-meta">
+                <div><dt>联系人</dt><dd>{application.contactName || "—"}</dd></div>
+                <div><dt>联系邮箱</dt><dd>{application.contactEmail || "—"}</dd></div>
+                {application.businessScope ? (
+                  <div><dt>经营范围</dt><dd>{application.businessScope}</dd></div>
+                ) : null}
+              </dl>
             </div>
           ) : null}
           {!application || application.status === "REJECTED" ? (
+            <div id="merchant-apply-form">
             <ApplyForm
               onDone={async () => {
                 await load();
@@ -236,8 +272,13 @@ export function MerchantShell({ children }: { children: ReactNode }) {
               }}
               onError={setError}
             />
+            </div>
           ) : null}
-          <p className="mc-muted"><Link href="/account">返回客户中心</Link></p>
+          <p className="mc-apply-foot">
+            开通分站请到客户中心「我的分站」办理。
+            <Link href="/account">返回客户中心</Link>
+          </p>
+          </div>
         </div>
       </div>
     );
@@ -520,12 +561,12 @@ function ApplyForm({
 
   return (
     <form className="mc-form" onSubmit={submit}>
-      <h2>填写入驻资料</h2>
+      <h2>{/* 入驻表单 */}填写入驻资料</h2><p className="mc-form-note">带 * 为必填。商家名称和经营范围请如实填写，不得包含违规业务。</p>
       <div className="mc-form-grid">
-        <label>商家名称<input name="name" required maxLength={120} autoComplete="organization" /></label>
-        <label>联系人<input name="contactName" required maxLength={80} autoComplete="name" /></label>
-        <label>联系邮箱<input name="contactEmail" type="email" required autoComplete="email" /></label>
-        <label>联系电话（可选）<input name="contactPhone" maxLength={40} autoComplete="tel" /></label>
+        <label>商家名称 *<input name="name" placeholder="例如：林汐小窝" required maxLength={120} autoComplete="organization" /></label>
+        <label>联系人 *<input name="contactName" placeholder="姓名" required maxLength={80} autoComplete="name" /></label>
+        <label>联系邮箱 *<input name="contactEmail" placeholder="name@example.com" type="email" required autoComplete="email" /></label>
+        <label>联系电话（可选）<input name="contactPhone" placeholder="手机号" maxLength={40} autoComplete="tel" /></label>
         <label className="mc-wide">
           商家域名（前缀可选）
           <span className="mc-domain-row">

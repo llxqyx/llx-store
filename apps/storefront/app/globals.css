@@ -1805,3 +1805,223 @@ body:not(:has(.merchant-console)) .variant.active {
   .image-strip-caption { padding: 10px 12px; }
   .image-strip-caption strong { font-size: 14px; }
 }
+
+/* ============================================================
+   全站统一版式（2026-12-29）
+   正式企业风：实色、细边框、统一圆角与间距；状态提示醒目。
+   覆盖首页/分类/详情/购物车/结算/订单/客户中心/我的分站/
+   登录注册/邮箱验证/法律页/商家店铺页。跟随店铺模板主色，
+   橱窗模板为深色页眉 + 红色主色，其余模板为蓝色主色。
+   ============================================================ */
+body:not(:has(.merchant-console)) {
+  --mall-shadow: 0 1px 2px rgba(16,24,40,.05), 0 1px 3px rgba(16,24,40,.06);
+  --mall-shadow-hover: 0 6px 16px rgba(16,24,40,.10);
+}
+body:not(:has(.merchant-console)) ::selection { background: var(--mall-accent); color: #ffffff; }
+body:not(:has(.merchant-console)) a:focus-visible,
+body:not(:has(.merchant-console)) button:focus-visible {
+  outline: 2px solid var(--mall-accent); outline-offset: 2px;
+}
+
+/* 页眉页脚 */
+body:not(:has(.merchant-console)) .mall-header { box-shadow: 0 1px 3px rgba(16,24,40,.10); }
+body:not(:has(.merchant-console)) .mall-footer {
+  margin-top: 56px; padding: 0; background: #1f2430; color: #d0d5dd; border-top: 0;
+}
+body:not(:has(.merchant-console)) .mall-footer-inner { padding-block: 34px 8px; }
+body:not(:has(.merchant-console)) .mall-footer-brand strong { color: #ffffff; font-size: 17px; }
+body:not(:has(.merchant-console)) .mall-footer-brand p { color: #98a2b3; line-height: 1.7; }
+body:not(:has(.merchant-console)) .mall-footer-links a { color: #d0d5dd; font-weight: 600; }
+body:not(:has(.merchant-console)) .mall-footer-links a:hover { color: #ffffff; }
+body:not(:has(.merchant-console)) .mall-footer-bottom {
+  border-top: 1px solid rgba(255,255,255,.12); color: #98a2b3;
+}
+
+/* 首页横幅与公告 */
+body[data-template="showcase"]:not(:has(.merchant-console)) .hero {
+  background: #1f2430; padding-block: 48px 52px;
+}
+body:not(:has(.merchant-console)) .hero h1 { font-weight: 800; line-height: 1.2; }
+body:not(:has(.merchant-console)) .search-bar input {
+  min-height: 50px; border-radius: 8px; font-size: 15px;
+}
+body:not(:has(.merchant-console)) .search-bar .button { min-height: 50px; padding-inline: 26px; font-size: 15px; }
+body:not(:has(.merchant-console)) .showcase-announcement {
+  border: 1px solid var(--mall-border); border-left: 4px solid var(--mall-accent);
+  border-radius: 10px; box-shadow: var(--mall-shadow);
+}
+body:not(:has(.merchant-console)) .showcase-category-title,
+body:not(:has(.merchant-console)) .catalog-toolbar h2 {
+  display: flex; align-items: center; gap: 10px; font-size: 20px; font-weight: 800;
+}
+body:not(:has(.merchant-console)) .showcase-category-title::before {
+  content: ""; width: 4px; height: 20px; border-radius: 2px; background: var(--mall-accent);
+}
+
+/* 商品卡片与图片区 */
+body:not(:has(.merchant-console)) .product-card {
+  border: 1px solid var(--mall-border); border-radius: 12px;
+  box-shadow: var(--mall-shadow); overflow: hidden;
+  transition: border-color .15s ease, box-shadow .15s ease, transform .15s ease;
+}
+body:not(:has(.merchant-console)) .product-card:hover {
+  border-color: var(--mall-border-strong); box-shadow: var(--mall-shadow-hover);
+  transform: translateY(-2px);
+}
+body:not(:has(.merchant-console)) .product-image { background: #eef1f6; }
+body:not(:has(.merchant-console)) .product-image img { width: 100%; height: 100%; object-fit: cover; display: block; }
+body:not(:has(.merchant-console)) .product-image > .image-placeholder {
+  display: grid; place-items: center; gap: 6px; color: #98a2b3;
+  font-size: 14px; font-weight: 650; letter-spacing: .06em; text-align: center; padding: 16px;
+}
+body:not(:has(.merchant-console)) .product-body h3 { font-weight: 750; }
+body:not(:has(.merchant-console)) .price-row strong,
+body:not(:has(.merchant-console)) .product-meta strong { color: var(--mall-accent); font-weight: 850; }
+body:not(:has(.merchant-console)) .category-tabs button {
+  min-height: 40px; padding-inline: 16px; border-radius: 999px; font-weight: 650;
+}
+body:not(:has(.merchant-console)) .category-tabs button.active {
+  background: var(--mall-accent); border-color: var(--mall-accent); color: #ffffff;
+}
+body:not(:has(.merchant-console)) .image-strip-card {
+  border-radius: 12px; box-shadow: var(--mall-shadow);
+}
+
+/* 通用卡片、表单、按钮 */
+body:not(:has(.merchant-console)) .panel,
+body:not(:has(.merchant-console)) .detail-panel,
+body:not(:has(.merchant-console)) .flow-card {
+  border: 1px solid var(--mall-border); border-radius: 12px; box-shadow: var(--mall-shadow);
+}
+body:not(:has(.merchant-console)) .form-panel {
+  border-top: 4px solid var(--mall-accent); padding: 30px;
+}
+body:not(:has(.merchant-console)) .form-panel h1 { font-size: 28px; font-weight: 850; margin: 6px 0 18px; }
+body:not(:has(.merchant-console)) input,
+body:not(:has(.merchant-console)) select,
+body:not(:has(.merchant-console)) textarea {
+  min-height: 48px; border: 1px solid var(--mall-border-strong); border-radius: 8px;
+  background: #ffffff; color: var(--mall-text); font-size: 15px;
+}
+body:not(:has(.merchant-console)) input:focus,
+body:not(:has(.merchant-console)) select:focus,
+body:not(:has(.merchant-console)) textarea:focus {
+  outline: none; border-color: var(--mall-accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--mall-accent) 18%, transparent);
+}
+body:not(:has(.merchant-console)) label { color: var(--mall-text); font-size: 14px; font-weight: 700; }
+body:not(:has(.merchant-console)) .button {
+  min-height: 48px; padding-inline: 22px; border-radius: 8px; font-size: 15px; font-weight: 750;
+}
+body:not(:has(.merchant-console)) .button-primary { background: var(--mall-accent); border: 1px solid var(--mall-accent); color: #ffffff; }
+body:not(:has(.merchant-console)) .button-primary:hover:not(:disabled) { filter: brightness(.92); }
+body:not(:has(.merchant-console)) .button-secondary { background: #ffffff; color: var(--mall-text); }
+body:not(:has(.merchant-console)) .button:disabled { opacity: .55; cursor: not-allowed; }
+
+/* 状态提示：拒绝/失败红、成功绿、待审黄，图标 + 粗字 + 左色条 */
+body:not(:has(.merchant-console)) .alert {
+  align-items: flex-start; gap: 12px; margin: 16px 0; padding: 15px 17px;
+  border: 1px solid var(--mall-border); border-left: 5px solid var(--mall-accent);
+  border-radius: 10px; background: #eff8ff; color: #175cd3;
+  font-size: 15px; font-weight: 650; line-height: 1.6;
+}
+body:not(:has(.merchant-console)) .alert::before {
+  content: "i"; display: grid; place-items: center; flex: 0 0 24px;
+  width: 24px; height: 24px; border-radius: 50%;
+  background: var(--mall-accent); color: #ffffff; font-size: 14px; font-weight: 850;
+}
+body:not(:has(.merchant-console)) .alert-error {
+  border-color: #fecdca; border-left-color: #d92d20; background: #fef3f2; color: #b42318;
+}
+body:not(:has(.merchant-console)) .alert-error::before { content: "!"; background: #d92d20; }
+body:not(:has(.merchant-console)) .alert-success {
+  border-color: #a6f4c5; border-left-color: #12b76a; background: #ecfdf3; color: #067647;
+}
+body:not(:has(.merchant-console)) .alert-success::before { content: "✓"; background: #12b76a; }
+body:not(:has(.merchant-console)) .alert a { font-weight: 800; text-decoration: underline; }
+
+/* 状态徽章 */
+body:not(:has(.merchant-console)) .status,
+body:not(:has(.merchant-console)) .badges span {
+  padding: 4px 11px; border-radius: 999px; font-size: 12px; font-weight: 800;
+}
+
+/* 空状态 */
+body:not(:has(.merchant-console)) .empty-state {
+  display: grid; justify-items: center; gap: 10px;
+  padding: 52px 24px; border: 1px dashed var(--mall-border-strong);
+  border-radius: 12px; background: #ffffff; color: var(--mall-muted);
+  font-size: 16px; font-weight: 650; text-align: center; line-height: 1.65;
+}
+body:not(:has(.merchant-console)) .empty-state .button { margin-top: 8px; }
+
+/* 详情 / 购物车 / 结算 / 订单 */
+body:not(:has(.merchant-console)) .detail-image {
+  border: 1px solid var(--mall-border); border-radius: 12px; background: #eef1f6; overflow: hidden;
+}
+body:not(:has(.merchant-console)) .detail-image img { width: 100%; height: 100%; object-fit: cover; display: block; }
+body:not(:has(.merchant-console)) .detail-price strong { font-size: 30px; font-weight: 850; }
+body:not(:has(.merchant-console)) .variant { border-radius: 10px; padding: 15px; }
+body:not(:has(.merchant-console)) .variant.active {
+  border-color: var(--mall-accent);
+  box-shadow: 0 0 0 1px var(--mall-accent);
+  background: color-mix(in srgb, var(--mall-accent) 5%, #ffffff);
+}
+body:not(:has(.merchant-console)) .flow-steps li.active span { background: var(--mall-accent); color: #ffffff; }
+body:not(:has(.merchant-console)) .flow-submit { min-height: 52px; font-size: 16px; }
+body:not(:has(.merchant-console)) .payment-method-option { border-radius: 10px; padding: 15px; }
+body:not(:has(.merchant-console)) .payment-method-option.active {
+  border-color: var(--mall-accent); box-shadow: 0 0 0 1px var(--mall-accent);
+}
+body:not(:has(.merchant-console)) .qr-payment-box {
+  border: 1px solid var(--mall-border); border-left: 5px solid var(--mall-accent);
+  border-radius: 12px; background: #ffffff;
+}
+
+/* 客户中心 / 我的分站 */
+body:not(:has(.merchant-console)) .account-heading,
+body:not(:has(.merchant-console)) .account-menu,
+body:not(:has(.merchant-console)) .account-overview button {
+  border: 1px solid var(--mall-border); border-radius: 12px; box-shadow: var(--mall-shadow);
+}
+body:not(:has(.merchant-console)) .order-card {
+  border: 1px solid var(--mall-border); border-radius: 12px; box-shadow: var(--mall-shadow);
+}
+body:not(:has(.merchant-console)) .my-store-plan-card.selected {
+  border-color: var(--mall-accent); box-shadow: 0 0 0 1px var(--mall-accent);
+}
+body:not(:has(.merchant-console)) .my-store-record,
+body:not(:has(.merchant-console)) .my-store-form {
+  border: 1px solid var(--mall-border); border-radius: 12px; background: #ffffff;
+}
+
+/* 法律页 */
+body:not(:has(.merchant-console)) .page-shell.narrow .panel {
+  padding: 38px 40px; line-height: 1.85; font-size: 15px;
+}
+body:not(:has(.merchant-console)) .page-shell.narrow .panel h1 {
+  font-size: 30px; font-weight: 850; padding-bottom: 16px;
+  border-bottom: 3px solid var(--mall-accent);
+}
+body:not(:has(.merchant-console)) .page-shell.narrow .panel h2 {
+  font-size: 20px; font-weight: 800; margin-top: 30px;
+}
+body:not(:has(.merchant-console)) .page-shell.narrow .panel h3 { font-size: 16px; font-weight: 750; }
+
+/* 跑马灯 */
+body:not(:has(.merchant-console)) .site-marquee {
+  background: #0b2a5b; color: #ffffff; font-weight: 700; font-size: 13px;
+}
+
+/* 移动端 */
+@media (max-width: 760px) {
+  body:not(:has(.merchant-console)) .page-shell { padding-bottom: 36px; }
+  body:not(:has(.merchant-console)) .form-panel { padding: 24px 18px; }
+  body:not(:has(.merchant-console)) .form-panel h1 { font-size: 25px; }
+  body:not(:has(.merchant-console)) .page-shell.narrow .panel { padding: 26px 18px; }
+  body:not(:has(.merchant-console)) .page-shell.narrow .panel h1 { font-size: 25px; }
+  body:not(:has(.merchant-console)) .mall-footer { margin-top: 40px; }
+  body:not(:has(.merchant-console)) .empty-state { padding: 40px 18px; }
+  body:not(:has(.merchant-console)) .alert { font-size: 14px; padding: 13px 14px; }
+  body[data-template="showcase"]:not(:has(.merchant-console)) .hero { padding-block: 36px 40px; }
+}

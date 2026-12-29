@@ -337,7 +337,7 @@ export default function AccountPage() {
 
     return (
       <main className="page-shell narrow">
-        <div className="empty-state">{error}<Link href="/login">去登录</Link></div>
+        <div className="empty-state"><strong>请先登录</strong><span>{error}。登录后可查看订单、积分、商家入驻和我的分站。</span><Link className="button button-primary" href="/login">去登录</Link></div>
       </main>
     );
   }

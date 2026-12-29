@@ -100,6 +100,35 @@ export function registerSiteNoticeRoutes(
     return { items };
   });
 
+  // 前台图片广告位：后台「内容与广告」直传图片、选位置（首页/客户中心）
+  // 后在此下发。归属隔离与跑马灯一致：商家域名只取商家自有，主站/分站
+  // 只取本租户自有。只下发带图片的广告，纯文字广告不占图片位。
+  app.get("/v1/store/ads", async (req) => {
+    const query = z.object({ placement: z.enum(["首页", "客户中心"]).default("首页") }).parse(req.query ?? {});
+    const host = await resolveHostShopContext(req, prisma);
+    if (!host.tenant) return { items: [] };
+    const now = new Date();
+    const items = await withTenantTransaction(prisma, host.tenant.id, (tx) =>
+      tx.advertisement.findMany({
+        where: {
+          tenantId: host.tenant!.id,
+          merchantId: host.merchant ? host.merchant.id : null,
+          placement: query.placement,
+          active: true,
+          imageUrl: { not: null },
+          AND: [
+            { OR: [{ startsAt: null }, { startsAt: { lte: now } }] },
+            { OR: [{ endsAt: null }, { endsAt: { gte: now } }] },
+          ],
+        },
+        orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }],
+        take: 8,
+        select: { id: true, title: true, imageUrl: true, linkUrl: true },
+      }),
+    );
+    return { items };
+  });
+
   // 注册违规弹窗文案（公开读，注册流程提交前弹窗确认）。
   app.get("/v1/registration-notice", async () => {
     const row = await prisma.registrationNoticeConfig

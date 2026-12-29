@@ -1,6 +1,7 @@
 "use client";
 
 import { FormEvent, useCallback, useEffect, useState } from "react";
+import { ImageStrip } from "./components/image-strip";
 import { ProductCard } from "./components/product-card";
 import { api, type Category, type Product } from "./lib/api";
 
@@ -29,7 +30,7 @@ export default function HomePage() {
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
   const [loading, setLoading] = useState(true);
-  const [campaigns, setCampaigns] = useState<Array<{ id: string; name: string; description: string | null; type: string; salePriceMinor: number | null; discountPercent: number; endsAt: string; remainingStock: number | null; product: { slug: string; name: string; priceMinor: number; currency: string } | null }>>([]);
+  const [campaigns, setCampaigns] = useState<Array<{ id: string; name: string; description: string | null; type: string; salePriceMinor: number | null; discountPercent: number; endsAt: string; remainingStock: number | null; product: { slug: string; name: string; priceMinor: number; currency: string; images?: Array<{ url: string; altText: string | null }> } | null }>>([]);
   const [now, setNow] = useState(Date.now());
   const [error, setError] = useState<string | null>(null);
   const [brandName, setBrandName] = useState("商城");
@@ -151,6 +152,8 @@ export default function HomePage() {
         </form>
       </section>
 
+      <ImageStrip placement="首页" heading="精选推荐" />
+
       {!merchantContext || merchantContext.announcement ? (
         <section className="showcase-announcement" aria-label="店铺公告">
           <h2>{merchantContext ? "商家公告" : "店铺公告"}</h2>
@@ -171,6 +174,18 @@ export default function HomePage() {
               const remainSeconds = seconds % 60;
               return (
                 <article className="product-card" key={campaign.id}>
+                  {campaign.product?.images?.[0] ? (
+                    <a className="product-image-link" href={`/product/${campaign.product.slug}`}>
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        style={{ display: "block", width: "100%", aspectRatio: "16 / 10", objectFit: "cover" }}
+                        src={campaign.product.images[0].url}
+                        alt={campaign.product.images[0].altText ?? campaign.product.name}
+                        loading="lazy"
+                        onError={(event) => { event.currentTarget.style.display = "none"; }}
+                      />
+                    </a>
+                  ) : null}
                   <div className="product-body">
                     <div className="badges"><span>{campaign.type === "FLASH_SALE" ? "限时秒杀" : campaign.type === "PERCENT_OFF" ? "折扣活动" : "满减活动"}</span></div>
                     <h3>{campaign.name}</h3>

@@ -5081,7 +5081,7 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
                 <form key={editingAd?.id ?? "new-ad"} className="compact-form" onSubmit={(event) => void saveAdvertisement(event)}>
                   <h3>{editingAd ? `编辑广告：${editingAd.title}` : "新增广告"}</h3>
                   <label>标题<input name="title" required defaultValue={editingAd?.title ?? ""} /></label>
-                  <label>位置<select name="placement" defaultValue={editingAd?.placement ?? "首页"}><option value="首页">首页广告</option><option value="跑马灯">跑马灯提示（店铺顶部滚动，只显示在本店）</option></select></label>
+                  <label>位置<select name="placement" defaultValue={editingAd?.placement ?? "首页"}><option value="首页">首页图片区（精选推荐）</option><option value="客户中心">客户中心图片区</option><option value="跑马灯">跑马灯提示（店铺顶部滚动，只显示在本店）</option></select></label>
                   <label>排序（小在前）<input name="sortOrder" type="number" defaultValue={editingAd?.sortOrder ?? 0} /></label>
                   <label>开始时间（可选）<input name="startsAt" type="datetime-local" defaultValue={editingAd?.startsAt ? String(editingAd.startsAt).slice(0, 16) : ""} /></label>
                   <label>结束时间（可选）<input name="endsAt" type="datetime-local" defaultValue={editingAd?.endsAt ? String(editingAd.endsAt).slice(0, 16) : ""} /></label>

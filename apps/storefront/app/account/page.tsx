@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import { api, formatPrice } from "../lib/api";
+import { ImageStrip } from "../components/image-strip";
 import { StatusBadge } from "../components/ui";
 import { registerPasskey } from "../lib/passkey";
 import MyStoresSection from "./my-stores-section";
@@ -382,6 +383,8 @@ export default function AccountPage() {
         ))}
       </section>
       {error ? <div className="alert alert-error">{error}</div> : null}
+
+      <ImageStrip placement="客户中心" heading="为您推荐" />
 
       <div className="account-layout">
         <nav className="account-menu" aria-label="客户中心菜单">

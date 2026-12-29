@@ -25,7 +25,10 @@ export function registerCampaignRoutes(
         },
         include: {
           product: {
-            select: { id: true, slug: true, name: true, priceMinor: true, currency: true, merchantId: true },
+            select: {
+              id: true, slug: true, name: true, priceMinor: true, currency: true, merchantId: true,
+              images: { orderBy: [{ isPrimary: "desc" }, { sortOrder: "asc" }], take: 1, select: { url: true, altText: true } },
+            },
           },
         },
         orderBy: { endsAt: "asc" },

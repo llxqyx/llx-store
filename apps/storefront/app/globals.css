@@ -332,6 +332,15 @@ body[data-template="classic"] {
   .order-row, .address-row { align-items: flex-start; }
   input, select, textarea, .button { min-height: 44px; }
 }
+@media (max-width: 380px) {
+  .mall-header .brand { font-size: 15px; gap: 8px; }
+  .mall-header .brand-logo, .mall-header .brand span { width: 34px; height: 34px; }
+  .mall-header .mall-nav-selects select:first-child { width: 58px; }
+  .mall-header .mall-nav-selects select:last-child { width: 66px; }
+  .mall-nav { font-size: 13px; }
+  .mall-nav-link { padding-inline: 6px; }
+  .mall-nav-link.active::after { left: 6px; right: 6px; }
+}
 @media (max-width: 480px) {
   .hero { padding: 36px 8px 22px; }
   .hero h1 { font-size: 36px; }
@@ -1166,7 +1175,7 @@ body[data-template="showcase"] .mall-header {
   background: var(--mall-accent, #175cd3); color: #ffffff; font-size: 17px;
 }
 .mall-nav {
-  display: flex; align-items: center; gap: 4px;
+  display: flex; align-items: center; gap: 4px; margin-left: auto;
   color: #344054; font-size: 14px; white-space: nowrap;
 }
 body[data-template="showcase"] .mall-nav { color: #e5e7eb; }
@@ -1578,14 +1587,20 @@ body:not(:has(.merchant-console)) .variant.active {
     flex-wrap: wrap; gap: 6px 12px;
   }
   .mall-header .brand { flex: 1 1 auto; min-width: 0; font-size: 16px; }
-  .mall-header .mall-nav {
-    order: 2; width: 100%; flex-wrap: nowrap; overflow-x: auto; padding-bottom: 2px;
-    scrollbar-width: none;
+  /* 语言/货币选择与店名同行，导航独占第二行均布，窄屏不溢出不切字 */
+  .mall-header .mall-nav-selects { order: 1; flex: 0 0 auto; margin-left: 0; }
+  .mall-header .mall-nav-selects select {
+    min-height: 34px; padding: 4px 4px; font-size: 13px;
   }
-  .mall-nav::-webkit-scrollbar { display: none; }
-  .mall-nav-link { flex: 0 0 auto; min-height: 40px; }
-  .mall-nav .nav-cta { flex: 0 0 auto; }
-  .mall-nav-selects { flex: 0 0 auto; }
+  .mall-header .mall-nav-selects select:first-child { width: 64px; }
+  .mall-header .mall-nav-selects select:last-child { width: 72px; }
+  .mall-header .mall-nav {
+    order: 2; width: 100%; margin-left: 0; flex-wrap: nowrap;
+    justify-content: space-between; padding-bottom: 2px;
+  }
+  .mall-nav-link { flex: 0 1 auto; min-height: 40px; padding-inline: 8px; }
+  .mall-nav-link.active::after { left: 8px; right: 8px; }
+  .mall-nav .nav-cta { flex: 0 1 auto; padding-inline: 14px; }
   .mall-footer { margin-top: 44px; }
   .mall-footer-inner, .mall-footer-bottom { width: calc(100% - 28px); }
   .mall-footer-inner { flex-direction: column; gap: 18px; padding: 26px 0 20px; }

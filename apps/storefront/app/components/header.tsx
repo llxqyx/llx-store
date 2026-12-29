@@ -118,15 +118,15 @@ export function Header() {
               </Link>
             </>
           )}
-          <span className="mall-nav-selects">
-            <select aria-label="Language" value={locale} onChange={(event) => { localStorage.setItem("llx-locale", event.target.value); setLocale(event.target.value); window.location.reload(); }}>
-              <option value="zh-CN">中文</option><option value="en-US">English</option><option value="ja-JP">日本語</option><option value="ko-KR">한국어</option>
-            </select>
-            <select aria-label="Currency" value={currency} onChange={(event) => { localStorage.setItem("llx-currency", event.target.value); setCurrency(event.target.value); window.location.reload(); }}>
-              <option value="CNY">CNY ¥</option><option value="USD">USD $</option><option value="EUR">EUR €</option><option value="JPY">JPY ¥</option><option value="HKD">HKD $</option>
-            </select>
-          </span>
         </nav>
+        <span className="mall-nav-selects">
+          <select aria-label="Language" value={locale} onChange={(event) => { localStorage.setItem("llx-locale", event.target.value); setLocale(event.target.value); window.location.reload(); }}>
+            <option value="zh-CN">中文</option><option value="en-US">English</option><option value="ja-JP">日本語</option><option value="ko-KR">한국어</option>
+          </select>
+          <select aria-label="Currency" value={currency} onChange={(event) => { localStorage.setItem("llx-currency", event.target.value); setCurrency(event.target.value); window.location.reload(); }}>
+            <option value="CNY">CNY ¥</option><option value="USD">USD $</option><option value="EUR">EUR €</option><option value="JPY">JPY ¥</option><option value="HKD">HKD $</option>
+          </select>
+        </span>
       </div>
     </header>
   );

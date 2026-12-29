@@ -39,6 +39,8 @@ import { decideLoginRiskAction } from "../login-anomaly.js";
 import { ADMIN_NOTIFY_CHANNELS, ADMIN_NOTIFY_EVENTS, assertAdminWebhookUrl, sendAdminWebhook } from "../admin-notify.js";
 import { catalogCodesForPluginCode, ensureInstalledPluginConfigs, mergePluginConfig, missingPluginConfig, resolvePluginPackageTarget } from "../plugin-catalog.js";
 import { createLoginRiskService } from "../login-risk-service.js";
+import { clearUnifiedMailCache } from "../mail-service.js";
+import { sendEmail } from "../email-service.js";
 
 const planSchema = z.object({
   productId: z.string().min(1).max(128).optional(),
@@ -249,6 +251,12 @@ export function registerMembershipPluginRoutes(
     return reply.code(201).send(membership);
   });
 
+  function assertUnifiedMailAllowed(auth: { platformAdmin: unknown }, code: string | undefined, cfg: Record<string, unknown> | undefined) {
+    const unified = cfg?.unifiedSender === true || cfg?.unifiedSender === "true";
+    if (unified && code !== "smtp") throw badRequest("只有 SMTP 邮件插件可以设为全站统一发信邮箱");
+    if (unified && !auth.platformAdmin) throw new AppError(403, "FORBIDDEN", "全站统一发信邮箱只能由总部管理员设置");
+  }
+
   app.get("/v1/admin/plugins", async (req) => {
     const auth = await requireUser(req, prisma);
     const tenant = await resolveTenant(req, prisma, config);
@@ -256,7 +264,12 @@ export function registerMembershipPluginRoutes(
     const plugins = await withTenantTransaction(prisma, tenant.id, async (tx) => {
       // 内置 Telegram Bot 通知已删除：管理员通知改企业微信/飞书/钉钉/
       // 邮箱，Telegram 改为商城插件同步商品。旧插件记录直接清理。
-      await tx.plugin.deleteMany({ where: { tenantId: tenant.id, code: "telegram" } });
+      const legacyTelegram = await tx.plugin.findFirst({ where: { tenantId: tenant.id, code: "telegram" }, select: { id: true } });
+      if (legacyTelegram) {
+        await tx.pluginLog.deleteMany({ where: { tenantId: tenant.id, pluginId: legacyTelegram.id } });
+        await tx.notification.updateMany({ where: { tenantId: tenant.id, pluginId: legacyTelegram.id }, data: { pluginId: null } });
+        await tx.plugin.delete({ where: { id: legacyTelegram.id } });
+      }
       const defaults = [
         { code: "smtp", name: "SMTP 邮件", type: "CUSTOM" as const, config: {} },
         { code: "google", name: "Google 登录", type: "GOOGLE_OIDC" as const, config: {} },
@@ -298,6 +311,7 @@ export function registerMembershipPluginRoutes(
     await requireTenantPermission(prisma, tenant, auth, "settings.manage");
     const body = pluginSchema.parse(req.body);
     assertOidcPluginConfig(body.type, body.enabled, body.config, config);
+    assertUnifiedMailAllowed(auth, body.code, body.config);
     if (body.secret && body.code in ADMIN_NOTIFY_CHANNELS && body.code !== "notify-admin-email") assertAdminWebhookUrl(body.code, body.secret);
     const plugin = await withTenantTransaction(prisma, tenant.id, (tx) =>
       tx.plugin.upsert({
@@ -325,6 +339,7 @@ export function registerMembershipPluginRoutes(
       type: plugin.type,
       enabled: plugin.enabled,
     });
+    clearUnifiedMailCache();
     const { encryptedSecret, ...safePlugin } = plugin;
     return reply.code(201).send({ ...safePlugin, hasSecret: Boolean(encryptedSecret) });
   });
@@ -339,6 +354,7 @@ export function registerMembershipPluginRoutes(
     const plugin = await withTenantTransaction(prisma, tenant.id, async (tx) => {
       const existing = await tx.plugin.findFirst({ where: { id: params.pluginId, tenantId: tenant.id } });
       if (!existing) throw notFound("插件不存在");
+      assertUnifiedMailAllowed(auth, existing.code, body.config);
       if (body.secret && existing.code in ADMIN_NOTIFY_CHANNELS && existing.code !== "notify-admin-email") assertAdminWebhookUrl(existing.code, body.secret);
       assertOidcPluginConfig(
         body.type ?? existing.type,
@@ -646,6 +662,51 @@ export function registerMembershipPluginRoutes(
       tx.pluginLog.create({ data: { tenantId: tenant.id, pluginId: plugin.id, level: "info", event: "plugin.test_config", message: detail } }),
     );
     return { ok: true, code: plugin.code, enabled: plugin.enabled, message: detail };
+  });
+
+  // SMTP 测试发送：用已保存的发信配置真实发一封测试邮件，验证
+  // 126/163/QQ/Gmail/Outlook/Yahoo/企业邮箱/自有域名等任意 SMTP 可用。
+  app.post("/v1/admin/plugins/smtp/test-email", async (req) => {
+    const auth = await requireUser(req, prisma);
+    assertCsrf(req, auth);
+    const tenant = await resolveTenant(req, prisma, config);
+    await requireTenantPermission(prisma, tenant, auth, "settings.manage");
+    const body = z.object({ to: z.string().trim().email() }).strict().parse(req.body);
+    const plugin = await withTenantTransaction(prisma, tenant.id, (tx) =>
+      tx.plugin.findUnique({ where: { tenantId_code: { tenantId: tenant.id, code: "smtp" } } }),
+    );
+    if (!plugin) throw notFound("SMTP 插件不存在，请先安装");
+    const cfg = (plugin.config ?? {}) as Record<string, unknown>;
+    const host = String(cfg.host ?? "").trim();
+    const fromEmail = String(cfg.fromEmail ?? cfg.username ?? "").trim();
+    if (!host || !fromEmail) throw badRequest("请先保存 SMTP 服务器和发件邮箱，再测试发送");
+    try {
+      await sendEmail(
+        {
+          ...config,
+          smtpHost: host,
+          smtpPort: Number(cfg.port ?? 465) || 465,
+          smtpSecure: String(cfg.secure ?? "true") === "true",
+          smtpUser: String(cfg.username ?? "").trim() || undefined,
+          smtpPassword: plugin.encryptedSecret
+            ? decryptSecret(plugin.encryptedSecret, config.dataEncryptionKeyring, "plugin-secret")
+            : undefined,
+          emailFrom: fromEmail,
+        },
+        {
+          to: body.to,
+          subject: "LLX Store 发信测试",
+          text: `这是一封发信测试邮件。发件邮箱：${fromEmail}。收到说明该邮箱配置可用，保存并勾选统一发信后全站邮件都经此邮箱发送。`,
+          fromName: String(cfg.fromName ?? "").trim() || undefined,
+        },
+      );
+    } catch (error) {
+      throw badRequest(`测试发送失败：${error instanceof Error ? error.message : "SMTP 连接或认证失败"}。请检查主机、端口、SSL 和授权码（126/163/QQ 需用授权码不是登录密码）`);
+    }
+    await withTenantTransaction(prisma, tenant.id, (tx) =>
+      tx.pluginLog.create({ data: { tenantId: tenant.id, pluginId: plugin.id, level: "info", event: "plugin.test_email", message: `测试邮件已发送到 ${body.to}` } }),
+    );
+    return { ok: true, message: `测试邮件已发送到 ${body.to}，请查收` };
   });
 
   // Telegram 商城插件：把本店在售商品同步发送到 Telegram 频道/群。

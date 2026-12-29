@@ -202,6 +202,8 @@ ROWS.push(
   ["nav.hq-analytics", "总部经营分析", "總部經營分析", "HQ business analytics", "本部経営分析", "본사 경영 분석"],
   ["nav.crm", "客户关系管理", "客戶關係管理", "Customer relationships", "顧客関係管理", "고객 관계 관리"],
   ["nav.content-ads", "内容与广告", "內容與廣告", "Content & ads", "コンテンツと広告", "콘텐츠 및 광고"],
+  ["nav.marquee", "跑马灯提示", "跑馬燈提示", "Marquee notice", "マーキー通知", "마퀴 공지"],
+  ["nav.registered-users", "已注册用户", "已註冊使用者", "Registered users", "登録ユーザー", "등록 사용자"],
   ["nav.messages", "站内消息", "站內訊息", "Internal messages", "内部メッセージ", "내부 메시지"],
   ["nav.storage", "图片与数字文件", "圖片與數位檔案", "Images & digital files", "画像とデジタルファイル", "이미지 및 디지털 파일"],
   ["nav.security", "任务告警与通知", "任務告警與通知", "Job alerts & notifications", "ジョブアラートと通知", "작업 알림 및 통지"],

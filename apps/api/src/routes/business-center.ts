@@ -1,8 +1,10 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomInt } from "node:crypto";
 import type { PrismaClient } from "@prisma/client";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import { assertCsrf, requireTenantPermission, requireUser, writeTenantAudit } from "../auth.js";
+import { assertCsrf, hashToken, normalizeEmail, requireTenantPermission, requireUser, writeTenantAudit } from "../auth.js";
+import { authHash } from "../secret.js";
+import { sendUnifiedEmail } from "../mail-service.js";
 import type { ApiConfig } from "../config.js";
 import { withTenantTransaction } from "../db.js";
 import { AppError, conflict, notFound } from "../errors.js";
@@ -47,6 +49,47 @@ export function registerBusinessCenterRoutes(app: FastifyInstance, prisma: Prism
   //   自动通过、转人工审核（PENDING + 命中词落库）。
   // - 分站 = 独立租户 + 分站域名（默认 example.com）+ 套餐订阅 + 独立
   //   后台，走商业中心申请与付款确认，商家审核不得代开通分站。
+  // 商家申请联系邮箱验证：6 位验证码发到联系邮箱（统一发信邮箱），
+  // 10 分钟有效、单次使用、只存哈希。联系邮箱与已验证的账号邮箱
+  // 相同时免验证码（账号邮箱本身已验证）。
+  function merchantEmailCodeHash(userId: string, email: string, code: string): string {
+    return hashToken(authHash(config.authHashKey, `merchant-email:${userId}:${email}:${code}`));
+  }
+  app.post(
+    "/v1/merchant-applications/email-code",
+    { config: { rateLimit: { max: 5, timeWindow: "1 minute" } } },
+    async (req) => {
+      const auth = await requireUser(req, prisma);
+      assertCsrf(req, auth);
+      const body = z.object({ contactEmail: z.string().trim().email() }).strict().parse(req.body);
+      const email = normalizeEmail(body.contactEmail);
+      if (email === normalizeEmail(auth.user.email) && auth.user.emailVerifiedAt) {
+        return { sent: false, alreadyVerified: true, message: "该邮箱已是你的已验证账号邮箱，无需验证码" };
+      }
+      const code = String(randomInt(0, 1_000_000)).padStart(6, "0");
+      await prisma.$transaction([
+        prisma.authToken.updateMany({
+          where: { userId: auth.user.id, purpose: "MERCHANT_EMAIL_VERIFICATION", usedAt: null },
+          data: { usedAt: new Date() },
+        }),
+        prisma.authToken.create({
+          data: {
+            userId: auth.user.id,
+            purpose: "MERCHANT_EMAIL_VERIFICATION",
+            tokenHash: merchantEmailCodeHash(auth.user.id, email, code),
+            expiresAt: new Date(Date.now() + 10 * 60 * 1000),
+          },
+        }),
+      ]);
+      await sendUnifiedEmail(prisma, config, {
+        to: email,
+        subject: "商家入驻邮箱验证码",
+        text: `你正在申请商家入驻，联系邮箱验证码是 ${code}，10 分钟内有效。如非本人操作请忽略。`,
+      });
+      return { sent: true, alreadyVerified: false, message: "验证码已发送到联系邮箱，10 分钟内有效" };
+    },
+  );
+
   app.post("/v1/merchant-applications", async (req, reply) => {
     const auth = await requireUser(req, prisma);
     assertCsrf(req, auth);
@@ -58,7 +101,29 @@ export function registerBusinessCenterRoutes(app: FastifyInstance, prisma: Prism
       // 名称自动生成。domainSuffix 只能选总部启用的商家后缀池。
       domainPrefix: z.string().trim().min(3).max(32).optional(),
       domainSuffix: z.string().trim().min(1).max(253).optional(),
+      emailCode: z.string().trim().regex(/^\d{6}$/).optional(),
     }).strict().parse(req.body);
+    const contactEmail = normalizeEmail(body.contactEmail);
+    const emailAlreadyVerified =
+      contactEmail === normalizeEmail(auth.user.email) && Boolean(auth.user.emailVerifiedAt);
+    if (!emailAlreadyVerified) {
+      if (!body.emailCode) {
+        throw new AppError(400, "EMAIL_CODE_REQUIRED", "请先获取并填写联系邮箱验证码");
+      }
+      const token = await prisma.authToken.findUnique({
+        where: { tokenHash: merchantEmailCodeHash(auth.user.id, contactEmail, body.emailCode) },
+      });
+      if (!token || token.userId !== auth.user.id || token.purpose !== "MERCHANT_EMAIL_VERIFICATION" || token.usedAt || token.expiresAt <= new Date()) {
+        throw new AppError(400, "EMAIL_CODE_INVALID", "邮箱验证码不正确或已过期，请重新获取");
+      }
+      const consumed = await prisma.authToken.updateMany({
+        where: { id: token.id, usedAt: null },
+        data: { usedAt: new Date() },
+      });
+      if (consumed.count !== 1) {
+        throw new AppError(400, "EMAIL_CODE_INVALID", "邮箱验证码不正确或已过期，请重新获取");
+      }
+    }
     const [policyRow, suffixOptions, forbiddenWords] = await Promise.all([
       prisma.domainPolicy.findUnique({ where: { id: 1 } }).catch(() => null),
       loadSuffixOptions(prisma, config.domainMerchantSuffix ?? DEFAULT_MERCHANT_DOMAIN_SUFFIX, "MERCHANT"),
@@ -79,7 +144,8 @@ export function registerBusinessCenterRoutes(app: FastifyInstance, prisma: Prism
       { ...body, domainPrefix: explicitPrefix ?? deriveMerchantDomainPrefix(body.name) },
       forbiddenWords,
     );
-    const { domainPrefix: _ignoredPrefix, domainSuffix: _ignoredSuffix, ...applicationBody } = body;
+    const { domainPrefix: _ignoredPrefix, domainSuffix: _ignoredSuffix, emailCode: _ignoredCode, ...applicationBody } = body;
+    applicationBody.contactEmail = contactEmail;
     let result;
     try {
       result = await withTenantTransaction(prisma, tenant.id, async (tx) => {
@@ -111,6 +177,7 @@ export function registerBusinessCenterRoutes(app: FastifyInstance, prisma: Prism
             domainPrefix: prefix,
             domainSuffix: suffix,
             hostname,
+            contactEmailVerifiedAt: new Date(),
             reviewMode: decision.reviewMode,
             matchedForbiddenWords: decision.hits.length ? decision.hits.map((hit) => ({ ...hit })) : undefined,
             // 直接拦截：申请直接拒绝（不回显命中词）；其余命中保持待审/自动通过。

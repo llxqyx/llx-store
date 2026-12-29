@@ -106,7 +106,7 @@ async function approveMerchant(
   const applied = await app.inject({
     method: "POST", url: "/v1/merchant-applications",
     headers: headers(token),
-    payload: { name, contactName: "联系人", contactEmail: "contact@example.com", businessScope: "数码配件" },
+    payload: { name, contactName: "联系人", contactEmail: token === TOKENS.merchantB ? "merchant-b@example.com" : "merchant-a@example.com", businessScope: "数码配件" },
   });
   expect(applied.statusCode).toBe(201);
   const reviewed = await app.inject({

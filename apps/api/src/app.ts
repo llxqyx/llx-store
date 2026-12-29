@@ -47,7 +47,7 @@ import { registerEpayRoutes } from "./routes/epay.js";
 import { registerPlatformUserRoutes } from "./routes/platform-users.js";
 import type { OutboundHttpClient } from "./outbound-http.js";
 import { requireUser } from "./auth.js";
-import { sendEmail } from "./notification-service.js";
+import { sendUnifiedEmail } from "./mail-service.js";
 import { buildAuthEmail } from "./auth-email.js";
 import { runMaintenance } from "./maintenance-service.js";
 import { registerAuthRoutes, type AuthEmailInput } from "./routes/auth.js";
@@ -588,12 +588,12 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     prisma,
     config,
     options.sendAuthEmail ??
-      (config.emailMock || (config.smtpHost && config.emailFrom)
-        ? async ({ to, purpose, token }) => {
-            const mail = buildAuthEmail(config.publicStorefrontUrl, purpose, token);
-            await sendEmail(config, { to, subject: mail.subject, text: mail.text, html: mail.html });
-          }
-        : undefined),
+      // 认证邮件走全站统一发信邮箱（后台 SMTP 插件勾选统一后只用
+      // 那一个，未设置时用环境变量发信配置）。
+      (async ({ to, purpose, token }) => {
+        const mail = buildAuthEmail(config.publicStorefrontUrl, purpose, token);
+        await sendUnifiedEmail(prisma, config, { to, subject: mail.subject, text: mail.text, html: mail.html });
+      }),
   );
   registerAdminRoutes(app, prisma, config);
   registerAdminCatalogRoutes(app, prisma, config);

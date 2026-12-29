@@ -6,6 +6,7 @@ import { ADMIN_NOTIFY_CHANNELS, adminNotifyEventsOf, sendAdminWebhook } from "./
 import { decryptSecret } from "./secret.js";
 import { decodeDeliveryContent } from "./fulfillment-service.js";
 import { sendEmail } from "./email-service.js";
+import { resolveUnifiedMail } from "./mail-service.js";
 import {
   evaluateNotificationPreference,
   type NotificationCategory,
@@ -162,6 +163,16 @@ export async function sendNotification(
   const preference = await checkNotificationPreference(prisma, notification);
   if (preference.suppressed) return preference;
   if (notification.channel === "EMAIL") {
+    const unified = await resolveUnifiedMail(prisma, config);
+    if (unified.source === "plugin") {
+      await sendEmail(unified.config, {
+        to: notification.recipient,
+        subject: notification.subject ?? "LLX Store 通知",
+        text: notification.body,
+        fromName: unified.fromName,
+      });
+      return { sent: true, category: preference.category };
+    }
     const [brand, smtpPlugin] = await withTenantTransaction(prisma, notification.tenantId, async (tx) => Promise.all([
       tx.tenantBrand.findUnique({ where: { tenantId: notification.tenantId } }),
       tx.plugin.findFirst({ where: { tenantId: notification.tenantId, code: "smtp", enabled: true } }),
@@ -193,6 +204,16 @@ export async function sendNotification(
       : null;
     if (!plugin?.enabled) throw new AppError(501, "ADMIN_NOTIFY_NOT_CONFIGURED", "管理员通知渠道未启用");
     if (notification.channel === "ADMIN_EMAIL") {
+      const unified = await resolveUnifiedMail(prisma, config);
+      if (unified.source === "plugin") {
+        await sendEmail(unified.config, {
+          to: notification.recipient,
+          subject: notification.subject ?? "LLX Store 管理员通知",
+          text: notification.body,
+          fromName: unified.fromName,
+        });
+        return { sent: true, category: preference.category };
+      }
       const smtpPlugin = await withTenantTransaction(prisma, notification.tenantId, (tx) =>
         tx.plugin.findFirst({ where: { tenantId: notification.tenantId, code: "smtp", enabled: true } }),
       );

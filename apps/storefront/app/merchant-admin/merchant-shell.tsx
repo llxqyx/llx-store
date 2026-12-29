@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 import {
   createContext,
   FormEvent,
+  MouseEvent,
   ReactNode,
   useCallback,
   useContext,
@@ -507,6 +508,24 @@ function ApplyForm({
     return () => { cancelled = true; window.clearTimeout(timer); };
   }, [normalizedPrefix, domainSuffix, suffixState]);
 
+  const [codeState, setCodeState] = useState<{ sending: boolean; message: string }>({ sending: false, message: "" });
+  async function sendEmailCode(event: MouseEvent<HTMLButtonElement>) {
+    const formElement = event.currentTarget.closest("form");
+    const email = String(new FormData(formElement ?? undefined).get("contactEmail") ?? "").trim();
+    if (!email) { onError("请先填写联系邮箱，再获取验证码"); return; }
+    setCodeState({ sending: true, message: "" });
+    try {
+      const result = await api<{ message: string }>("/v1/merchant-applications/email-code", {
+        method: "POST",
+        body: JSON.stringify({ contactEmail: email }),
+      });
+      setCodeState({ sending: false, message: result.message });
+    } catch (codeError) {
+      setCodeState({ sending: false, message: "" });
+      onError(errorText(codeError, "验证码发送失败"));
+    }
+  }
+
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const formElement = event.currentTarget;
@@ -538,6 +557,7 @@ function ApplyForm({
           name: String(form.get("name") ?? "").trim(),
           contactName: String(form.get("contactName") ?? "").trim(),
           contactEmail: String(form.get("contactEmail") ?? "").trim(),
+          emailCode: String(form.get("emailCode") ?? "").trim() || undefined,
           contactPhone: String(form.get("contactPhone") ?? "").trim() || undefined,
           businessScope: String(form.get("businessScope") ?? "").trim() || undefined,
           domainPrefix: normalizedPrefix || undefined,
@@ -566,6 +586,13 @@ function ApplyForm({
         <label>商家名称 *<input name="name" placeholder="例如：林汐小窝" required maxLength={120} autoComplete="organization" /></label>
         <label>联系人 *<input name="contactName" placeholder="姓名" required maxLength={80} autoComplete="name" /></label>
         <label>联系邮箱 *<input name="contactEmail" placeholder="name@example.com" type="email" required autoComplete="email" /></label>
+        <label>邮箱验证码
+          <span className="mc-domain-row">
+            <input name="emailCode" placeholder="6 位验证码" inputMode="numeric" pattern="[0-9]{6}" maxLength={6} autoComplete="one-time-code" />
+            <button type="button" className="button" disabled={codeState.sending} onClick={(event) => void sendEmailCode(event)}>{codeState.sending ? "发送中…" : "获取验证码"}</button>
+          </span>
+          <small className="mc-hint">{codeState.message || "验证码发到联系邮箱，10 分钟有效；联系邮箱与已验证账号邮箱相同时可不填。"}</small>
+        </label>
         <label>联系电话（可选）<input name="contactPhone" placeholder="手机号" maxLength={40} autoComplete="tel" /></label>
         <label className="mc-wide">
           商家域名（前缀可选）

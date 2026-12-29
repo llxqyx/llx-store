@@ -96,7 +96,7 @@ function headers(token: string, slug: string) {
 }
 
 const merchantBody = {
-  name: "甲商家", contactName: "张三", contactEmail: "merchant@example.com", businessScope: "数码配件",
+  name: "甲商家", contactName: "张三", contactEmail: "customer@example.com", businessScope: "数码配件",
 };
 
 describe("商家与分站分离", () => {

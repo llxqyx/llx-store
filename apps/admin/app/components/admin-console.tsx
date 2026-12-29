@@ -546,6 +546,7 @@ const adminNavGroups: AdminNavGroup[] = [
   ]},
   { id: "content", label: "内容", icon: "message", items: [
     { id: "content-ads", label: "内容与广告", href: "/platform/content-ads", icon: "megaphone" },
+    { id: "marquee", label: "跑马灯提示", href: "/platform/marquee", icon: "megaphone", note: "店铺顶部滚动提示" },
     { id: "messages", label: "站内消息", href: "/platform/messages", icon: "message" },
   ]},
   { id: "system", label: "系统", icon: "gear", items: [
@@ -574,6 +575,7 @@ const NAV_FEATURE: Record<string, string> = {
   membership: "marketing",
   crm: "crm",
   "content-ads": "contentAds",
+  marquee: "contentAds",
   messages: "contentAds",
   "open-platform": "apiAccess",
   "plugin-market": "plugins",
@@ -2293,7 +2295,10 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
     for (const [key, value] of form.entries()) {
       if (key.startsWith("config_") && typeof value === "string") config[key.slice(7)] = value.trim();
     }
-    if (plugin.code === "smtp") config.sendPaymentSuccessEmail = form.get("config_sendPaymentSuccessEmail") === "on" ? "true" : "false";
+    if (plugin.code === "smtp") {
+      config.sendPaymentSuccessEmail = form.get("config_sendPaymentSuccessEmail") === "on" ? "true" : "false";
+      config.unifiedSender = form.get("config_unifiedSender") === "on" ? "true" : "false";
+    }
     if (plugin.code.startsWith("notify-")) {
       config.events = form.getAll("notify_event").filter((v): v is string => typeof v === "string").join(",");
     }
@@ -2366,6 +2371,17 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
       await load();
     } catch (testError) {
       setError(testError instanceof Error ? testError.message : "测试配置失败");
+    }
+  }
+
+  async function testSmtpEmail() {
+    const to = window.prompt("测试邮件发到哪个邮箱？", "");
+    if (!to) return;
+    try {
+      const result = await api<{ message: string }>("/v1/admin/plugins/smtp/test-email", { method: "POST", body: JSON.stringify({ to: to.trim() }) });
+      setMessage(result.message);
+    } catch (testError) {
+      setError(testError instanceof Error ? testError.message : "测试发送失败");
     }
   }
 
@@ -3124,7 +3140,7 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
   const openDeadLetters = (jobs?.deadLetters ?? []).filter((item) => item.status === "OPEN");
   const failedNotifications = (jobs?.notifications ?? []).filter((item) => item.status === "FAILED");
   const noticeCount = openAlerts.length + openDeadLetters.length + failedNotifications.length;
-  const navLabel = (item: AdminNavItem) => tr(`nav.${item.id}`);
+  const navLabel = (item: AdminNavItem) => { const text = tr(`nav.${item.id}`); return text === `nav.${item.id}` ? item.label : text; };
   const navNote = (item: AdminNavItem) => (item.note ? tr(`navNote.${item.id}`) : "");
   const renderNavItem = (item: AdminNavItem) => (
     <Link
@@ -4361,10 +4377,65 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
                   </div>
                   {configOpen ? (<>
                   <label>插件名称<input name="name" defaultValue={plugin.name} required /></label>
+                  {plugin.code === "smtp" ? (
+                    <label>邮箱类型（选预设自动填服务器，也可填发件邮箱后自动识别）
+                      <select defaultValue="" onChange={(event) => {
+                        const presets: Record<string, [string, string, string]> = {
+                          "126": ["smtp.126.com", "465", "true"],
+                          "163": ["smtp.163.com", "465", "true"],
+                          qq: ["smtp.qq.com", "465", "true"],
+                          gmail: ["smtp.gmail.com", "465", "true"],
+                          outlook: ["smtp.office365.com", "587", "false"],
+                          yahoo: ["smtp.mail.yahoo.com", "465", "true"],
+                          aliyun: ["smtp.mxhichina.com", "465", "true"],
+                          tencent: ["smtp.exmail.qq.com", "465", "true"],
+                        };
+                        const preset = presets[event.target.value];
+                        const form = event.target.closest("form");
+                        if (!preset || !form) return;
+                        const set = (name: string, value: string) => { const el = form.querySelector<HTMLInputElement>(`input[name="${name}"]`); if (el) el.value = value; };
+                        set("config_host", preset[0]); set("config_port", preset[1]); set("config_secure", preset[2]);
+                      }}>
+                        <option value="">请选择（126/163/QQ/Gmail/Outlook/Yahoo/企业邮箱/自有域名）</option>
+                        <option value="126">126 邮箱（smtp.126.com）</option>
+                        <option value="163">163 邮箱（smtp.163.com）</option>
+                        <option value="qq">QQ 邮箱（smtp.qq.com）</option>
+                        <option value="gmail">Gmail（smtp.gmail.com）</option>
+                        <option value="outlook">Outlook / Microsoft 365（smtp.office365.com）</option>
+                        <option value="yahoo">Yahoo（smtp.mail.yahoo.com）</option>
+                        <option value="aliyun">阿里企业邮箱（smtp.mxhichina.com）</option>
+                        <option value="tencent">腾讯企业邮箱（smtp.exmail.qq.com）</option>
+                        <option value="custom">自有域名 / 其他 SMTP（手动填服务器）</option>
+                      </select>
+                      <span className="muted">126/163/QQ/Gmail/Yahoo 需在邮箱设置里开启 SMTP 并使用授权码/应用专用密码，不是登录密码。只要支持 SMTP 的邮箱都能填。</span>
+                    </label>
+                  ) : null}
                   {fields.map(([key, label, placeholder]) => (
-                    <label key={key}>{label}<input name={`config_${key}`} defaultValue={typeof cfg[key] === "string" ? String(cfg[key]) : ""} placeholder={placeholder} /></label>
+                    <label key={key}>{label}<input name={`config_${key}`} defaultValue={typeof cfg[key] === "string" ? String(cfg[key]) : ""} placeholder={placeholder}
+                      onBlur={plugin.code === "smtp" && (key === "username" || key === "fromEmail") ? (event) => {
+                        const domain = event.target.value.trim().toLowerCase().split("@")[1] ?? "";
+                        const byDomain: Record<string, [string, string, string]> = {
+                          "126.com": ["smtp.126.com", "465", "true"],
+                          "163.com": ["smtp.163.com", "465", "true"],
+                          "qq.com": ["smtp.qq.com", "465", "true"],
+                          "foxmail.com": ["smtp.qq.com", "465", "true"],
+                          "gmail.com": ["smtp.gmail.com", "465", "true"],
+                          "outlook.com": ["smtp.office365.com", "587", "false"],
+                          "hotmail.com": ["smtp.office365.com", "587", "false"],
+                          "live.com": ["smtp.office365.com", "587", "false"],
+                          "yahoo.com": ["smtp.mail.yahoo.com", "465", "true"],
+                        };
+                        const preset = byDomain[domain];
+                        const form = event.target.closest("form");
+                        if (!preset || !form) return;
+                        const set = (name: string, value: string) => { const el = form.querySelector<HTMLInputElement>(`input[name="${name}"]`); if (el && !el.value.trim()) el.value = value; };
+                        set("config_host", preset[0]); set("config_port", preset[1]); set("config_secure", preset[2]);
+                        const other = form.querySelector<HTMLInputElement>(`input[name="${key === "username" ? "config_fromEmail" : "config_username"}"]`);
+                        if (other && !other.value.trim()) other.value = event.target.value.trim();
+                      } : undefined} /></label>
                   ))}
                   {plugin.code === "smtp" ? <label><input name="config_sendPaymentSuccessEmail" type="checkbox" defaultChecked={String(cfg.sendPaymentSuccessEmail ?? "true") !== "false"} /> 支付成功后自动发送邮件通知（包含口令/卡密和交付内容）</label> : null}
+              {plugin.code === "smtp" ? <label><input name="config_unifiedSender" type="checkbox" defaultChecked={String(cfg.unifiedSender ?? "false") === "true"} /> 设为全站统一发信邮箱（勾选并启用后，注册验证、找回密码、商家申请验证码、支付成功、订单通知、管理员邮件全部只用这个邮箱发送；仅总部可设置）</label> : null}
                   {plugin.code.startsWith("notify-") ? (
                     <fieldset>
                       <legend>管理员接收事件（自设）</legend>
@@ -4378,6 +4449,7 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
                   <div className="inline-actions">
                     <button className="button button-primary" type="submit">保存配置</button>
                     <button type="button" onClick={() => void testPluginConfig(plugin)}>测试配置</button>
+                    {plugin.code === "smtp" ? <button type="button" onClick={() => void testSmtpEmail()}>测试发送邮件</button> : null}
                     {plugin.code.startsWith("notify-") && plugin.code !== "notify-admin-email" && plugin.enabled ? <button type="button" onClick={() => void testNotifyChannel(plugin)}>发送测试消息</button> : null}
                     {plugin.code === "telegram-shop" && plugin.enabled ? <button type="button" onClick={() => void syncTelegramShop()}>同步商品到 Telegram</button> : null}
                     <button type="button" onClick={() => void downloadPlugin(plugin.code)}>下载插件包</button>
@@ -5133,6 +5205,22 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
                   <button className="button button-primary">保存品牌</button>
                 </form>
                 {nextCenter.brands.length === 0 ? <p className="muted">暂无品牌，新增后会显示在这里。</p> : <ul className="list">{nextCenter.brands.map((item: any) => <li key={item.id}><div><strong>{item.name}</strong><small>{item.description ?? "暂无说明"} · {formatDateTime(item.createdAt, locale, timezone)}</small></div><span className="status">品牌</span></li>)}</ul>}
+                </>) : null}
+                {showFeature("marquee") ? (<>
+                <h2 id="marquee">跑马灯提示</h2>
+                <p className="muted">店铺顶部滚动提示，只显示在本店（总部只在主站、分站只在分站，商家在商家后台「设置 → 跑马灯提示」单独设置，互不串站）。新增一条并上线后，前台顶部立即滚动显示。</p>
+                {!businessCenter ? <p className="empty-note">正在加载跑马灯数据。</p> : (<>
+                <form key={editingAd?.id ?? "new-marquee"} className="compact-form" onSubmit={(event) => void saveAdvertisement(event)}>
+                  <h3>{editingAd && editingAd.placement === "跑马灯" ? `编辑跑马灯：${editingAd.title}` : "新增跑马灯提示"}</h3>
+                  <input type="hidden" name="placement" value="跑马灯" />
+                  <label>提示文字<input name="title" required defaultValue={editingAd?.placement === "跑马灯" ? editingAd.title : ""} placeholder="如：新店开业，全场包邮" /></label>
+                  <label>排序（小在前）<input name="sortOrder" type="number" defaultValue={editingAd?.placement === "跑马灯" ? editingAd.sortOrder ?? 0 : 0} /></label>
+                  <label>跳转链接（可选）<input name="linkUrl" type="url" defaultValue={editingAd?.placement === "跑马灯" ? editingAd.linkUrl ?? "" : ""} /></label>
+                  <button className="button button-primary">{editingAd?.placement === "跑马灯" ? "保存修改" : "保存并上线"}</button>
+                  {editingAd?.placement === "跑马灯" ? <button type="button" className="button" onClick={() => setEditingAd(null)}>取消编辑</button> : null}
+                </form>
+                {businessCenter.advertisements.filter((item: any) => item.placement === "跑马灯").length === 0 ? <p className="muted">暂无跑马灯提示，新增后会显示在这里并在前台顶部滚动。</p> : <ul className="list">{businessCenter.advertisements.filter((item: any) => item.placement === "跑马灯").map((item: any) => <li key={item.id}><div><strong>{item.title}</strong><small>排序 {item.sortOrder}</small><div className="inline-actions"><button onClick={() => setEditingAd(item)}>编辑</button><button onClick={() => void toggleBusinessRecord("advertisements", item.id, !item.active)}>{item.active ? "下线停用" : "上线启用"}</button><button onClick={() => void deleteAdvertisement(item)}>删除</button></div></div><span className="status">{item.active ? "滚动中" : "已下线"}</span></li>)}</ul>}
+                </>)}
                 </>) : null}
                 {showFeature("content-ads") ? (<>
                 <h2 id="content-ads">内容与广告</h2>

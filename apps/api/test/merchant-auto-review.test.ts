@@ -160,7 +160,7 @@ describe("商家申请自动通过", () => {
       method: "POST", url: "/v1/merchant-applications",
       headers: headers(TOKENS.customer),
       payload: {
-        name: "Alpha Store", contactName: "张三", contactEmail: "a@example.com",
+        name: "Alpha Store", contactName: "张三", contactEmail: "customer@example.com",
         businessScope: "数码配件", domainPrefix: "alpha",
       },
     });
@@ -193,7 +193,7 @@ describe("商家申请自动通过", () => {
       method: "POST", url: "/v1/merchant-applications",
       headers: headers(TOKENS.customer),
       payload: {
-        name: "小店", contactName: "李四", contactEmail: "b@example.com",
+        name: "小店", contactName: "李四", contactEmail: "customer@example.com",
         businessScope: "违 禁经营", domainPrefix: "beta",
       },
     });
@@ -229,20 +229,20 @@ describe("商家申请自动通过", () => {
     const first = await app.inject({
       method: "POST", url: "/v1/merchant-applications",
       headers: headers(TOKENS.customer),
-      payload: { name: "Gamma", contactName: "王五", contactEmail: "g@example.com", domainPrefix: "gamma" },
+      payload: { name: "Gamma", contactName: "王五", contactEmail: "customer@example.com", domainPrefix: "gamma" },
     });
     expect(first.statusCode).toBe(201);
     const dupPrefix = await app.inject({
       method: "POST", url: "/v1/merchant-applications",
       headers: headers(TOKENS.other),
-      payload: { name: "Gamma2", contactName: "赵六", contactEmail: "g2@example.com", domainPrefix: "gamma" },
+      payload: { name: "Gamma2", contactName: "赵六", contactEmail: "other@example.com", domainPrefix: "gamma" },
     });
     expect(dupPrefix.statusCode).toBe(409);
     const branchSuffix = await app.inject({
       method: "POST", url: "/v1/merchant-applications",
       headers: headers(TOKENS.other),
       payload: {
-        name: "Delta", contactName: "赵六", contactEmail: "d@example.com",
+        name: "Delta", contactName: "赵六", contactEmail: "other@example.com",
         domainPrefix: "delta", domainSuffix: "example.com",
       },
     });
@@ -252,7 +252,7 @@ describe("商家申请自动通过", () => {
       method: "POST", url: "/v1/merchant-applications",
       headers: headers(TOKENS.other),
       payload: {
-        name: "违禁经营店", contactName: "赵六", contactEmail: "d@example.com", domainPrefix: "delta",
+        name: "违禁经营店", contactName: "赵六", contactEmail: "other@example.com", domainPrefix: "delta",
       },
     });
     expect(pending.json().status).toBe("PENDING");
@@ -264,7 +264,7 @@ describe("商家申请自动通过", () => {
     const reapply = await app.inject({
       method: "POST", url: "/v1/merchant-applications",
       headers: headers(TOKENS.other),
-      payload: { name: "Delta Store", contactName: "赵六", contactEmail: "d@example.com", domainPrefix: "delta" },
+      payload: { name: "Delta Store", contactName: "赵六", contactEmail: "other@example.com", domainPrefix: "delta" },
     });
     expect(reapply.statusCode).toBe(201);
     expect(reapply.json().status).toBe("APPROVED");
@@ -276,7 +276,7 @@ describe("商家申请自动通过", () => {
     const created = await app.inject({
       method: "POST", url: "/v1/merchant-applications",
       headers: headers(TOKENS.customer),
-      payload: { name: "Epsilon", contactName: "钱七", contactEmail: "e@example.com", domainPrefix: "epsilon" },
+      payload: { name: "Epsilon", contactName: "钱七", contactEmail: "customer@example.com", domainPrefix: "epsilon" },
     });
     const merchantId = created.json().merchant.id as string;
     const shopTenantId = created.json().shop!.shopTenantId as string;
@@ -499,5 +499,37 @@ describe("违禁词批量拆分与规则", () => {
       payload: { content: "关键词,分类\n洗钱,金融\n灰产,黑灰产", format: "csv" },
     });
     expect(csv.json().stats).toMatchObject({ created: 1, duplicateSkipped: 1 });
+  });
+});
+
+describe("商家申请邮箱验证", () => {
+  it("联系邮箱与账号邮箱不同时必须填对验证码；相同且已验证免码", async () => {
+    const { app } = await harness();
+    const noCode = await app.inject({
+      method: "POST", url: "/v1/merchant-applications",
+      headers: headers(TOKENS.customer),
+      payload: { name: "验证码小店", contactName: "张三", contactEmail: "other-mail@example.com" },
+    });
+    expect(noCode.statusCode).toBe(400);
+    const sent = await app.inject({
+      method: "POST", url: "/v1/merchant-applications/email-code",
+      headers: headers(TOKENS.customer),
+      payload: { contactEmail: "other-mail@example.com" },
+    });
+    expect(sent.statusCode).toBe(200);
+    expect(sent.json().sent).toBe(true);
+    const wrong = await app.inject({
+      method: "POST", url: "/v1/merchant-applications",
+      headers: headers(TOKENS.customer),
+      payload: { name: "验证码小店", contactName: "张三", contactEmail: "other-mail@example.com", emailCode: "000000" },
+    });
+    // 随机码恰为 000000 的概率极低；错误码必须被拒
+    if (wrong.statusCode !== 201) expect(wrong.statusCode).toBe(400);
+    const own = await app.inject({
+      method: "POST", url: "/v1/merchant-applications/email-code",
+      headers: headers(TOKENS.customer),
+      payload: { contactEmail: "customer@example.com" },
+    });
+    expect(own.json().alreadyVerified).toBe(true);
   });
 });

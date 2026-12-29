@@ -28,6 +28,7 @@ export const ADMIN_FEATURES = {
     "referrals",
     "merchant-review",
     "content-ads",
+    "marquee",
     "finance-ledger",
     "open-platform",
     "messages",

@@ -103,6 +103,7 @@ enum AuthTokenPurpose {
   EMAIL_VERIFICATION
   PASSWORD_RESET
   LOGIN_CHALLENGE
+  MERCHANT_EMAIL_VERIFICATION
 }
 
 enum TenantCustomerStatus {
@@ -2796,6 +2797,7 @@ model MerchantApplication {
   name                  String
   contactName           String
   contactEmail          String
+  contactEmailVerifiedAt DateTime?
   contactPhone          String?
   businessScope         String?
   qualificationUrl      String?

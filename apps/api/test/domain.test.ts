@@ -231,6 +231,17 @@ describe("分店域名管理纯逻辑", () => {
     );
     expect(legal.description).toContain("D 店铺官方店铺，主营数码配件");
     expect(() => validateDomainSeo({ seoDescription: "运营主体：某集团。适用业务：商城" })).toThrow(/店铺介绍/);
+    // 法律文本误写进关键词时同样忽略并回落本店关键词，保存时拒绝。
+    const legalKeywords = buildDomainSeo(
+      { ...domain({ id: "d5", tenantId: "t5", hostname: "e.example.com" }), seoTitle: null, seoKeywords: "某集团。适用业务：官网,商城。版本 1.0,生效日期：2026 年 12 月 28 日" },
+      { name: "E 店铺", keywordsHint: "数码配件" },
+    );
+    expect(legalKeywords.keywords).toContain("E 店铺");
+    expect(legalKeywords.keywords).toContain("数码配件");
+    expect(legalKeywords.keywords).not.toContain("生效日期");
+    expect(() => validateDomainSeo({ seoKeywords: "适用业务：官网。版本 1.0，生效日期：2026 年 1 月 1 日" })).toThrow(/关键词/);
+    // 未配置关键词时按本店名生成，不为空、不串店。
+    expect(b.keywords).toContain("B 店铺");
   });
 
   it("10. 异常统计：SSL/DNS/待处理/无主域名等异常被归类", () => {

@@ -26,7 +26,7 @@ export function ProductImage({
       {src && !failed ? (
         // 商品图片由店铺配置或对象存储提供，失败时统一显示占位。
         // eslint-disable-next-line @next/next/no-img-element
-        <img src={src} alt={alt} loading="lazy" onError={() => setFailed(true)} />
+        <img src={src} alt={alt} loading="lazy" decoding="async" onError={() => setFailed(true)} />
       ) : (
         <span className="image-placeholder">暂无图片</span>
       )}

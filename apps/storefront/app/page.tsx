@@ -79,6 +79,15 @@ export default function HomePage() {
     return () => { cancelled = true; };
   }, []);
 
+  // 站外搜索链接与结构化数据 SearchAction 以 ?q= 进入首页时直接按词搜索。
+  useEffect(() => {
+    const keyword = new URLSearchParams(window.location.search).get("q")?.trim();
+    if (keyword) {
+      setQuery(keyword);
+      setSubmittedQuery(keyword);
+    }
+  }, []);
+
   useEffect(() => {
     if (!hostReady || hostBlocked) return;
     void load();
@@ -142,7 +151,7 @@ export default function HomePage() {
       <section className="hero">
         {bannerUrl ? (
           // eslint-disable-next-line @next/next/no-img-element
-          <img className="hero-banner" src={bannerUrl} alt={brandName} />
+          <img className="hero-banner" src={bannerUrl} alt={brandName} fetchPriority="high" decoding="async" />
         ) : null}
         <h1>{merchantContext?.name ?? `${brandName}官方商城`}</h1>
         <p>选择商品和规格，加入购物车后即可结算。</p>

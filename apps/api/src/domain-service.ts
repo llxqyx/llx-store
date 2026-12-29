@@ -619,6 +619,9 @@ export function validateDomainSeo(input: DomainSeoInput): Required<DomainSeoInpu
   if (isLegalBoilerplate(input.seoDescription)) {
     throw badRequest("分享介绍不能填写隐私政策或服务条款内容，请填写店铺介绍");
   }
+  if (isLegalBoilerplate(input.seoKeywords)) {
+    throw badRequest("SEO 关键词不能填写隐私政策或服务条款内容，请填写店铺关键词");
+  }
   return {
     seoTitle: cleanText(input.seoTitle, 120, "SEO 标题"),
     seoDescription: cleanText(input.seoDescription, 300, "SEO 描述"),
@@ -636,7 +639,13 @@ export function validateDomainSeo(input: DomainSeoInput): Required<DomainSeoInpu
  */
 export function buildDomainSeo(
   domain: DomainLike & DomainSeoInput,
-  tenant: { name: string; description?: string | null; shareImageUrl?: string | null },
+  tenant: {
+    name: string;
+    description?: string | null;
+    shareImageUrl?: string | null;
+    // 经营范围等本店词条：未配置关键词时拼进默认关键词，仍只用本店资料。
+    keywordsHint?: string | null;
+  },
 ): {
   hostname: string;
   canonicalUrl: string;
@@ -660,12 +669,27 @@ export function buildDomainSeo(
     : rawDescription.length < 20
       ? `${tenant.name}官方店铺，主营${rawDescription}。商品、价格与服务以店铺页面为准，欢迎进店选购。`
       : rawDescription;
+  // 关键词同样防法律文本污染（曾有商家域名关键词整段是隐私政策），
+  // 输出路径绝不抛错：超长或污染时回落到按本店名/经营范围生成的关键词。
+  const rawKeywords = domain.seoKeywords?.trim() || "";
+  const configuredKeywords =
+    rawKeywords && rawKeywords.length <= 500 && !isLegalBoilerplate(rawKeywords)
+      ? normalizeSeoKeywords(rawKeywords)
+      : null;
+  const hint = tenant.keywordsHint?.trim();
+  const keywords =
+    configuredKeywords ??
+    normalizeSeoKeywords(
+      [tenant.name, `${tenant.name}官方店铺`, hint && !isLegalBoilerplate(hint) && hint.length <= 60 ? hint : null, "官方店铺", "在线商城"]
+        .filter(Boolean)
+        .join(","),
+    );
   return {
     hostname: domain.hostname,
     canonicalUrl: `${scheme}://${domain.hostname}/`,
     title: domain.seoTitle?.trim() || `${tenant.name}官方店铺`,
     description,
-    keywords: normalizeSeoKeywords(domain.seoKeywords),
+    keywords,
     faviconUrl: domain.faviconUrl ?? null,
     // 分享图默认用店铺品牌图（店标/横幅），商家/分站可在后台直传覆盖。
     shareImageUrl: domain.shareImageUrl ?? tenant.shareImageUrl ?? null,

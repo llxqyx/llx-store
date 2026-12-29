@@ -1,55 +1,67 @@
 // QQ聊天群：1121430343，有问题加入群里问。官网：https://llxqy.me
 import type { Metadata, Viewport } from "next";
-import { headers } from "next/headers";
 import type { ReactNode } from "react";
 import { Header } from "./components/header";
 import { Footer } from "./components/footer";
 import { Marquee } from "./components/marquee";
+import {
+  absoluteUrl,
+  cleanDescription,
+  hostSeoContext,
+  jsonLdScript,
+  shareImageUrl,
+  siteOrigin,
+} from "./lib/seo";
 import "./globals.css";
-
-interface DomainSeo {
-  title: string;
-  description: string | null;
-  keywords: string | null;
-  faviconUrl: string | null;
-  shareImageUrl: string | null;
-  canonicalUrl: string;
-  indexable: boolean;
-}
 
 // 按访问域名读取该域名在总部后台配置的 SEO（标题/描述/关键词/favicon），
 // 每个分站、商家域名只用自己的配置；读取失败时回落默认标题，不阻断购物。
-async function domainSeo(): Promise<DomainSeo | null> {
-  try {
-    const host = (await headers()).get("host")?.split(":")[0]?.toLowerCase();
-    if (!host) return null;
-    const apiBase = (process.env.INTERNAL_API_URL ?? "http://127.0.0.1:4000").replace(/\/$/, "");
-    const res = await fetch(`${apiBase}/v1/host-context`, {
-      headers: { "x-forwarded-host": host },
-      cache: "no-store",
-      signal: AbortSignal.timeout(2000),
-    });
-    if (!res.ok) return null;
-    const data = (await res.json()) as { seo?: DomainSeo | null };
-    return data.seo ?? null;
-  } catch {
-    return null;
-  }
-}
-
 export async function generateMetadata(): Promise<Metadata> {
-  const seo = await domainSeo();
-  const title = seo?.title?.trim() || "商城";
-  const description = seo?.description?.trim() || "官方商城，商品、价格与服务以店铺页面为准，欢迎进店选购。";
-  const shareImage =
-    seo?.shareImageUrl?.trim() ||
-    (seo?.canonicalUrl ? new URL("/og-store.jpg", seo.canonicalUrl).toString() : "/og-store.jpg");
+  const context = await hostSeoContext();
+  const seo = context?.seo ?? null;
+  const origin = await siteOrigin(context);
+  const shopName = context?.shopName?.trim() || "商城";
+  const title = seo?.title?.trim() || `${shopName}官方店铺`;
+  const description =
+    cleanDescription(seo?.description, 300) ||
+    `${shopName}官方店铺，商品、价格与服务以店铺页面为准，欢迎进店选购。`;
+  const shareImage = shareImageUrl(context, origin);
+  // API 读取失败（context 为 null）时不写 robots，避免一次抖动让全站被判 noindex；
+  // 明确未绑定/停用/未开通的域名才 noindex。
+  const indexable = context
+    ? Boolean(seo?.indexable) && context.kind !== "unbound" && context.kind !== "frozen"
+    : null;
   return {
-    title,
+    metadataBase: origin ? new URL(origin) : undefined,
+    title: {
+      default: title,
+      // 子页（商品/法律文本等）自动带上本店名，避免全站同标题。
+      template: `%s - ${shopName}`,
+    },
     description,
-    keywords: seo?.keywords?.trim() || undefined,
-    alternates: seo?.canonicalUrl ? { canonical: seo.canonicalUrl } : undefined,
-    robots: seo && !seo.indexable ? { index: false, follow: false } : undefined,
+    keywords: seo?.keywords?.trim() || `${shopName},${shopName}官方店铺,官方店铺,在线商城`,
+    applicationName: shopName,
+    authors: [{ name: shopName }],
+    creator: shopName,
+    publisher: shopName,
+    category: "shopping",
+    alternates: origin ? { canonical: `${origin}/` } : undefined,
+    robots:
+      indexable === null
+        ? undefined
+        : indexable
+          ? {
+              index: true,
+              follow: true,
+              googleBot: {
+                index: true,
+                follow: true,
+                "max-image-preview": "large",
+                "max-snippet": -1,
+                "max-video-preview": -1,
+              },
+            }
+          : { index: false, follow: false },
     icons: {
       icon: seo?.faviconUrl?.trim()
         ? seo.faviconUrl.trim() + (seo.faviconUrl.includes("?") ? "&v=20261228c" : "?v=20261228c")
@@ -58,11 +70,11 @@ export async function generateMetadata(): Promise<Metadata> {
     },
     openGraph: {
       type: "website",
-      siteName: title,
+      siteName: shopName,
       locale: "zh_CN",
       title,
       description,
-      url: seo?.canonicalUrl,
+      url: origin ? `${origin}/` : undefined,
       // 分享图兜底用本域名自己的图：跨域图片在 QQ/微信里容易抓取失败，
       // 卡片就只剩链接没有介绍和图片。
       images: [{ url: shareImage, width: 1200, height: 630, alt: title }],
@@ -73,6 +85,13 @@ export async function generateMetadata(): Promise<Metadata> {
       description,
       images: [shareImage],
     },
+    other: {
+      // 国内搜索引擎与移动端收录提示；不写验证令牌，站长验证走后台配置。
+      "mobile-web-app-capable": "yes",
+      "apple-mobile-web-app-capable": "yes",
+      "apple-mobile-web-app-title": shopName,
+      "format-detection": "telephone=no",
+    },
   };
 }
 
@@ -81,10 +100,53 @@ export const viewport: Viewport = {
   initialScale: 1,
 };
 
-export default function RootLayout({ children }: Readonly<{ children: ReactNode }>) {
+export default async function RootLayout({ children }: Readonly<{ children: ReactNode }>) {
+  const context = await hostSeoContext();
+  const origin = await siteOrigin(context);
+  const shopName = context?.shopName?.trim() || null;
+  // 结构化数据只用本域名自己的店铺资料；未绑定/停用域名不输出，避免冒充。
+  const structuredData =
+    origin && shopName && context && context.kind !== "unbound" && context.kind !== "frozen"
+      ? {
+          "@context": "https://schema.org",
+          "@graph": [
+            {
+              "@type": "OnlineStore",
+              "@id": `${origin}/#store`,
+              name: shopName,
+              url: `${origin}/`,
+              description: cleanDescription(context.seo?.description, 300) || undefined,
+              logo: absoluteUrl(
+                origin,
+                context.merchant?.logoUrl?.trim() || context.seo?.faviconUrl?.trim() || "/icon-192.png",
+              ),
+              image: shareImageUrl(context, origin),
+            },
+            {
+              "@type": "WebSite",
+              "@id": `${origin}/#website`,
+              name: shopName,
+              url: `${origin}/`,
+              inLanguage: "zh-CN",
+              publisher: { "@id": `${origin}/#store` },
+              potentialAction: {
+                "@type": "SearchAction",
+                target: { "@type": "EntryPoint", urlTemplate: `${origin}/?q={search_term_string}` },
+                "query-input": "required name=search_term_string",
+              },
+            },
+          ],
+        }
+      : null;
   return (
     <html lang="zh-CN">
       <body>
+        {structuredData ? (
+          <script
+            type="application/ld+json"
+            dangerouslySetInnerHTML={{ __html: jsonLdScript(structuredData) }}
+          />
+        ) : null}
         <Header />
         <Marquee />
         <div className="mall-frame">{children}</div>

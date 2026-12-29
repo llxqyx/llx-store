@@ -76,6 +76,7 @@ export function ImageStrip({ placement, heading }: { placement: "首页" | "客�
                 src={item.imageUrl}
                 alt={item.title}
                 loading="lazy"
+                decoding="async"
                 onError={() => setFailed((prev) => new Set(prev).add(item.id))}
               />
               <span className="image-strip-caption">

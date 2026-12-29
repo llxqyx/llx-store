@@ -154,7 +154,7 @@ async function resolveHostShopContextUncached(
         if (merchant.status !== "ACTIVE") {
           return { kind: "frozen", hostname, tenant: null, merchant: null, message: "该商家店铺已停用，暂时无法访问", seo: null };
         }
-        return { kind: "merchant", hostname, tenant: parent, merchant, message: null, seo: buildDomainSeo(domain, { name: merchant.name, description: merchant.announcement || merchant.businessScope, shareImageUrl: merchant.logoUrl }) };
+        return { kind: "merchant", hostname, tenant: parent, merchant, message: null, seo: buildDomainSeo(domain, { name: merchant.name, description: merchant.announcement || merchant.businessScope, shareImageUrl: merchant.logoUrl, keywordsHint: merchant.businessScope }) };
       }
     }
   }

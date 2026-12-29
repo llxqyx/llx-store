@@ -2,15 +2,13 @@
 # QQ聊天群：1121430343，有问题加入群里问。官网：https://llxqy.me
 # LLX Store 一键安装脚本（Ubuntu / Debian / CentOS，宝塔式一条命令）
 #
-# 在新服务器上以 root 执行一条短命令即可（域名换成托管地址，
-# /i 是脚本在托管站上的短路径，配置方法见安装文档）：
-#   curl -sSL https://download.example.com/i | bash
-#   wget -qO- https://download.example.com/i | bash
+# 在新服务器上以 root 执行一条短命令即可：
+#   curl -sSL https://github.com/llxqyx/llx-store/releases/download/v1.2.1/install.sh | bash
 # 交互提问走 /dev/tty，管道执行也能正常问答。
 #
 # 脚本是自包含的：身边没有源码时，会从托管地址下载源码包
-# （默认 $LLX_DOWNLOAD_BASE/llx-store.zip），先校验 SHA-256
-# （同目录的 llx-store.zip.sha256 或 SHA256SUMS.txt）再解压安装；
+# （默认 $LLX_DOWNLOAD_BASE/LLX-Store-1.2.1.zip），先校验 SHA-256
+# （同目录的 LLX-Store-1.2.1.zip.sha256）再解压安装；
 # 校验不过直接中止，不会拿没验过的包往下装。
 #
 # 脚本会：安装 Node.js 22 / PostgreSQL / Redis / Nginx，交互询问
@@ -25,9 +23,8 @@
 # 安全边界：支持 Ubuntu/Debian 与 CentOS/RHEL 系 + systemd；
 # 数据库与 Redis 只监听本机；密钥只写入权限 600 的 .env /
 # worker.env，不打印（自动生成的管理员初始密码只在首次安装
-# 结束时显示一次）。下载地址默认是占位示例，发布前改成你自己
-# 的托管地址（改下面 DOWNLOAD_BASE 默认值，或运行时用
-# --download-base / 环境变量 LLX_DOWNLOAD_BASE 指定）。
+# 结束时显示一次）。下载地址默认指向 GitHub Release v1.2.1，
+# 运行时可用 --download-base / 环境变量 LLX_DOWNLOAD_BASE 指定其他托管地址。
 set -euo pipefail
 
 INSTALL_DIR="${LLX_INSTALL_DIR:-/opt/llx-store}"
@@ -41,9 +38,9 @@ SUFFIX="${LLX_DOMAIN_SUFFIX:-}"
 SLUG="${LLX_TENANT_SLUG:-main}"
 SOURCE="${LLX_SOURCE:-}"
 BRANCH="${LLX_BRANCH:-}"
-# 源码包托管地址（占位示例，发布前换成自己的下载站或 GitHub Release 地址）
-DOWNLOAD_BASE="${LLX_DOWNLOAD_BASE:-https://download.example.com/llx-store}"
-PACKAGE_FILE="${LLX_PACKAGE_FILE:-llx-store.zip}"
+# 源码包托管地址（GitHub Release v1.2.1）
+DOWNLOAD_BASE="${LLX_DOWNLOAD_BASE:-https://github.com/llxqyx/llx-store/releases/download/v1.2.1}"
+PACKAGE_FILE="${LLX_PACKAGE_FILE:-LLX-Store-1.2.1.zip}"
 PACKAGE_URL="${LLX_PACKAGE_URL:-}"
 PACKAGE_SHA256="${LLX_PACKAGE_SHA256:-}"
 SSL_MODE="${LLX_SSL:-ask}"        # ask | yes | no
@@ -59,26 +56,25 @@ usage() {
   cat <<'EOF'
 LLX Store 一键安装（Ubuntu / Debian / CentOS，需要 root）
 
-一条命令安装（把域名换成托管地址，/i 是脚本的短路径）：
-  curl -sSL https://download.example.com/i | bash
-  wget -qO- https://download.example.com/i | bash
+一条命令安装：
+  curl -sSL https://github.com/llxqyx/llx-store/releases/download/v1.2.1/install.sh | bash
 
 也可以先下载再运行（可先看脚本内容）：
-  wget -O install.sh https://download.example.com/llx-store/install.sh && bash install.sh
+  wget -O install.sh https://github.com/llxqyx/llx-store/releases/download/v1.2.1/install.sh && bash install.sh
 
 脚本身边没有源码时会自动下载源码包并校验 SHA-256 后安装；
 在源码目录里运行时直接用本地源码。
 
-选项（管道形式传参：curl -sSL https://download.example.com/i | bash -s -- --domain shop.example.com）：
+选项（管道形式传参：curl -sSL https://github.com/llxqyx/llx-store/releases/download/v1.2.1/install.sh | bash -s -- --domain shop.example.com）：
   --domain <域名>        主站域名，如 shop.example.com（不带 https://）
   --site-name <名称>     网站名称，如 "我的商城"
   --admin-email <邮箱>   总部管理员邮箱（登录账号）
   --admin-password <密码> 管理员密码（至少 12 位；不填则交互输入或自动生成）
   --suffix <后缀>        分站二级域名后缀，如 example.com（分站为 前缀.example.com）
   --slug <标识>          主站标识，默认 main
-  --download-base <地址> 源码包托管目录，默认 https://download.example.com/llx-store
+  --download-base <地址> 源码包托管目录，默认 https://github.com/llxqyx/llx-store/releases/download/v1.2.1
                          （环境变量 LLX_DOWNLOAD_BASE 也可）
-  --package-file <文件名> 托管目录下的源码包名，默认 llx-store.zip
+  --package-file <文件名> 托管目录下的源码包名，默认 LLX-Store-1.2.1.zip
   --package-url <链接>   源码包完整链接（优先于 --download-base）
   --package-sha256 <值>  源码包 SHA-256（不填则取同目录 .sha256/SHA256SUMS.txt）
   --no-verify            跳过源码包校验（不推荐，仅内网自建源时用）

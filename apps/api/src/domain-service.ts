@@ -680,7 +680,16 @@ export function buildDomainSeo(
   const keywords =
     configuredKeywords ??
     normalizeSeoKeywords(
-      [tenant.name, `${tenant.name}官方店铺`, hint && !isLegalBoilerplate(hint) && hint.length <= 60 ? hint : null, "官方店铺", "在线商城"]
+      [
+        tenant.name,
+        `${tenant.name}官方店铺`,
+        `${tenant.name}商城`,
+        hint && !isLegalBoilerplate(hint) && hint.length <= 60 ? hint : null,
+        hint && !isLegalBoilerplate(hint) && hint.length <= 60 ? `${hint}购买` : null,
+        "官方店铺",
+        "在线商城",
+        "在线购物",
+      ]
         .filter(Boolean)
         .join(","),
     );

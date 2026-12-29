@@ -105,6 +105,26 @@ export function registerCatalogRoutes(
 ): void {
   // 商家店铺页公开信息：只给展示字段，不暴露联系人邮箱/电话等入驻资料。
   // 商家不存在、已冻结或不属于当前店铺域名时一律 404。
+  // 入驻商家公开列表：供站点地图与页脚内链使用，只给展示字段。
+  // 商家域名下只返回该商家自己，不把其他商家串到本店域名下。
+  app.get("/v1/merchants", async (req) => {
+    const tenant = await resolveTenant(req, prisma, config);
+    const host = await resolveHostShopContext(req, prisma);
+    const items = await withTenantTransaction(prisma, tenant.id, (tx) =>
+      tx.merchant.findMany({
+        where: {
+          tenantId: tenant.id,
+          status: "ACTIVE",
+          ...(host.merchant ? { id: host.merchant.id } : {}),
+        },
+        select: { id: true, name: true, businessScope: true, hostname: true, updatedAt: true },
+        orderBy: { createdAt: "asc" },
+        take: 500,
+      }),
+    );
+    return { items };
+  });
+
   app.get("/v1/merchants/:merchantId", async (req) => {
     const tenant = await resolveTenant(req, prisma, config);
     const params = z.object({ merchantId: merchantIdSchema }).parse(req.params);

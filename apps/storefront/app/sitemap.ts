@@ -10,6 +10,32 @@ interface SitemapProduct {
   slug: string;
   merchantId: string | null;
   updatedAt?: string;
+  images?: Array<{ url: string }>;
+}
+
+interface SitemapCategory {
+  slug: string;
+  productCount: number;
+}
+
+interface SitemapMerchant {
+  id: string;
+  hostname: string | null;
+  updatedAt?: string;
+}
+
+async function apiGet<T>(host: string, path: string): Promise<T | null> {
+  try {
+    const res = await fetch(`${internalApiBase()}${path}`, {
+      headers: { "x-forwarded-host": host },
+      cache: "no-store",
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!res.ok) return null;
+    return (await res.json()) as T;
+  } catch {
+    return null;
+  }
 }
 
 async function fetchProducts(host: string): Promise<SitemapProduct[]> {
@@ -55,7 +81,33 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     { url: `${origin}/agreement`, changeFrequency: "monthly", priority: 0.3 },
   ];
   if (!host) return entries;
-  const products = await fetchProducts(host);
+  const [products, categoryData, merchantData] = await Promise.all([
+    fetchProducts(host),
+    apiGet<{ items?: SitemapCategory[] }>(host, "/v1/categories"),
+    apiGet<{ items?: SitemapMerchant[] }>(host, "/v1/merchants"),
+  ]);
+  // 分类落地页：与首页分类内链地址一致。
+  for (const category of categoryData?.items ?? []) {
+    if (!category.slug || category.productCount <= 0) continue;
+    entries.push({
+      url: `${origin}/?category=${encodeURIComponent(category.slug)}`,
+      lastModified: now,
+      changeFrequency: "daily",
+      priority: 0.7,
+    });
+  }
+  // 商家店铺页：主站/分站收录入驻商家页；商家域名只回自己且 canonical
+  // 是域名首页，不再重复提交 /merchant/ 地址。
+  if (context.kind !== "merchant") {
+    for (const merchant of merchantData?.items ?? []) {
+      entries.push({
+        url: `${origin}/merchant/${encodeURIComponent(merchant.id)}`,
+        lastModified: merchant.updatedAt ? new Date(merchant.updatedAt) : now,
+        changeFrequency: "weekly",
+        priority: 0.6,
+      });
+    }
+  }
   for (const product of products) {
     if (!product.slug) continue;
     // 商家域名下商品链接不带 merchantId（域名即上下文），与站内链接保持一致；
@@ -65,6 +117,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
       lastModified: product.updatedAt ? new Date(product.updatedAt) : now,
       changeFrequency: "weekly",
       priority: 0.8,
+      images: product.images?.length ? product.images.slice(0, 5).map((image) => image.url) : undefined,
     });
   }
   return entries;

@@ -34,8 +34,24 @@ export default async function robots(): Promise<MetadataRoute.Robots> {
     // 未绑定/停用/未开通域名整站不收录，也不声明 sitemap。
     return { rules: [{ userAgent: "*", disallow: "/" }] };
   }
+  // 明确放行主流搜索引擎爬虫（百度/Google/Bing/搜狗/360/神马/字节），
+  // 与通配规则一致，避免个别爬虫对通配规则解析差异导致误拦。
+  const searchBots = [
+    "Baiduspider",
+    "Googlebot",
+    "bingbot",
+    "Sogou web spider",
+    "360Spider",
+    "YisouSpider",
+    "Bytespider",
+    "Applebot",
+    "DuckDuckBot",
+  ];
   return {
-    rules: [{ userAgent: "*", allow: "/", disallow: PRIVATE_PATHS }],
+    rules: [
+      { userAgent: "*", allow: "/", disallow: PRIVATE_PATHS },
+      ...searchBots.map((userAgent) => ({ userAgent, allow: "/", disallow: PRIVATE_PATHS })),
+    ],
     sitemap: `${origin}/sitemap.xml`,
     host: origin ?? undefined,
   };

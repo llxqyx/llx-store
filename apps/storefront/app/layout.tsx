@@ -45,7 +45,7 @@ export async function generateMetadata(): Promise<Metadata> {
     creator: shopName,
     publisher: shopName,
     category: "shopping",
-    alternates: origin ? { canonical: `${origin}/` } : undefined,
+    alternates: origin ? { canonical: `${origin}/`, languages: { "zh-CN": `${origin}/` } } : undefined,
     robots:
       indexable === null
         ? undefined

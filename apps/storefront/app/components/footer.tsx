@@ -9,6 +9,7 @@ export function Footer() {
   const [title, setTitle] = useState("");
   const [text, setText] = useState("");
   const [notice, setNotice] = useState("");
+  const [merchants, setMerchants] = useState<Array<{ id: string; name: string; hostname: string | null }>>([]);
 
   useEffect(() => {
     void api<{
@@ -25,6 +26,10 @@ export function Footer() {
         setText(result.brand?.footerText?.trim() ?? "");
         setNotice(result.brand?.footerNotice?.trim() ?? "");
       })
+      .catch(() => undefined);
+    // 页脚商家内链：主站/分站展示入驻商家店铺，商家域名只回自己。
+    void api<{ items?: Array<{ id: string; name: string; hostname: string | null }> }>("/v1/merchants")
+      .then((result) => setMerchants((result.items ?? []).slice(0, 12)))
       .catch(() => undefined);
   }, []);
 
@@ -43,6 +48,14 @@ export function Footer() {
           <Link href="/privacy">隐私政策</Link>
           <Link href="/terms">服务条款</Link>
           <Link href="/agreement">用户协议</Link>
+          <a href="/sitemap.xml">站点地图</a>
+          {merchants.map((merchant) =>
+            merchant.hostname && merchant.hostname !== window.location.hostname ? (
+              <a key={merchant.id} href={`https://${merchant.hostname}/`}>{merchant.name}</a>
+            ) : (
+              <Link key={merchant.id} href={`/merchant/${merchant.id}`}>{merchant.name}</Link>
+            ),
+          )}
         </nav>
       </div>
       <div className="mall-footer-bottom">

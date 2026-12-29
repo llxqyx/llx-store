@@ -82,9 +82,10 @@ export async function generateMetadata({ params, searchParams }: PageProps): Pro
   }
   const shopName = context?.shopName?.trim() || product.merchant?.name || "商城";
   const price = (product.priceMinor / 100).toFixed(2);
-  const description =
-    cleanDescription(product.description) ||
-    `${product.name}，${shopName}在售，价格 ¥${price}，商品详情、库存与交付方式以本页为准。`;
+  const rawDescription = cleanDescription(product.description, 120);
+  const description = rawDescription
+    ? `${product.name} ¥${price}，${shopName}在售。${rawDescription}`
+    : `${product.name}，${shopName}在售，价格 ¥${price}，商品详情、库存与交付方式以本页为准。`;
   const path = productPath(slug, merchantId, context?.kind === "merchant");
   const canonical = origin ? `${origin}${path}` : path;
   const image = product.images[0]?.url
@@ -93,7 +94,15 @@ export async function generateMetadata({ params, searchParams }: PageProps): Pro
   return {
     title: product.name,
     description,
-    keywords: [product.name, product.category?.name, shopName, "官方店铺"]
+    keywords: [
+      product.name,
+      `${product.name}价格`,
+      `${product.name}购买`,
+      product.category?.name,
+      product.category ? `${product.category.name}购买` : null,
+      shopName,
+      `${shopName}官方店铺`,
+    ]
       .filter(Boolean)
       .join(","),
     alternates: { canonical },

@@ -4266,7 +4266,7 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
               <label><input name="avoidAmbiguous" type="checkbox" defaultChecked /> 避开易混淆字符（0/O/1/I/l）</label>
               <label><input name="exportOnce" type="checkbox" /> 生成后导出一次明文（操作记入审计）</label>
               <p className="muted">生成后直接加密入库并同步商品库存，默认不回显明文。</p>
-              <button className="button button-primary" type="submit">一键生成并入库</button>
+              <button className="button button-primary" type="submit">批量生成并入库</button>
             </form>
             <h2>卡密导入</h2>
             <form className="compact-form" onSubmit={importCardKeys}>

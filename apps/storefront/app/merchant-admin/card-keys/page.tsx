@@ -177,7 +177,7 @@ export default function MerchantCardKeysPage() {
           <label><input name="avoidAmbiguous" type="checkbox" defaultChecked /> 避开易混淆字符（0/O/1/I/l）</label>
           <label><input name="exportOnce" type="checkbox" /> 生成后导出一次明文（操作记入审计）</label>
           <p className="mc-muted">生成后直接加密入库并同步商品库存，默认不回显明文。</p>
-          <button className="mc-btn mc-btn-primary" type="submit" disabled={items.length === 0}>一键生成并入库</button>
+          <button className="mc-btn mc-btn-primary" type="submit" disabled={items.length === 0}>批量生成并入库</button>
         </form>
       </section>
 

@@ -301,7 +301,7 @@ export function MerchantCenter({ request, locale }: { request: MerchantCenterReq
       <div className="panel-head">
         <div>
           <h2>商家管理</h2>
-          <p className="muted">商家申请未命中违禁词时自动通过，自动生成商家域名（默认 .example.net）与独立后台（无套餐）；命中违禁词转人工审核。分站（.example.com + 套餐）请到分站管理处理。</p>
+          <p className="muted">商家申请未命中违禁词时自动通过，自动生成商家域名（默认 .llxqy.online）与独立后台（无套餐）；命中违禁词转人工审核。分站（.llxqy.icu + 套餐）请到分站管理处理。</p>
         </div>
         <button type="button" className="button button-secondary" onClick={() => void loadStats()}>刷新统计</button>
       </div>
@@ -1842,11 +1842,11 @@ function MerchantDetail({ merchantId, request, locale, onError, onMessage, onCha
               <form onSubmit={(event) => {
                 event.preventDefault();
                 const prefix = String(new FormData(event.currentTarget).get("prefix") ?? "").trim();
-                if (!window.confirm(`确认把商家域名改为 ${prefix}.${m.domainSuffix ?? "example.net"} 吗？旧域名将失效。`)) return;
+                if (!window.confirm(`确认把商家域名改为 ${prefix}.${m.domainSuffix ?? "llxqy.online"} 吗？旧域名将失效。`)) return;
                 void run("domain", () => request(`/v1/admin/merchants/${merchantId}/domain`, { method: "PATCH", body: JSON.stringify({ prefix }) }), "商家域名已修改");
               }}>
                 <div className="merchant-form-grid">
-                  <label>域名前缀（后缀 {m.domainSuffix ?? "example.net"} 不变）
+                  <label>域名前缀（后缀 {m.domainSuffix ?? "llxqy.online"} 不变）
                     <input name="prefix" required pattern="[a-z0-9][a-z0-9-]{1,30}" defaultValue={m.hostname.split(".")[0]} />
                   </label>
                 </div>
@@ -1855,7 +1855,7 @@ function MerchantDetail({ merchantId, request, locale, onError, onMessage, onCha
             </>
           ) : (
             <>
-              <p className="muted">该商家尚未生成商家域名（.example.net）与独立后台，补生成后商家可用自己的域名经营并登录独立后台。</p>
+              <p className="muted">该商家尚未生成商家域名（.llxqy.online）与独立后台，补生成后商家可用自己的域名经营并登录独立后台。</p>
               <button type="button" className="button button-primary" disabled={busy !== null} onClick={() => void run("provision", () => request(`/v1/admin/merchants/${merchantId}/domain/provision`, { method: "POST", body: JSON.stringify({}) }), "商家域名与独立后台已生成")}>
                 补生成域名与独立后台
               </button>

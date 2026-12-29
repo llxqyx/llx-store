@@ -1049,11 +1049,11 @@ export function DomainCenter({
       <div className="grid domain-top-grid">
         <section className="card">
           <h2>{tr("domain.assignSystem")}</h2>
-          <p className="muted">填写自己想要的前缀，例如 abc，系统域名为 abc.example.com；留空则自动分配。</p>
+          <p className="muted">填写自己想要的前缀，例如 abc，系统域名为 abc.llxqy.icu；留空则自动分配。</p>
           <form onSubmit={allocateSystem}>
             <label>
               域名前缀（可选）
-              <input value={systemLabel} onChange={(event) => setSystemLabel(event.target.value)} placeholder="例如：abc（生成 abc.example.com）" autoComplete="off" />
+              <input value={systemLabel} onChange={(event) => setSystemLabel(event.target.value)} placeholder="例如：abc（生成 abc.llxqy.icu）" autoComplete="off" />
             </label>
             <button className="button button-primary" type="submit" disabled={busy !== null}>
               {busy === "allocate-system" ? tr("domain.assigning") : tr("domain.assignSystem")}
@@ -1070,7 +1070,7 @@ export function DomainCenter({
               <input
                 value={requestHostname}
                 onChange={(event) => setRequestHostname(event.target.value)}
-                placeholder="例如：shop.example.com"
+                placeholder="例如：shop.llxqy.icu"
                 autoComplete="off"
                 inputMode="url"
                 required
@@ -1279,7 +1279,7 @@ export function DomainCenter({
                 <input
                   value={editHostname}
                   onChange={(event) => setEditHostname(event.target.value.toLowerCase())}
-                  placeholder="例如：abc.example.com 或 shop.example.com"
+                  placeholder="例如：abc.llxqy.icu 或 shop.llxqy.icu"
                   autoCapitalize="none"
                   autoCorrect="off"
                   spellCheck={false}
@@ -1403,7 +1403,7 @@ export function DomainCenter({
               <input
                 value={newSuffix}
                 onChange={(event) => setNewSuffix(event.target.value.toLowerCase())}
-                placeholder="例如：shop.example.com"
+                placeholder="例如：shop.llxqy.icu"
                 autoCapitalize="none"
                 autoCorrect="off"
                 spellCheck={false}

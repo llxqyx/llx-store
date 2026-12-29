@@ -631,15 +631,19 @@ export function buildDomainSeo(
   indexable: boolean;
 } {
   const scheme = isLocalHostname(domain.hostname) ? "http" : "https";
+  const rawDescription = domain.seoDescription?.trim() || tenant.description?.trim() || "";
+  // 分享介绍太短（如只填了经营范围几个字）时 QQ/微信卡片不显示介绍，
+  // 补成完整店铺介绍；已填完整介绍的原样使用。
+  const description = !rawDescription
+    ? `${tenant.name}官方店铺，商品、价格与服务以店铺页面为准，欢迎进店选购。`
+    : rawDescription.length < 20
+      ? `${tenant.name}官方店铺，主营${rawDescription}。商品、价格与服务以店铺页面为准，欢迎进店选购。`
+      : rawDescription;
   return {
     hostname: domain.hostname,
     canonicalUrl: `${scheme}://${domain.hostname}/`,
-    title: domain.seoTitle?.trim() || tenant.name,
-    // 分享介绍默认用店铺简介，未配置时生成店铺名介绍，保证微信/QQ 分享有卡片文案。
-    description:
-      domain.seoDescription?.trim() ||
-      tenant.description?.trim() ||
-      `${tenant.name}官方店铺，商品、价格与服务以店铺页面为准，欢迎进店选购。`,
+    title: domain.seoTitle?.trim() || `${tenant.name}官方店铺`,
+    description,
     keywords: normalizeSeoKeywords(domain.seoKeywords),
     faviconUrl: domain.faviconUrl ?? null,
     // 分享图默认用店铺品牌图（店标/横幅），商家/分站可在后台直传覆盖。

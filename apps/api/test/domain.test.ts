@@ -210,7 +210,7 @@ describe("分店域名管理纯逻辑", () => {
     );
     expect(a.title).toBe("A 店");
     expect(a.canonicalUrl).toBe("https://a.example.com/");
-    expect(b.title).toBe("B 店铺");
+    expect(b.title).toBe("B 店铺官方店铺");
     expect(b.faviconUrl).toBeNull();
     // 分享卡片默认：介绍用店铺简介/生成文案，分享图用店铺品牌图。
     expect(b.description).toContain("B 店铺");
@@ -218,7 +218,7 @@ describe("分店域名管理纯逻辑", () => {
       { ...domain({ id: "d3", tenantId: "t3", hostname: "c.example.com" }), seoTitle: null },
       { name: "C 店铺", description: "C 店公告", shareImageUrl: "https://c.example.com/logo.png" },
     );
-    expect(c.description).toBe("C 店公告");
+    expect(c.description).toContain("C 店铺官方店铺，主营C 店公告");
     expect(c.shareImageUrl).toBe("https://c.example.com/logo.png");
     expect(b.canonicalUrl).toBe("https://b.example.com/");
     expect(validateDomainSeo({ seoKeywords: "鞋，鞋, 包" }).seoKeywords).toBe("鞋,包");

@@ -45,7 +45,7 @@ import { generateCardKeys, importCardKeys, syncCardKeyStock } from "../card-key-
  *
  * 商家≠分站：商家隶属当前店铺租户，只经营自己归属（Product.merchantId）
  * 的商品、查看含自有商品的订单、维护发货备注、查看结算佣金流水并申请
- * 提现；审核通过自动配置商家域名（.example.net）与独立后台子租户，
+ * 提现；审核通过自动配置商家域名（.llxqy.online）与独立后台子租户，
  * 无套餐订阅。所有查询同时按 tenantId 与
  * merchantId 收窄，跨店/他人商家数据一律不可见（404 而非泄露存在性）。
  */
@@ -2147,8 +2147,75 @@ export function registerMerchantCenterRoutes(
         await tx.tenantBrand.deleteMany({ where: { tenantId: merchant.shopTenantId } });
         await tx.tenantMember.deleteMany({ where: { tenantId: merchant.shopTenantId } });
         await tx.auditLog.deleteMany({ where: { tenantId: merchant.shopTenantId } });
+        // 独立店铺经营中还会产生顾客、分类、广告/跑马灯、购物车、积分等
+        // 关联行，只删上面四张表时删租户会撞外键报 500。这里按目录查出
+        // 全部带 tenantId 的表逐表清理（财务/订单类已在上面拦截，不在此列）；
+        // 表间外键顺序不一，用保存点逐表试删、多轮推进。
+        const rawTx = tx as unknown as {
+          $queryRawUnsafe?: (sql: string, ...values: unknown[]) => Promise<Array<{ table_name?: unknown }>>;
+          $executeRawUnsafe?: (sql: string, ...values: unknown[]) => Promise<number>;
+        };
+        if (typeof rawTx.$queryRawUnsafe === "function" && typeof rawTx.$executeRawUnsafe === "function") {
+          const protectedTables = new Set([
+            "Order", "OrderItem", "QrPayment", "Payment", "FinanceLedgerEntry",
+            "FundSplit", "FundAccount", "MerchantSettlement", "MerchantWithdrawal",
+            "Tenant", "Merchant",
+          ]);
+          const rows = await rawTx.$queryRawUnsafe(
+            `SELECT table_name FROM information_schema.columns
+             WHERE table_schema = 'public' AND column_name = 'tenantId'`,
+          );
+          const tables = rows
+            .map((row) => row.table_name)
+            .filter((name): name is string =>
+              typeof name === "string" && /^[A-Za-z][A-Za-z0-9_]*$/.test(name) && !protectedTables.has(name),
+            );
+          // 财务/支付类只要有记录就拒绝删除，提示冻结保留历史。
+          const protectedRows = await rawTx.$queryRawUnsafe(
+            `SELECT table_name FROM information_schema.columns
+             WHERE table_schema = 'public' AND column_name = 'tenantId'
+               AND table_name = ANY($1::text[])`,
+            [...protectedTables].filter((name) => name !== "Tenant" && name !== "Merchant"),
+          );
+          for (const row of protectedRows) {
+            const name = row.table_name;
+            if (typeof name !== "string" || !/^[A-Za-z][A-Za-z0-9_]*$/.test(name)) continue;
+            const counted = await rawTx.$queryRawUnsafe(
+              `SELECT COUNT(*)::int AS cnt FROM "${name}" WHERE "tenantId" = $1`,
+              merchant.shopTenantId,
+            ) as unknown as Array<{ cnt?: unknown }>;
+            if (Number(counted[0]?.cnt ?? 0) > 0) {
+              throw conflict("商家独立店铺已有订单或财务记录，不能删除；请冻结商家保留历史记录");
+            }
+          }
+          let pending = [...tables];
+          for (let pass = 0; pass < 12 && pending.length; pass += 1) {
+            const failed: string[] = [];
+            for (const name of pending) {
+              await rawTx.$executeRawUnsafe(`SAVEPOINT merchant_delete_cleanup`);
+              try {
+                await rawTx.$executeRawUnsafe(
+                  `DELETE FROM "${name}" WHERE "tenantId" = $1`,
+                  merchant.shopTenantId,
+                );
+                await rawTx.$executeRawUnsafe(`RELEASE SAVEPOINT merchant_delete_cleanup`);
+              } catch {
+                await rawTx.$executeRawUnsafe(`ROLLBACK TO SAVEPOINT merchant_delete_cleanup`);
+                await rawTx.$executeRawUnsafe(`RELEASE SAVEPOINT merchant_delete_cleanup`);
+                failed.push(name);
+              }
+            }
+            if (failed.length === pending.length) break;
+            pending = failed;
+          }
+        }
         await tx.$executeRaw`SELECT set_config('app.current_tenant_id', ${tenant.id}, true)`;
       }
+      await tx.advertisement.deleteMany({ where: { tenantId: tenant.id, merchantId: merchant.id } });
+      await tx.paymentProviderConfig.updateMany({
+        where: { tenantId: tenant.id, merchantId: merchant.id },
+        data: { merchantId: null },
+      });
       await tx.merchantOrderNote.deleteMany({ where: { tenantId: tenant.id, merchantId: merchant.id } });
       await tx.merchant.delete({ where: { id: merchant.id } });
       if (merchant.shopTenantId) {

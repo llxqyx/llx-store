@@ -40,7 +40,10 @@ async function domainSeo(): Promise<DomainSeo | null> {
 export async function generateMetadata(): Promise<Metadata> {
   const seo = await domainSeo();
   const title = seo?.title?.trim() || "商城";
-  const description = seo?.description?.trim() || "官方商城";
+  const description = seo?.description?.trim() || "官方商城，商品、价格与服务以店铺页面为准，欢迎进店选购。";
+  const shareImage =
+    seo?.shareImageUrl?.trim() ||
+    (seo?.canonicalUrl ? new URL("/og-store.jpg", seo.canonicalUrl).toString() : "/og-store.jpg");
   return {
     title,
     description,
@@ -60,15 +63,15 @@ export async function generateMetadata(): Promise<Metadata> {
       title,
       description,
       url: seo?.canonicalUrl,
-      images: seo?.shareImageUrl
-        ? [{ url: seo.shareImageUrl, width: 1200, height: 630, alt: title }]
-        : [{ url: "https://llxqy.me/images/og-store.jpg", width: 1200, height: 630, alt: title }],
+      // 分享图兜底用本域名自己的图：跨域图片在 QQ/微信里容易抓取失败，
+      // 卡片就只剩链接没有介绍和图片。
+      images: [{ url: shareImage, width: 1200, height: 630, alt: title }],
     },
     twitter: {
       card: "summary_large_image",
       title,
       description,
-      images: [seo?.shareImageUrl || "https://llxqy.me/images/og-store.jpg"],
+      images: [shareImage],
     },
   };
 }

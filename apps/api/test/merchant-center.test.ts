@@ -650,7 +650,7 @@ describe("商家中心", () => {
     const detail = await app.inject({ method: "GET", url: `/v1/admin/merchants/${merchant.id}`, headers: headers(TOKENS.owner) });
     expect(detail.json().stats).toMatchObject({ productCount: 1, onSaleProductCount: 1 });
     expect(detail.json().domain.hostname).toBe(merchant.hostname);
-    expect(detail.json().backendUrl).toContain("/admin");
+    expect(detail.json().backendUrl).toContain("/merchant-admin");
 
     const off = await app.inject({
       method: "POST", url: `/v1/admin/merchants/${merchant.id}/products/${product.id}/status`,

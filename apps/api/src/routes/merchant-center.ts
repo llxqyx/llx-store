@@ -38,6 +38,7 @@ import {
 import { finalizeStorageAsset } from "../storage-finalize.js";
 import { resolveTenant } from "../tenant.js";
 import { applyAutoDomainSslForShop } from "../domain-ssl-service.js";
+import { isLegalBoilerplate } from "../domain-service.js";
 import { generateCardKeys, importCardKeys, syncCardKeyStock } from "../card-key-service.js";
 
 /**
@@ -201,7 +202,7 @@ export function registerMerchantCenterRoutes(
       result.merchant = {
         ...result.merchant,
         shareTitle: domain?.seoTitle ?? null,
-        shareDescription: domain?.seoDescription ?? null,
+        shareDescription: isLegalBoilerplate(domain?.seoDescription) ? null : domain?.seoDescription ?? null,
         shareImageUrl: domain?.shareImageUrl ?? null,
         sslStatus: domain?.sslStatus ?? "PENDING",
         backendUrl: merchantDomainUrl(result.merchant.hostname, domain?.sslStatus, "/merchant-admin"),
@@ -369,7 +370,7 @@ export function registerMerchantCenterRoutes(
     return {
       ...serializeMerchant(merchant),
       shareTitle: domain?.seoTitle ?? null,
-      shareDescription: domain?.seoDescription ?? null,
+      shareDescription: isLegalBoilerplate(domain?.seoDescription) ? null : domain?.seoDescription ?? null,
       shareImageUrl: domain?.shareImageUrl ?? null,
     };
   });
@@ -407,6 +408,9 @@ export function registerMerchantCenterRoutes(
       .strict()
       .refine((value) => Object.keys(value).length > 0, "至少提供一个要更新的字段")
       .parse(req.body);
+    if (isLegalBoilerplate(body.shareDescription)) {
+      throw badRequest("分享介绍不能填写隐私政策或服务条款内容，请填写店铺介绍");
+    }
     let resolvedShareImageUrl: string | null | undefined;
     const updated = await withTenantTransaction(prisma, tenant.id, async (tx) => {
       const data: Record<string, unknown> = {};
@@ -489,7 +493,7 @@ export function registerMerchantCenterRoutes(
     return {
       ...serializeMerchant(updated),
       shareTitle: domain?.seoTitle ?? null,
-      shareDescription: domain?.seoDescription ?? null,
+      shareDescription: isLegalBoilerplate(domain?.seoDescription) ? null : domain?.seoDescription ?? null,
       shareImageUrl: domain?.shareImageUrl ?? null,
     };
   });

@@ -599,7 +599,26 @@ export function normalizeSeoKeywords(input: string | null | undefined): string |
   return keywords.length ? keywords.join(",") : null;
 }
 
+/**
+ * 法律文本（隐私政策/服务条款开头）曾被误写进商家域名分享介绍，
+ * QQ 卡片显示一整段法律条文。这类内容不是店铺介绍，保存时拒绝、
+ * 输出时忽略，回落到店铺名生成的介绍。
+ */
+export function isLegalBoilerplate(value: string | null | undefined): boolean {
+  const text = value?.trim() ?? "";
+  if (!text) return false;
+  return (
+    text.startsWith("适用业务") ||
+    text.startsWith("运营主体") ||
+    (text.includes("生效日期") && text.includes("版本")) ||
+    text.includes("规划中产品开通后同样适用")
+  );
+}
+
 export function validateDomainSeo(input: DomainSeoInput): Required<DomainSeoInput> {
+  if (isLegalBoilerplate(input.seoDescription)) {
+    throw badRequest("分享介绍不能填写隐私政策或服务条款内容，请填写店铺介绍");
+  }
   return {
     seoTitle: cleanText(input.seoTitle, 120, "SEO 标题"),
     seoDescription: cleanText(input.seoDescription, 300, "SEO 描述"),
@@ -631,7 +650,9 @@ export function buildDomainSeo(
   indexable: boolean;
 } {
   const scheme = isLocalHostname(domain.hostname) ? "http" : "https";
-  const rawDescription = domain.seoDescription?.trim() || tenant.description?.trim() || "";
+  const seoDescription = isLegalBoilerplate(domain.seoDescription) ? "" : domain.seoDescription?.trim() || "";
+  const tenantDescription = isLegalBoilerplate(tenant.description) ? "" : tenant.description?.trim() || "";
+  const rawDescription = seoDescription || tenantDescription;
   // 分享介绍太短（如只填了经营范围几个字）时 QQ/微信卡片不显示介绍，
   // 补成完整店铺介绍；已填完整介绍的原样使用。
   const description = !rawDescription

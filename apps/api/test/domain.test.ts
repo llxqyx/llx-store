@@ -224,6 +224,13 @@ describe("分店域名管理纯逻辑", () => {
     expect(validateDomainSeo({ seoKeywords: "鞋，鞋, 包" }).seoKeywords).toBe("鞋,包");
     expect(() => validateDomainSeo({ faviconUrl: "http://a.example.com/f.ico" })).toThrow(/https/);
     expect(() => validateDomainSeo({ seoTitle: "x".repeat(121) })).toThrow(/120/);
+    // 法律文本误写进分享介绍时输出忽略、保存拒绝，回落店铺介绍。
+    const legal = buildDomainSeo(
+      { ...domain({ id: "d4", tenantId: "t4", hostname: "d.example.com" }), seoTitle: null, seoDescription: "适用业务：官网、商城。版本 1.0，生效日期：2026 年 12 月 28 日" },
+      { name: "D 店铺", description: "数码配件" },
+    );
+    expect(legal.description).toContain("D 店铺官方店铺，主营数码配件");
+    expect(() => validateDomainSeo({ seoDescription: "运营主体：某集团。适用业务：商城" })).toThrow(/店铺介绍/);
   });
 
   it("10. 异常统计：SSL/DNS/待处理/无主域名等异常被归类", () => {

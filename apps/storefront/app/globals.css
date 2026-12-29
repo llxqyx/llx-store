@@ -1698,3 +1698,73 @@ body:not(:has(.merchant-console)) .variant.active {
 .notice-dialog-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 22px; }
 .notice-dialog-actions button { border: 1px solid #c8d2e0; background: #fff; color: #17233b; border-radius: 6px; padding: 9px 16px; cursor: pointer; font-size: 14px; }
 .notice-dialog-actions .notice-dialog-confirm { background: #b42318; border-color: #b42318; color: #fff; }
+
+/* 客户中心改版：正式企业风，扁平实色，线条图标入口 */
+.account-center .account-heading { border-radius: 8px; padding: 20px 22px; }
+.account-avatar { width: 52px; height: 52px; flex-basis: 52px; border: 1px solid var(--border); }
+.account-center .account-heading h1 { font-size: 21px; }
+.account-chip { border-radius: 4px; background: #ffffff; }
+.account-overview { gap: 0; overflow: hidden; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
+.account-overview button { border: 0; border-radius: 0; padding: 15px 18px; }
+.account-overview button + button { border-left: 1px solid var(--border); }
+.account-overview button:hover { background: var(--surface-muted); border-color: var(--border); }
+.account-overview strong { font-size: 23px; }
+.account-center .account-menu { border-radius: 8px; padding: 8px; gap: 1px; }
+.account-menu-group { padding: 14px 10px 6px; font-size: 12px; letter-spacing: .06em; }
+.account-center .account-menu button {
+  display: flex; align-items: center; gap: 11px; width: 100%;
+  padding: 9px 10px; border: 0; border-radius: 6px; text-align: left;
+}
+.account-menu-icon {
+  display: grid; place-items: center; width: 34px; height: 34px; flex: 0 0 34px;
+  border: 1px solid var(--border); border-radius: 6px;
+  background: #ffffff; color: #344054;
+}
+.account-menu-text { display: grid; gap: 1px; min-width: 0; flex: 1; }
+.account-menu-label { display: block; }
+.account-menu-short { display: none; }
+.account-menu-desc { display: block; }
+.account-menu-chevron { flex: 0 0 auto; color: #98a2b3; }
+.account-center .account-menu button:hover { background: var(--surface-muted); }
+.account-center .account-menu button.active { background: #fef3f2; border: 0; }
+.account-center .account-menu button.active .account-menu-icon {
+  background: #b42318; border-color: #b42318; color: #ffffff;
+}
+.account-center .account-menu button.active .account-menu-label { color: #b42318; }
+.account-center .account-content > .panel { border-radius: 8px; }
+.order-card { border-radius: 8px; }
+
+@media (max-width: 760px) {
+  .account-center .account-heading { padding: 16px; border-radius: 8px; }
+  .account-overview { border-radius: 8px; }
+  .account-overview button { padding: 12px 4px; }
+  /* 手机：分组标题整行，入口三列宫格，方形线条图标 */
+  .account-center .account-menu {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 2px 4px; padding: 6px 10px 12px; border-radius: 8px;
+  }
+  .account-menu-entry { display: contents; }
+  .account-menu-group {
+    display: block; grid-column: 1 / -1;
+    padding: 12px 2px 4px; border-top: 1px solid var(--border);
+    color: var(--muted); font-size: 12px; font-weight: 700; letter-spacing: .06em;
+  }
+  .account-menu-entry:first-child .account-menu-group { border-top: 0; padding-top: 6px; }
+  .account-center .account-menu button {
+    display: grid; justify-items: center; gap: 7px;
+    min-height: 0; padding: 10px 2px 8px; border-radius: 6px; text-align: center;
+  }
+  .account-menu-icon { width: 38px; height: 38px; flex-basis: 38px; border-radius: 8px; }
+  .account-menu-text { display: block; }
+  .account-center .account-menu-label,
+  .account-center .account-menu-desc,
+  .account-menu-chevron { display: none; }
+  .account-menu-short { display: block; font-size: 13px; font-weight: 600; white-space: nowrap; }
+  .account-center .account-menu button.active { background: #fef3f2; }
+  .account-center .account-menu button.active .account-menu-icon {
+    background: #b42318; border-color: #b42318; color: #ffffff;
+  }
+  .account-center .account-menu button.active .account-menu-short { color: #b42318; font-weight: 750; }
+  .account-center .account-content > .panel { border-radius: 8px; }
+  .order-card { border-radius: 8px; }
+}

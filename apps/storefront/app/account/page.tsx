@@ -52,17 +52,39 @@ interface Entitlement {
 
 type AccountTab = "merchant" | "my-stores" | "orders" | "interactive" | "engagement" | "support" | "membership" | "addresses" | "security";
 
-const accountTabs: Array<{ id: AccountTab; label: string; shortLabel: string; icon: string; description: string; group: string }> = [
-  { id: "orders", label: "我的订单", shortLabel: "我的订单", icon: "订", description: "订单与交付状态", group: "购物" },
-  { id: "interactive", label: "拼团砍价抽奖", shortLabel: "拼团抽奖", icon: "拼", description: "优惠活动参与记录", group: "购物" },
-  { id: "engagement", label: "收藏评价积分", shortLabel: "收藏积分", icon: "藏", description: "收藏、评价与积分明细", group: "购物" },
-  { id: "membership", label: "会员中心", shortLabel: "会员中心", icon: "会", description: "会员等级与当前权益", group: "购物" },
-  { id: "merchant", label: "商家工作台", shortLabel: "商家工作台", icon: "商", description: "入驻、商品、订单与结算提现", group: "经营" },
-  { id: "my-stores", label: "我的分站", shortLabel: "我的分站", icon: "站", description: "独立域名、套餐与分站后台", group: "经营" },
-  { id: "support", label: "客服与售后", shortLabel: "客服售后", icon: "客", description: "工单与售后申请", group: "服务" },
-  { id: "addresses", label: "收货地址", shortLabel: "收货地址", icon: "址", description: "常用收货地址管理", group: "账号" },
-  { id: "security", label: "账号安全", shortLabel: "账号安全", icon: "安", description: "Passkey、设备与两步验证", group: "账号" },
+const accountTabs: Array<{ id: AccountTab; label: string; shortLabel: string; description: string; group: string }> = [
+  { id: "orders", label: "我的订单", shortLabel: "我的订单", description: "订单与交付状态", group: "订单" },
+  { id: "interactive", label: "拼团砍价抽奖", shortLabel: "拼团抽奖", description: "优惠活动参与记录", group: "订单" },
+  { id: "engagement", label: "收藏评价积分", shortLabel: "收藏积分", description: "收藏、评价与积分明细", group: "资产" },
+  { id: "membership", label: "会员中心", shortLabel: "会员中心", description: "会员等级与当前权益", group: "资产" },
+  { id: "merchant", label: "商家工作台", shortLabel: "商家工作台", description: "入驻、商品、订单与结算提现", group: "经营" },
+  { id: "my-stores", label: "我的分站", shortLabel: "我的分站", description: "独立域名、套餐与分站后台", group: "经营" },
+  { id: "support", label: "客服与售后", shortLabel: "客服售后", description: "工单与售后申请", group: "服务" },
+  { id: "addresses", label: "收货地址", shortLabel: "收货地址", description: "常用收货地址管理", group: "账号" },
+  { id: "security", label: "账号安全", shortLabel: "账号安全", description: "Passkey、设备与两步验证", group: "账号" },
 ];
+
+/** 客户中心入口图标：统一线条风格，描边 1.7，圆角端点。 */
+const accountTabIconPaths: Record<AccountTab, string[]> = {
+  orders: ["M6 3.5h12V20l-2-1.4-2 1.4-2-1.4-2 1.4-2-1.4L6 20z", "M9 8h6", "M9 12h6"],
+  interactive: ["M9 11a3.2 3.2 0 1 0 0-6.4A3.2 3.2 0 0 0 9 11z", "M3.5 19.5c.6-2.8 2.8-4.2 5.5-4.2s4.9 1.4 5.5 4.2", "M15.5 5.2a3.2 3.2 0 0 1 0 5.9", "M17.8 15.6c1.5.7 2.4 2 2.8 3.9"],
+  engagement: ["M12 4l2.2 4.6 5 .7-3.6 3.5.9 5-4.5-2.4-4.5 2.4.9-5L4.8 9.3l5-.7z"],
+  membership: ["M4 7.5A1.5 1.5 0 0 1 5.5 6h13A1.5 1.5 0 0 1 20 7.5v9A1.5 1.5 0 0 1 18.5 18h-13A1.5 1.5 0 0 1 4 16.5z", "M4 10.5h16", "M7.5 15h4"],
+  merchant: ["M4.5 9.5 5.8 4.5h12.4l1.3 5", "M4.5 9.5a2.6 2.6 0 0 0 5.2 0 2.6 2.6 0 0 0 5.2 0 2.6 2.6 0 0 0 4.6 0", "M5.8 12.5V20h12.4v-7.5", "M9.8 20v-4.5h4.4V20"],
+  "my-stores": ["M12 20.5a8.5 8.5 0 1 0 0-17 8.5 8.5 0 0 0 0 17z", "M3.5 12h17", "M12 3.5c2.3 2.3 3.4 5.2 3.4 8.5s-1.1 6.2-3.4 8.5c-2.3-2.3-3.4-5.2-3.4-8.5s1.1-6.2 3.4-8.5z"],
+  support: ["M5 12.5v-1a7 7 0 0 1 14 0v1", "M5 12.5h2.2v5H5z", "M16.8 12.5H19v5h-2.2z", "M19 17.5c0 1.7-1.3 2.7-3.4 2.7H13"],
+  addresses: ["M12 20.5s6.5-5.4 6.5-10.4a6.5 6.5 0 1 0-13 0C5.5 15.1 12 20.5 12 20.5z", "M12 12.8a2.6 2.6 0 1 0 0-5.2 2.6 2.6 0 0 0 0 5.2z"],
+  security: ["M12 3.8 5.5 6v5.2c0 4.3 2.8 7.4 6.5 9 3.7-1.6 6.5-4.7 6.5-9V6z", "m9.3 11.8 2 2 3.6-3.8"],
+};
+
+function AccountTabIcon({ tab }: { tab: AccountTab }) {
+  return (
+    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor"
+      strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+      {accountTabIconPaths[tab].map((d) => <path key={d} d={d} />)}
+    </svg>
+  );
+}
 
 /** 订单状态徽章配色分组：成功 / 进行中 / 待处理 / 已结束。 */
 function orderStatusTone(status: string): "success" | "info" | "warning" | "neutral" | "danger" {
@@ -374,10 +396,16 @@ export default function AccountPage() {
                 aria-current={activeTab === tab.id ? "page" : undefined}
                 onClick={() => selectAccountTab(tab.id)}
               >
-                <span className="account-menu-icon" aria-hidden="true">{tab.icon}</span>
-                <span className="account-menu-label">{tab.label}</span>
-                <span className="account-menu-short" aria-hidden="true">{tab.shortLabel}</span>
-                <span className="account-menu-desc">{tab.description}</span>
+                <span className="account-menu-icon" aria-hidden="true"><AccountTabIcon tab={tab.id} /></span>
+                <span className="account-menu-text">
+                  <span className="account-menu-label">{tab.label}</span>
+                  <span className="account-menu-short" aria-hidden="true">{tab.shortLabel}</span>
+                  <span className="account-menu-desc">{tab.description}</span>
+                </span>
+                <svg className="account-menu-chevron" viewBox="0 0 24 24" width="16" height="16" fill="none"
+                  stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="m9 5 7 7-7 7" />
+                </svg>
               </button>
             </span>
           ))}

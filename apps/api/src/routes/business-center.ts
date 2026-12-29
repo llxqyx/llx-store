@@ -113,7 +113,9 @@ export function registerBusinessCenterRoutes(app: FastifyInstance, prisma: Prism
             hostname,
             reviewMode: decision.reviewMode,
             matchedForbiddenWords: decision.hits.length ? decision.hits.map((hit) => ({ ...hit })) : undefined,
-            status: "PENDING",
+            // 直接拦截：申请直接拒绝（不回显命中词）；其余命中保持待审/自动通过。
+            status: decision.action === "BLOCK" ? "REJECTED" : "PENDING",
+            reviewNote: decision.action === "BLOCK" ? "申请资料命中直接拦截规则" : undefined,
           },
         });
         if (!decision.autoApprove) {
@@ -125,7 +127,7 @@ export function registerBusinessCenterRoutes(app: FastifyInstance, prisma: Prism
           parentTenant: tenant,
           application,
           status: "APPROVED",
-          reviewNote: "系统自动审核通过（未命中违禁词）",
+          reviewNote: decision.hits.length ? "系统自动审核通过（命中标记风险词，已记录）" : "系统自动审核通过（未命中违禁词）",
           reviewerUserId: null,
           applicantEmail: auth.user.email,
           wildcardSslReady: config.wildcardSslReady,
@@ -162,9 +164,13 @@ export function registerBusinessCenterRoutes(app: FastifyInstance, prisma: Prism
             purpose: "MERCHANT",
           })
         : null,
-      message: decision.autoApprove
-        ? `商家申请已自动通过，商家域名 ${application.hostname} 与独立后台已生成`
-        : "申请资料命中违禁词，已转人工审核，请等待管理员处理",
+      message: decision.action === "BLOCK"
+        ? "申请资料不符合平台经营规范，未能通过，请调整经营内容后重新申请"
+        : decision.action === "REQUIRE_QUALIFICATION"
+          ? "申请涉及需资质经营类目，请补充经营资质后等待管理员审核"
+          : decision.autoApprove
+            ? `商家申请已自动通过，商家域名 ${application.hostname} 与独立后台已生成`
+            : "申请资料命中违禁词，已转人工审核，请等待管理员处理",
     });
   });
 

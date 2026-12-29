@@ -1112,44 +1112,89 @@ interface ForbiddenWord {
   category?: string | null;
   enabled: boolean;
   note?: string | null;
+  riskLevel?: string | null;
+  action?: string | null;
   createdAt?: string | null;
 }
 
-/** 违禁词总部 CRUD：命中启用词的商家申请不自动通过、转人工审核。 */
+interface ForbiddenStats {
+  created: number;
+  duplicateSkipped: number;
+  invalid: number;
+  failed: number;
+}
+
+const riskLabel: Record<string, string> = {
+  LOW: "低", MEDIUM: "中", HIGH: "高", CRITICAL: "严重",
+};
+const actionLabel: Record<string, string> = {
+  BLOCK: "直接拦截",
+  MANUAL_REVIEW: "转人工审核",
+  FLAG_ALLOW: "标记风险允许提交",
+  REQUIRE_QUALIFICATION: "要求补充经营资质",
+};
+
+function statsText(stats: ForbiddenStats): string {
+  return `成功新增 ${stats.created} 条，重复跳过 ${stats.duplicateSkipped} 条，无效内容 ${stats.invalid} 条，失败 ${stats.failed} 条`;
+}
+
+/**
+ * 违禁词总部管理：单个/批量添加（后端按逗号、顿号、分号、换行拆分，
+ * 每词一条独立记录）、TXT/CSV 导入、批量启停删除、分类/状态/风险
+ * 筛选、分页与命中记录。命中处理方式由规则决定，不一律封禁。
+ */
 function ForbiddenWordsTab({ request, onError, onMessage }: {
   request: MerchantCenterRequest;
   onError: (text: string | null) => void;
   onMessage: (text: string | null) => void;
 }) {
   const [items, setItems] = useState<ForbiddenWord[]>([]);
+  const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(1);
+  const [categories, setCategories] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
   const [query, setQuery] = useState("");
+  const [keyword, setKeyword] = useState("");
+  const [category, setCategory] = useState("");
+  const [enabledFilter, setEnabledFilter] = useState("");
+  const [riskFilter, setRiskFilter] = useState("");
   const [editing, setEditing] = useState<ForbiddenWord | null>(null);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [hitsFor, setHitsFor] = useState<{ word: string; hits: Array<Record<string, unknown>> } | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const params = query.trim() ? `?q=${encodeURIComponent(query.trim())}` : "";
-      const result = await request<{ items: ForbiddenWord[] }>(`/v1/platform/forbidden-words${params}`);
+      const params = new URLSearchParams({ page: String(page), pageSize: String(PAGE_SIZE) });
+      if (keyword) params.set("q", keyword);
+      if (category) params.set("category", category);
+      if (enabledFilter) params.set("enabled", enabledFilter);
+      if (riskFilter) params.set("riskLevel", riskFilter);
+      const result = await request<{ items: ForbiddenWord[]; total: number; categories?: string[] }>(
+        `/v1/platform/forbidden-words?${params.toString()}`,
+      );
       setItems(result.items ?? []);
+      setTotal(result.total ?? 0);
+      if (result.categories) setCategories(result.categories);
     } catch (loadError) {
       onError(loadError instanceof Error ? loadError.message : "违禁词加载失败");
     } finally {
       setLoading(false);
     }
-  }, [request, query, onError]);
+  }, [request, page, keyword, category, enabledFilter, riskFilter, onError]);
 
   useEffect(() => { void load(); }, [load]);
 
-  async function run(key: string, action: () => Promise<unknown>, success: string) {
+  async function run(key: string, action: () => Promise<string>) {
     setBusy(key);
     onError(null);
     onMessage(null);
     try {
-      await action();
+      const success = await action();
       onMessage(success);
       setEditing(null);
+      setSelected(new Set());
       await load();
     } catch (actionError) {
       onError(actionError instanceof Error ? actionError.message : "违禁词操作失败");
@@ -1158,43 +1203,144 @@ function ForbiddenWordsTab({ request, onError, onMessage }: {
     }
   }
 
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const form = new FormData(event.currentTarget);
-    const payload = {
-      word: String(form.get("word") ?? "").trim(),
+  function rulePayload(form: FormData) {
+    return {
       category: String(form.get("category") ?? "").trim() || null,
       note: String(form.get("note") ?? "").trim() || null,
       enabled: form.get("enabled") === "on",
+      riskLevel: String(form.get("riskLevel") ?? "MEDIUM"),
+      action: String(form.get("action") ?? "MANUAL_REVIEW"),
     };
-    if (!payload.word) return;
+  }
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const formElement = event.currentTarget;
+    const form = new FormData(formElement);
+    const text = String(form.get("word") ?? "").trim();
+    if (!text) return;
     if (editing) {
-      await run(`edit:${editing.id}`, () => request(`/v1/platform/forbidden-words/${editing.id}`, {
-        method: "PATCH", body: JSON.stringify(payload),
-      }), `违禁词「${payload.word}」已保存`);
+      await run(`edit:${editing.id}`, async () => {
+        await request(`/v1/platform/forbidden-words/${editing.id}`, {
+          method: "PATCH",
+          body: JSON.stringify({ word: text, ...rulePayload(form) }),
+        });
+        return `违禁词「${text}」已保存`;
+      });
     } else {
-      await run("create", () => request("/v1/platform/forbidden-words", {
-        method: "POST", body: JSON.stringify(payload),
-      }), `违禁词「${payload.word}」已添加，命中申请将转人工审核`);
-      event.currentTarget.reset();
+      await run("create", async () => {
+        const result = await request<{ stats: ForbiddenStats }>("/v1/platform/forbidden-words", {
+          method: "POST",
+          body: JSON.stringify({
+            text,
+            splitBySpace: form.get("splitBySpace") === "on",
+            ...rulePayload(form),
+          }),
+        });
+        formElement.reset();
+        return `违禁词添加完成：${statsText(result.stats)}`;
+      });
     }
   }
+
+  async function importFile(file: File, form: HTMLFormElement) {
+    const format = file.name.toLowerCase().endsWith(".csv") ? "csv" : "txt";
+    const content = await file.text();
+    const data = new FormData(form);
+    await run("import", async () => {
+      const result = await request<{ stats: ForbiddenStats }>("/v1/platform/forbidden-words/import", {
+        method: "POST",
+        body: JSON.stringify({
+          content,
+          format,
+          splitBySpace: data.get("splitBySpace") === "on",
+          ...rulePayload(data),
+        }),
+      });
+      return `文件导入完成：${statsText(result.stats)}`;
+    });
+  }
+
+  async function batch(operation: "delete" | "enable" | "disable") {
+    const ids = [...selected];
+    if (ids.length === 0) return;
+    const labelText = operation === "delete" ? "删除" : operation === "enable" ? "启用" : "停用";
+    if (!window.confirm(`确认批量${labelText}选中的 ${ids.length} 条违禁词吗？`)) return;
+    await run(`batch:${operation}`, async () => {
+      const result = await request<{ affected: number }>("/v1/platform/forbidden-words/batch", {
+        method: "POST",
+        body: JSON.stringify({ ids, operation }),
+      });
+      return `已批量${labelText} ${result.affected} 条违禁词`;
+    });
+  }
+
+  async function showHits(item: ForbiddenWord) {
+    setBusy(`hits:${item.id}`);
+    onError(null);
+    try {
+      const result = await request<{ hits: Array<Record<string, unknown>> }>(
+        `/v1/platform/forbidden-words/${item.id}/hits`,
+      );
+      setHitsFor({ word: item.word, hits: result.hits ?? [] });
+    } catch (hitsError) {
+      onError(hitsError instanceof Error ? hitsError.message : "命中记录加载失败");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  const allSelected = items.length > 0 && items.every((item) => selected.has(item.id));
 
   return (
     <div>
       <p className="muted">
-        商家名称、联系人、经营范围或域名前缀命中任一启用违禁词时，申请不自动通过、转人工审核；
-        未命中则提交即自动通过并生成商家域名与独立后台。停用或删除只影响之后的申请。
+        商家名称、联系人、经营范围或域名前缀命中启用违禁词时，按该词的处理方式执行：
+        直接拦截、转人工审核、标记风险允许提交或要求补充经营资质；未命中则提交即自动通过。
+        总部规则对所有分站统一生效，分站不能修改。停用或删除只影响之后的申请。
       </p>
       <form className="merchant-form-panel" onSubmit={submit} key={editing?.id ?? "new"}>
-        <h3>{editing ? `编辑违禁词：${editing.word}` : "添加违禁词"}</h3>
+        <h3>{editing ? `编辑违禁词：${editing.word}` : "添加违禁词（单个或批量）"}</h3>
         <div className="merchant-form-grid">
-          <label>违禁词<input name="word" required maxLength={64} defaultValue={editing?.word ?? ""} /></label>
-          <label>分类（可选）<input name="category" maxLength={60} defaultValue={editing?.category ?? ""} placeholder="例如：违禁经营" /></label>
+          <label className="merchant-form-wide">
+            {editing ? "违禁词" : "关键词（可粘贴多个，用逗号、顿号、分号或换行分隔，每词一条独立记录）"}
+            {editing ? (
+              <input name="word" required maxLength={64} defaultValue={editing.word} />
+            ) : (
+              <textarea
+                name="word"
+                required
+                rows={5}
+                placeholder={"例如：\n黑产,灰产,黑灰产\n诈骗，洗钱，跑分"}
+              />
+            )}
+          </label>
+          <label>分类（可选）<input name="category" maxLength={60} defaultValue={editing?.category ?? ""} placeholder="例如：黑灰产及非法交易" /></label>
+          <label>
+            风险等级
+            <select name="riskLevel" defaultValue={editing?.riskLevel ?? "MEDIUM"}>
+              {Object.entries(riskLabel).map(([value, text]) => (
+                <option key={value} value={value}>{text}</option>
+              ))}
+            </select>
+          </label>
+          <label>
+            命中处理方式
+            <select name="action" defaultValue={editing?.action ?? "MANUAL_REVIEW"}>
+              {Object.entries(actionLabel).map(([value, text]) => (
+                <option key={value} value={value}>{text}</option>
+              ))}
+            </select>
+          </label>
           <label className="merchant-form-wide">备注（可选）<input name="note" maxLength={500} defaultValue={editing?.note ?? ""} /></label>
           <label>
-            <input name="enabled" type="checkbox" defaultChecked={editing?.enabled ?? true} /> 启用（命中转人工）
+            <input name="enabled" type="checkbox" defaultChecked={editing?.enabled ?? true} /> 启用
           </label>
+          {!editing ? (
+            <label>
+              <input name="splitBySpace" type="checkbox" /> 同时按空格分隔（不勾选则保留含空格的词组）
+            </label>
+          ) : null}
         </div>
         <div className="inline-actions">
           <button type="submit" className="button button-primary" disabled={busy !== null}>
@@ -1202,9 +1348,26 @@ function ForbiddenWordsTab({ request, onError, onMessage }: {
           </button>
           {editing ? (
             <button type="button" className="button button-secondary" onClick={() => setEditing(null)}>取消编辑</button>
-          ) : null}
+          ) : (
+            <label className="button button-secondary">
+              导入 TXT/CSV 文件
+              <input
+                type="file"
+                accept=".txt,.csv,text/plain,text/csv"
+                hidden
+                disabled={busy !== null}
+                onChange={(event) => {
+                  const file = event.target.files?.[0];
+                  const form = event.target.closest("form");
+                  event.target.value = "";
+                  if (file && form) void importFile(file, form);
+                }}
+              />
+            </label>
+          )}
         </div>
       </form>
+
       <div className="inline-actions">
         <input
           value={query}
@@ -1212,40 +1375,127 @@ function ForbiddenWordsTab({ request, onError, onMessage }: {
           placeholder="搜索违禁词"
           aria-label="搜索违禁词"
         />
-        <button type="button" className="button button-secondary" onClick={() => void load()}>搜索</button>
+        <button
+          type="button"
+          className="button button-secondary"
+          onClick={() => { setPage(1); setKeyword(query.trim()); }}
+        >
+          搜索
+        </button>
+        <select
+          value={category}
+          aria-label="按分类筛选"
+          onChange={(event) => { setPage(1); setCategory(event.target.value); }}
+        >
+          <option value="">全部分类</option>
+          {categories.map((item) => <option key={item} value={item}>{item}</option>)}
+        </select>
+        <select
+          value={enabledFilter}
+          aria-label="按启用状态筛选"
+          onChange={(event) => { setPage(1); setEnabledFilter(event.target.value); }}
+        >
+          <option value="">全部状态</option>
+          <option value="true">启用中</option>
+          <option value="false">已停用</option>
+        </select>
+        <select
+          value={riskFilter}
+          aria-label="按风险等级筛选"
+          onChange={(event) => { setPage(1); setRiskFilter(event.target.value); }}
+        >
+          <option value="">全部风险等级</option>
+          {Object.entries(riskLabel).map(([value, text]) => (
+            <option key={value} value={value}>{text}</option>
+          ))}
+        </select>
       </div>
+
+      <div className="inline-actions">
+        <label>
+          <input
+            type="checkbox"
+            checked={allSelected}
+            onChange={(event) => setSelected(event.target.checked ? new Set(items.map((item) => item.id)) : new Set())}
+          /> 全选本页
+        </label>
+        <span className="muted">已选 {selected.size} 条，共 {total} 条</span>
+        <button type="button" className="button button-secondary" disabled={busy !== null || selected.size === 0} onClick={() => void batch("enable")}>批量启用</button>
+        <button type="button" className="button button-secondary" disabled={busy !== null || selected.size === 0} onClick={() => void batch("disable")}>批量停用</button>
+        <button type="button" className="button button-secondary" disabled={busy !== null || selected.size === 0} onClick={() => void batch("delete")}>批量删除</button>
+      </div>
+
+      {hitsFor ? (
+        <div className="merchant-form-panel">
+          <h3>「{hitsFor.word}」命中记录（{hitsFor.hits.length} 条）</h3>
+          {hitsFor.hits.length === 0 ? <p className="empty-note">暂无命中记录。</p> : (
+            <ul className="list merchant-list">
+              {hitsFor.hits.map((hit, index) => (
+                <li key={index}>
+                  <div className="merchant-record-main">
+                    <strong>{String(hit.applicationName ?? "商家申请")}</strong>
+                    <small>
+                      状态：{String(hit.applicationStatus ?? "-")} · 命中字段：{String(hit.field ?? "-")}
+                      {" "}· 处理：{actionLabel[String(hit.action ?? "")] ?? String(hit.action ?? "-")}
+                      {" "}· {hit.createdAt ? new Date(String(hit.createdAt)).toLocaleString() : ""}
+                    </small>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+          <button type="button" className="button button-secondary" onClick={() => setHitsFor(null)}>关闭命中记录</button>
+        </div>
+      ) : null}
+
       {loading ? <p className="muted">正在加载违禁词…</p> : null}
-      {!loading && items.length === 0 ? <p className="empty-note">暂无违禁词，商家申请将全部自动通过。</p> : null}
+      {!loading && items.length === 0 ? <p className="empty-note">暂无符合条件的违禁词。</p> : null}
       {!loading && items.length > 0 ? (
         <ul className="list merchant-list">
           {items.map((item) => (
             <li key={item.id}>
+              <input
+                type="checkbox"
+                aria-label={`选择违禁词 ${item.word}`}
+                checked={selected.has(item.id)}
+                onChange={(event) => {
+                  const next = new Set(selected);
+                  if (event.target.checked) next.add(item.id); else next.delete(item.id);
+                  setSelected(next);
+                }}
+              />
               <div className="merchant-record-main">
                 <strong>{item.word}</strong>
                 <small>
                   {item.category ? `分类：${item.category} · ` : ""}
-                  {item.note ? `${item.note} · ` : ""}
-                  {item.enabled ? "启用中，命中转人工" : "已停用"}
+                  风险：{riskLabel[item.riskLevel ?? "MEDIUM"] ?? item.riskLevel} ·{" "}
+                  {item.enabled ? `启用中，命中${actionLabel[item.action ?? "MANUAL_REVIEW"] ?? item.action}` : "已停用"}
+                  {item.note ? ` · ${item.note}` : ""}
                 </small>
                 <div className="inline-actions">
                   <button type="button" disabled={busy !== null} onClick={() => setEditing(item)}>编辑</button>
                   <button
                     type="button"
                     disabled={busy !== null}
-                    onClick={() => void run(`toggle:${item.id}`, () => request(`/v1/platform/forbidden-words/${item.id}`, {
-                      method: "PATCH", body: JSON.stringify({ enabled: !item.enabled }),
-                    }), item.enabled ? `违禁词「${item.word}」已停用` : `违禁词「${item.word}」已启用`)}
+                    onClick={() => void run(`toggle:${item.id}`, async () => {
+                      await request(`/v1/platform/forbidden-words/${item.id}`, {
+                        method: "PATCH", body: JSON.stringify({ enabled: !item.enabled }),
+                      });
+                      return item.enabled ? `违禁词「${item.word}」已停用` : `违禁词「${item.word}」已启用`;
+                    })}
                   >
                     {item.enabled ? "停用" : "启用"}
                   </button>
+                  <button type="button" disabled={busy !== null} onClick={() => void showHits(item)}>命中记录</button>
                   <button
                     type="button"
                     disabled={busy !== null}
                     onClick={() => {
-                      if (!window.confirm(`确认删除违禁词「${item.word}」吗？之后的申请命中该词将不再转人工。`)) return;
-                      void run(`delete:${item.id}`, () => request(`/v1/platform/forbidden-words/${item.id}`, {
-                        method: "DELETE",
-                      }), `违禁词「${item.word}」已删除`);
+                      if (!window.confirm(`确认删除违禁词「${item.word}」吗？之后的申请命中该词将不再处理。`)) return;
+                      void run(`delete:${item.id}`, async () => {
+                        await request(`/v1/platform/forbidden-words/${item.id}`, { method: "DELETE" });
+                        return `违禁词「${item.word}」已删除`;
+                      });
                     }}
                   >
                     删除
@@ -1257,6 +1507,7 @@ function ForbiddenWordsTab({ request, onError, onMessage }: {
           ))}
         </ul>
       ) : null}
+      <Pagination page={page} total={total} unit="条违禁词" onPage={setPage} />
     </div>
   );
 }

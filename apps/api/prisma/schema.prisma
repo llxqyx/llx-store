@@ -575,12 +575,20 @@ model ForbiddenWord {
   category        String?
   enabled         Boolean  @default(true)
   note            String?
+  /// LOW / MEDIUM / HIGH / CRITICAL
+  riskLevel       String   @default("MEDIUM")
+  /// BLOCK 直接拦截 / MANUAL_REVIEW 转人工 / FLAG_ALLOW 标记风险允许提交 /
+  /// REQUIRE_QUALIFICATION 要求补充经营资质
+  action          String   @default("MANUAL_REVIEW")
   createdByUserId String?
   updatedByUserId String?
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
 
   @@index([enabled, createdAt])
+  @@index([category, enabled])
+  @@index([riskLevel, enabled])
+  @@index([action, enabled])
 }
 
 /// 域名生命周期事件（审计补充）：tenantId 为事件发生时的租户快照，

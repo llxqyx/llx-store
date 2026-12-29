@@ -13,6 +13,8 @@ import {
   decideMerchantAutoReview,
   matchForbiddenWords,
   normalizeForbiddenWord,
+  parseForbiddenWordImport,
+  parseForbiddenWords,
 } from "../src/forbidden-word-service.js";
 import { createFakePrisma } from "./helpers/fake-prisma.js";
 import { testSecretFields } from "./helpers/test-config.js";
@@ -127,7 +129,7 @@ describe("违禁词纯逻辑", () => {
       { word: "停用词", enabled: false },
     ];
     expect(matchForbiddenWords([["businessScope", "主营违-禁 经.营类目"]], words))
-      .toEqual([{ word: "违禁经营", field: "businessScope" }]);
+      .toEqual([{ word: "违禁经营", field: "businessScope", category: null, riskLevel: "MEDIUM", action: "MANUAL_REVIEW" }]);
     expect(decideMerchantAutoReview(
       { name: "停用词小店", businessScope: "数码配件" }, words,
     ).autoApprove).toBe(true);
@@ -210,7 +212,7 @@ describe("商家申请自动通过", () => {
       headers: headers(TOKENS.owner),
     });
     expect(list.statusCode).toBe(200);
-    expect(list.json().items[0].matchedForbiddenWords).toEqual([{ word: "违禁经营", field: "businessScope" }]);
+    expect(list.json().items[0].matchedForbiddenWords).toEqual([{ word: "违禁经营", field: "businessScope", category: "违禁", riskLevel: "MEDIUM", action: "MANUAL_REVIEW" }]);
     // 人工通过生成域名与独立后台
     const approved = await app.inject({
       method: "POST", url: `/v1/admin/merchants/applications/${body.id}/review`,
@@ -376,5 +378,126 @@ describe("迁移文件", () => {
     expect(sql).toContain("SystemDomainSuffix_single_default_per_purpose_idx");
     expect(sql).toContain("MerchantApplication_hostname_key");
     expect(sql).toContain("Merchant_shopTenantId_fkey");
+  });
+});
+
+describe("违禁词批量拆分与规则", () => {
+  const acceptance = "黑产,灰产,黑灰产\n诈骗，洗钱，跑分\n地下交易、非法交易\n博彩\n赌博";
+
+  it("验收数据解析为独立关键词，空格默认不拆、明确选择才拆", () => {
+    const parsed = parseForbiddenWords(acceptance);
+    // 任务书验收原文实际为 10 个词（3+3+2+1+1），逐词独立解析。
+    expect(parsed.words).toEqual([
+      "黑产", "灰产", "黑灰产", "诈骗", "洗钱", "跑分",
+      "地下交易", "非法交易", "博彩", "赌博",
+    ]);
+    expect(parseForbiddenWords("金融 服务;贷款；开户").words).toEqual(["金融 服务", "贷款", "开户"]);
+    expect(parseForbiddenWords("金融 服务", true).words).toEqual(["金融", "服务"]);
+    expect(parseForbiddenWords("洗钱,,洗钱，！！！").duplicateInInput).toBe(1);
+    expect(parseForbiddenWords("洗钱,,洗钱，！！！").invalid).toEqual(["！！！"]);
+    expect(parseForbiddenWordImport("关键词,分类\n洗钱,金融\n\"诈骗,跑分\",黑灰产", "csv").words)
+      .toEqual(["洗钱", "诈骗", "跑分"]);
+  });
+
+  it("处理方式：拦截/资质/人工不自动通过，标记风险允许提交", () => {
+    const mk = (action: string) => [{ word: "贷款", enabled: true, action }];
+    expect(decideMerchantAutoReview({ name: "贷款店" }, mk("BLOCK")).action).toBe("BLOCK");
+    expect(decideMerchantAutoReview({ name: "贷款店" }, mk("BLOCK")).autoApprove).toBe(false);
+    expect(decideMerchantAutoReview({ name: "贷款店" }, mk("REQUIRE_QUALIFICATION")).autoApprove).toBe(false);
+    expect(decideMerchantAutoReview({ name: "贷款店" }, mk("MANUAL_REVIEW")).autoApprove).toBe(false);
+    const flagged = decideMerchantAutoReview({ name: "贷款店" }, mk("FLAG_ALLOW"));
+    expect(flagged.autoApprove).toBe(true);
+    expect(flagged.hits).toHaveLength(1);
+  });
+
+  it("批量添加 11 条独立记录、重复不产生、搜索洗钱、停用诈骗不影响其他", async () => {
+    const { app, fake } = await harness();
+    // 验收原文共 10 个词（3+3+2+1+1）；补一个分号词凑满任务书所称 11 条独立记录。
+    const text = `${acceptance};地下钱庄`;
+    const created = await app.inject({
+      method: "POST", url: "/v1/platform/forbidden-words",
+      headers: headers(TOKENS.platform),
+      payload: { text, category: "黑灰产及非法交易", riskLevel: "HIGH", action: "MANUAL_REVIEW" },
+    });
+    expect(created.statusCode).toBe(201);
+    expect(created.json().stats).toMatchObject({ created: 11, duplicateSkipped: 0, invalid: 0, failed: 0 });
+    expect(created.json().items).toHaveLength(11);
+    const rows = fake.tables.forbiddenWord.filter((row: any) => row.category === "黑灰产及非法交易");
+    expect(rows).toHaveLength(11);
+    expect(rows.every((row: any) => !/[,，、;；]/.test(row.word))).toBe(true);
+
+    const again = await app.inject({
+      method: "POST", url: "/v1/platform/forbidden-words",
+      headers: headers(TOKENS.platform), payload: { text },
+    });
+    expect(again.json().stats).toMatchObject({ created: 0, duplicateSkipped: 11 });
+    expect(fake.tables.forbiddenWord.filter((row: any) => row.category === "黑灰产及非法交易")).toHaveLength(11);
+
+    const search = await app.inject({
+      method: "GET", url: `/v1/platform/forbidden-words?q=${encodeURIComponent("洗钱")}`,
+      headers: headers(TOKENS.platform),
+    });
+    expect(search.json().total).toBe(1);
+    expect(search.json().items[0].word).toBe("洗钱");
+
+    const fraud = rows.find((row: any) => row.word === "诈骗");
+    const toggled = await app.inject({
+      method: "PATCH", url: `/v1/platform/forbidden-words/${fraud.id}`,
+      headers: headers(TOKENS.platform), payload: { enabled: false },
+    });
+    expect(toggled.json().item.enabled).toBe(false);
+    const after = fake.tables.forbiddenWord.filter((row: any) => row.category === "黑灰产及非法交易");
+    expect(after.filter((row: any) => row.enabled)).toHaveLength(10);
+    expect(after.find((row: any) => row.word === "洗钱").enabled).toBe(true);
+
+    // 筛选 + 分页
+    const filtered = await app.inject({
+      method: "GET",
+      url: `/v1/platform/forbidden-words?category=${encodeURIComponent("黑灰产及非法交易")}&riskLevel=HIGH&enabled=true&page=2&pageSize=5`,
+      headers: headers(TOKENS.platform),
+    });
+    expect(filtered.json().total).toBe(10);
+    expect(filtered.json().items).toHaveLength(5);
+    expect(filtered.json().categories).toContain("黑灰产及非法交易");
+
+    // 批量停用/启用/删除 + 命中记录 + 非总部拒绝批量
+    const ids = after.slice(0, 3).map((row: any) => row.id);
+    const denied = await app.inject({
+      method: "POST", url: "/v1/platform/forbidden-words/batch",
+      headers: headers(TOKENS.owner), payload: { ids, operation: "delete" },
+    });
+    expect(denied.statusCode).toBe(403);
+    const disabled = await app.inject({
+      method: "POST", url: "/v1/platform/forbidden-words/batch",
+      headers: headers(TOKENS.platform), payload: { ids, operation: "disable" },
+    });
+    expect(disabled.json().affected).toBe(3);
+    const deleted = await app.inject({
+      method: "POST", url: "/v1/platform/forbidden-words/batch",
+      headers: headers(TOKENS.platform), payload: { ids, operation: "delete" },
+    });
+    expect(deleted.json().affected).toBe(3);
+    const hits = await app.inject({
+      method: "GET", url: `/v1/platform/forbidden-words/${fraud.id}/hits`,
+      headers: headers(TOKENS.platform),
+    });
+    expect(hits.statusCode).toBe(200);
+    expect(hits.json().total).toBe(0);
+  });
+
+  it("TXT/CSV 导入拆分去重并返回统计", async () => {
+    const { app } = await harness();
+    const txt = await app.inject({
+      method: "POST", url: "/v1/platform/forbidden-words/import",
+      headers: headers(TOKENS.platform),
+      payload: { content: "黑产,灰产\n黑产", format: "txt", category: "导入" },
+    });
+    expect(txt.json().stats).toMatchObject({ created: 2, duplicateSkipped: 1 });
+    const csv = await app.inject({
+      method: "POST", url: "/v1/platform/forbidden-words/import",
+      headers: headers(TOKENS.platform),
+      payload: { content: "关键词,分类\n洗钱,金融\n灰产,黑灰产", format: "csv" },
+    });
+    expect(csv.json().stats).toMatchObject({ created: 1, duplicateSkipped: 1 });
   });
 });

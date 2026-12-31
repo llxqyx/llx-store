@@ -76,6 +76,8 @@ export const PLATFORM_ALLOWLIST = {
   // 入口先经 platform.users.read/manage 校验，成员写回走租户事务；
   // 积分跨店只读见迁移 20261227180000，StoreApplication 平台策略
   // 见迁移 20261226050000，均仅 SELECT 展示。
+  // 店铺分类判定窄读商家 shopTenantId（迁移 20261231160000，仅一列 SELECT）。
+  "apps/api/src/store-access.ts": ["merchant"],
   "apps/api/src/routes/platform-users.ts": [
     "tenantMember", "tenant", "pointAccount", "storeApplication",
   ],

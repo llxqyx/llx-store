@@ -498,6 +498,13 @@ BEGIN
       CREATE POLICY "TenantMember_platform_select" ON "TenantMember"
         FOR SELECT TO llx_platform
         USING (true);
+      -- 店铺分类判定窄读（迁移 20261231160000）：仅 shopTenantId 一列。
+      IF to_regclass('public."Merchant"') IS NOT NULL THEN
+        DROP POLICY IF EXISTS "Merchant_platform_select" ON "Merchant";
+        CREATE POLICY "Merchant_platform_select" ON "Merchant"
+          FOR SELECT TO llx_platform USING (true);
+        GRANT SELECT ("shopTenantId") ON TABLE public."Merchant" TO llx_platform;
+      END IF;
       DROP POLICY IF EXISTS "TenantBrand_platform" ON "TenantBrand";
       CREATE POLICY "TenantBrand_platform" ON "TenantBrand" TO llx_platform
         USING ("tenantId" = NULLIF(current_setting('app.current_tenant_id', true), ''))

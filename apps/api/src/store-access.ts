@@ -117,6 +117,23 @@ export function tenantKind(input: {
   return "MAIN";
 }
 
+/**
+ * 商家店铺 id 集合：Merchant 表有 RLS，普通连接无租户上下文时
+ * merchantShop 关系会被过滤为空，商家会被误判为分站。分类判定必须
+ * 用平台连接按 shopTenantId 窄查（只回 id），调用方须先做权限校验。
+ */
+export async function merchantShopTenantIds(
+  platformPrisma: { merchant: { findMany: (args: any) => Promise<Array<{ shopTenantId: string | null }>> } },
+  tenantIds: string[],
+): Promise<Set<string>> {
+  if (!tenantIds.length) return new Set();
+  const rows = await platformPrisma.merchant.findMany({
+    where: { shopTenantId: { in: tenantIds } },
+    select: { shopTenantId: true },
+  });
+  return new Set(rows.map((r) => r.shopTenantId).filter((v): v is string => Boolean(v)));
+}
+
 export function isBranchTenant(input: Parameters<typeof tenantKind>[0]): boolean {
   return tenantKind(input) === "BRANCH";
 }

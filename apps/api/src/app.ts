@@ -560,7 +560,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
   registerSupportRoutes(app, prisma, config);
   registerEngagementRoutes(app, prisma, config);
   registerLocalizationRoutes(app, prisma, config);
-  registerAnalyticsRoutes(app, prisma, config);
+  registerAnalyticsRoutes(app, prisma, config, platformPrisma);
   registerCampaignRoutes(app, prisma, config);
   registerInteractiveRoutes(app, prisma, config);
   registerBusinessCenterRoutes(app, prisma, config);
@@ -570,7 +570,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
   registerOperationsCenterRoutes(app, prisma, config);
   registerEnterpriseCenterRoutes(app, prisma, config);
   registerDomainMonitorRoutes(app, prisma, config);
-  registerDomainCenterRoutes(app, prisma, config);
+  registerDomainCenterRoutes(app, prisma, config, platformPrisma);
   registerForbiddenWordRoutes(app, prisma);
   registerCommercialCenterRoutes(app, prisma, config, platformPrisma);
 
@@ -595,7 +595,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
         await sendUnifiedEmail(prisma, config, { to, subject: mail.subject, text: mail.text, html: mail.html });
       }),
   );
-  registerAdminRoutes(app, prisma, config);
+  registerAdminRoutes(app, prisma, config, platformPrisma);
   registerAdminCatalogRoutes(app, prisma, config);
   registerProfileRoutes(app, prisma, config);
   registerEpayRoutes(app, prisma, platformPrisma, config, { outbound: options.epayOutbound });

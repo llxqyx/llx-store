@@ -16,7 +16,7 @@ import {
 import type { ApiConfig } from "../config.js";
 import { withTenantTransaction, withUserTransaction } from "../db.js";
 import { AppError, badRequest, conflict, notFound } from "../errors.js";
-import { storeSwitchAccess, tenantKind } from "../store-access.js";
+import { merchantShopTenantIds, storeSwitchAccess, tenantKind } from "../store-access.js";
 import { planFeaturesWithDefaults } from "../commercial-service.js";
 import { resolveTenant, tryResolveTenant } from "../tenant.js";
 
@@ -70,6 +70,7 @@ export function registerAdminRoutes(
   app: FastifyInstance,
   prisma: PrismaClient,
   config: ApiConfig,
+  platformPrisma: PrismaClient = prisma,
 ): void {
   app.get("/v1/admin/me", async (req) => {
     const auth = await requireUser(req, prisma);
@@ -228,11 +229,12 @@ export function registerAdminRoutes(
       }),
     );
     const memberTenantIds = new Set(memberships.map((row) => row.tenantId));
+    const merchantShopIds = await merchantShopTenantIds(platformPrisma, tenants.map((t) => t.id));
     return {
       items: tenants.map(({ merchantShop, storeSubscription, ...tenant }) => ({
         ...tenant,
         // 店铺类型：商家独立店铺不是分站，前端切换列表与分站统计据此区分。
-        kind: tenantKind({ isMerchantShop: Boolean(merchantShop), parentTenantId: tenant.parentTenantId, hasSubscription: Boolean(storeSubscription) }),
+        kind: tenantKind({ isMerchantShop: Boolean(merchantShop) || merchantShopIds.has(tenant.id), parentTenantId: tenant.parentTenantId, hasSubscription: Boolean(storeSubscription) }),
         access: storeSwitchAccess({
           status: tenant.status,
           isMember: memberTenantIds.has(tenant.id),

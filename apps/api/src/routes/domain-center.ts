@@ -55,6 +55,7 @@ import {
 import { loadAllSuffixOptions, loadSuffixOptions, serializeSuffixOption } from "../domain-suffixes.js";
 import { AppError, badRequest, conflict, notFound } from "../errors.js";
 import { tryResolveTenant } from "../tenant.js";
+import { merchantShopTenantIds } from "../store-access.js";
 import { applyAutoDomainSsl, checkDomainSslActual } from "../domain-ssl-service.js";
 
 /**
@@ -159,7 +160,21 @@ export function registerDomainCenterRoutes(
   app: FastifyInstance,
   prisma: PrismaClient,
   config: ApiConfig,
+  platformPrisma: PrismaClient = prisma,
 ): void {
+  // Merchant 表 RLS 会让普通连接的 merchantShop 关系为空，商家误判分站；
+  // 用平台连接窄查 shopTenantId 回填分类（调用方已做权限校验）。
+  async function enrichMerchantShops<T extends { tenant?: TenantSummary | null }>(domains: T[]): Promise<T[]> {
+    const ids = [...new Set(domains.map((d) => d.tenant?.id).filter((v): v is string => Boolean(v)))];
+    const merchantIds = await merchantShopTenantIds(platformPrisma, ids);
+    for (const d of domains) if (d.tenant && merchantIds.has(d.tenant.id)) d.tenant.merchantShop = { id: "merchant" };
+    return domains;
+  }
+  async function enrichStoreTenants<T extends TenantSummary>(tenants: T[]): Promise<T[]> {
+    const merchantIds = await merchantShopTenantIds(platformPrisma, tenants.map((t) => t.id));
+    for (const t of tenants) if (merchantIds.has(t.id)) t.merchantShop = { id: "merchant" };
+    return tenants;
+  }
   async function loadPolicy(): Promise<{ policy: DomainPolicyLike; persisted: boolean }> {
     const row = await prisma.domainPolicy.findUnique({ where: { id: 1 } });
     return { policy: effectivePolicy(row, config.domainSystemSuffix), persisted: Boolean(row) };
@@ -220,6 +235,7 @@ export function registerDomainCenterRoutes(
       include: { tenant: { select: tenantSummarySelect } },
     });
     if (!domain) throw notFound("域名不存在");
+    await enrichMerchantShops([domain]);
     if (options.platformOnly) {
       requirePlatformPermission(
         who.auth,
@@ -596,7 +612,7 @@ export function registerDomainCenterRoutes(
         orderBy: [{ tenantId: "asc" }, { createdAt: "asc" }],
         take: 5000,
       });
-      return { scope: "platform", tenant: null, domains };
+      return { scope: "platform", tenant: null, domains: await enrichMerchantShops(domains) };
     }
     const tenant = await resolveTargetTenant(who, query.tenantId, false);
     const domains = await prisma.tenantDomain.findMany({
@@ -604,7 +620,7 @@ export function registerDomainCenterRoutes(
       include: { tenant: { select: tenantSummarySelect } },
       orderBy: { createdAt: "asc" },
     });
-    return { scope: "tenant", tenant, domains };
+    return { scope: "tenant", tenant, domains: await enrichMerchantShops(domains) };
   }
 
   app.get("/v1/domain-center/summary", async (req) => {
@@ -717,7 +733,8 @@ export function registerDomainCenterRoutes(
         domainCountByTenant.set(domain.tenantId, entry);
       }
     }
-    const stores = storeTenants.map((storeTenant) => ({
+    await enrichStoreTenants(storeTenants);
+    const stores = storeTenants.filter((t) => !t.merchantShop).map((storeTenant) => ({
       ...storeOpeningOf(storeTenant),
       domainCount: domainCountByTenant.get(storeTenant.id)?.count ?? 0,
       primaryHostname: domainCountByTenant.get(storeTenant.id)?.primaryHostname ?? null,

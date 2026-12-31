@@ -59,7 +59,7 @@ import {
 import { finalizeUserAvatarAsset } from "../storage-finalize.js";
 import { resolveTenant } from "../tenant.js";
 import { AppError, badRequest, conflict, notFound } from "../errors.js";
-import { storeSwitchAccess, tenantKind } from "../store-access.js";
+import { merchantShopTenantIds, storeSwitchAccess, tenantKind } from "../store-access.js";
 
 /**
  * 商业模式中心：套餐 / 申请开店 / 平台订阅订单 / 续费升级降级 / 到期扫描 /
@@ -727,13 +727,14 @@ export function registerCommercialCenterRoutes(
         select: { tenantId: true, hostname: true, domainStatus: true, sslStatus: true },
       }),
     ]);
+    const merchantShopIds = await merchantShopTenantIds(platformPrisma, tenantIds);
     const subByTenant = new Map(subscriptions.map((sub) => [sub.tenantId, sub]));
     const domainByTenant = new Map(domains.map((domain) => [domain.tenantId, domain]));
     const roleByTenant = new Map(members.map((member) => [member.tenantId, member.role]));
     return {
       // 商家独立店铺不是分站：商业中心只列主站与真分站，商家在商家后台经营。
       stores: tenants
-        .filter((tenant) => tenantKind({ isMerchantShop: Boolean(tenant.merchantShop), parentTenantId: tenant.parentTenantId, hasSubscription: Boolean(tenant.storeSubscription) }) !== "MERCHANT")
+        .filter((tenant) => tenantKind({ isMerchantShop: Boolean(tenant.merchantShop) || merchantShopIds.has(tenant.id), parentTenantId: tenant.parentTenantId, hasSubscription: Boolean(tenant.storeSubscription) }) !== "MERCHANT")
         .map((tenant) => {
         const role = roleByTenant.get(tenant.id);
         const sub = subByTenant.get(tenant.id);
@@ -771,7 +772,7 @@ export function registerCommercialCenterRoutes(
                 autoRenew: sub.autoRenew,
               }
             : null,
-          kind: tenantKind({ isMerchantShop: Boolean(tenant.merchantShop), parentTenantId: tenant.parentTenantId, hasSubscription: Boolean(tenant.storeSubscription) }),
+          kind: tenantKind({ isMerchantShop: Boolean(tenant.merchantShop) || merchantShopIds.has(tenant.id), parentTenantId: tenant.parentTenantId, hasSubscription: Boolean(tenant.storeSubscription) }),
         };
         }),
     };
@@ -1008,8 +1009,9 @@ export function registerCommercialCenterRoutes(
       descendantRows = collectDescendants(all, ancestor);
     }
     // 下级分站统计只算真分站，商家独立店铺不混入。
+    const descendantMerchantIds = await merchantShopTenantIds(platformPrisma, descendantRows.map((r) => r.id));
     let descendants = descendantRows.filter(
-      (row) => tenantKind({ isMerchantShop: Boolean(row.merchantShop), parentTenantId: row.parentTenantId, hasSubscription: Boolean(row.storeSubscription) }) === "BRANCH",
+      (row) => tenantKind({ isMerchantShop: Boolean(row.merchantShop) || descendantMerchantIds.has(row.id), parentTenantId: row.parentTenantId, hasSubscription: Boolean(row.storeSubscription) }) === "BRANCH",
     );
     const truncated = descendants.length > 200;
     descendants = descendants.slice(0, 200);

@@ -5096,8 +5096,9 @@ export function AdminConsole({ section = "overview", feature }: { section?: Admi
             </>) : null}
             {showFeature("tenants") ? (<>
             <h2 id="tenants">店铺管理</h2>
+            <p className="muted">只显示主站与真分站；商家店铺在商家管理中处理。</p>
             <ul className="list">
-              {tenants.map((tenant) => (
+              {tenants.filter((tenant) => tenant.kind !== "MERCHANT").map((tenant) => (
                 <li key={tenant.id}>
                   <div>
                     <strong>{tenant.name}</strong>

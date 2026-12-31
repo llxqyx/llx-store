@@ -6,7 +6,7 @@ import { requireTenantPermission, requireUser } from "../auth.js";
 import type { ApiConfig } from "../config.js";
 import { withTenantTransaction } from "../db.js";
 import { resolveTenant } from "../tenant.js";
-import { tenantKind } from "../store-access.js";
+import { merchantShopTenantIds, tenantKind } from "../store-access.js";
 
 const paidStatuses = ["PAID", "PROCESSING", "FULFILLED", "PARTIALLY_REFUNDED", "REFUNDED"] as const;
 
@@ -14,6 +14,7 @@ export function registerAnalyticsRoutes(
   app: FastifyInstance,
   prisma: PrismaClient,
   config: ApiConfig,
+  platformPrisma: PrismaClient = prisma,
 ): void {
   app.get("/v1/admin/analytics", async (req) => {
     const tenant = await resolveTenant(req, prisma, config);
@@ -164,10 +165,11 @@ export function registerAnalyticsRoutes(
       }
       if (collected.size) branchTenants = [...collected.values()];
     }
+    const merchantShopIds = await merchantShopTenantIds(platformPrisma, branchTenants.map((r) => r.id));
     // 商家独立店铺与主站不算分站：分站数与分站排行只统计真分站
     // （有套餐订阅或非商家下级店铺），商家店铺在商家管理中查看。
     const trueBranches = branchTenants.filter(
-      (row) => tenantKind({ isMerchantShop: Boolean(row.merchantShop), parentTenantId: row.parentTenantId, hasSubscription: Boolean(row.storeSubscription) }) === "BRANCH",
+      (row) => tenantKind({ isMerchantShop: Boolean(row.merchantShop) || merchantShopIds.has(row.id), parentTenantId: row.parentTenantId, hasSubscription: Boolean(row.storeSubscription) }) === "BRANCH",
     );
     const branchTruncated = trueBranches.length > 200;
     const branchRows: BranchRankRow[] = [];
